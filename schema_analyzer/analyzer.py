@@ -104,6 +104,47 @@ def _apply_snapshot_passes(db: Any, data: dict[str, Any], snapshot: dict[str, An
     _apply_statistics(db, data, snapshot)
 
 
+# AnalysisMetadata field -> the ``data["metadata"]`` key the snapshot passes (and, on the
+# LLM path, reconciliation) write it under. One table for every analysis path.
+_PASS_METADATA_KEYS = {
+    "reconciliation": "reconciliation",
+    "statistics": "statistics",
+    "statistics_status": "statistics_status",
+    "sharding_profile": "shardingProfile",
+    "sharding_profile_status": "shardingProfileStatus",
+    "multitenancy": "multitenancy",
+    "multitenancy_status": "multitenancyStatus",
+    "vci": "vci",
+    "nested_fields": "nestedFields",
+    "rdf_topology": "rdfTopology",
+    "graph_rag": "graphRag",
+    "graph_membership": "graphMembership",
+    "tenant_scope_report": "tenantScopeReport",
+}
+
+
+def _pass_metadata(md: dict[str, Any]) -> dict[str, Any]:
+    """The ``AnalysisMetadata`` fields read from what the snapshot passes wrote."""
+    return {field: md.get(key) for field, key in _PASS_METADATA_KEYS.items()}
+
+
+def _collection_counts(snapshot: dict[str, Any]) -> dict[str, int]:
+    kinds = [c.get("type") for c in snapshot.get("collections", [])]
+    return {"documentCollections": kinds.count("document"), "edgeCollections": kinds.count("edge")}
+
+
+def _schema_json(data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The result's conceptual schema and physical mapping, normalised, for every analysis path."""
+    cs = data.get("conceptualSchema")
+    cs = cs if isinstance(cs, dict) else {}
+    pm = data.get("physicalMapping")
+    conceptual = ConceptualSchema.from_json(cs).to_json()
+    # ConceptualSchema keeps only entities/relationships/properties, so the
+    # abstraction blocks are carried across explicitly.
+    conceptual.update({key: cs[key] for key in ("abstractClasses", "subClassOfProposals") if cs.get(key)})
+    return conceptual, PhysicalMapping.from_json(pm if isinstance(pm, dict) else {}).to_json()
+
+
 _PROVENANCE_CACHE_STRIP = (
     "run_id",
     "analysis_started_at",
@@ -498,8 +539,6 @@ class AgenticSchemaAnalyzer:
 
         if not use_llm:
             logger.info("No LLM provider configured; falling back to baseline inference")
-            doc_count = sum(1 for c in snapshot.get("collections", []) if c.get("type") == "document")
-            edge_count = sum(1 for c in snapshot.get("collections", []) if c.get("type") == "edge")
             baseline = _infer_baseline(snapshot, entity_strategy)
             stats_holder: dict[str, Any] = {
                 "physicalMapping": baseline.get("physicalMapping", {}),
@@ -514,13 +553,7 @@ class AgenticSchemaAnalyzer:
             baseline_declared_status = self._apply_declared_references(stats_holder)
             baseline_taxonomy_status = self._discover_taxonomy(stats_holder)
 
-            baseline_conceptual = ConceptualSchema.from_json(stats_holder.get("conceptualSchema", {})).to_json()
-            baseline_physical = PhysicalMapping.from_json(stats_holder.get("physicalMapping", {})).to_json()
-            # ConceptualSchema keeps only entities/relationships/properties, so the
-            # abstraction blocks are carried across explicitly.
-            for key in ("abstractClasses", "subClassOfProposals"):
-                if stats_holder.get("conceptualSchema", {}).get(key):
-                    baseline_conceptual[key] = stats_holder["conceptualSchema"][key]
+            baseline_conceptual, baseline_physical = _schema_json(stats_holder)
             baseline_payload = {
                 "conceptualSchema": baseline_conceptual,
                 "physicalMapping": baseline_physical,
@@ -535,8 +568,8 @@ class AgenticSchemaAnalyzer:
             meta = AnalysisMetadata(
                 confidence=BASELINE_NO_LLM_CONFIDENCE,
                 timestamp=now_iso(),
-                analyzed_collection_counts={"documentCollections": doc_count, "edgeCollections": edge_count},
-                detected_patterns=list(stats_holder.get("metadata", {}).get("detectedPatterns", [])),
+                analyzed_collection_counts=_collection_counts(snapshot),
+                detected_patterns=list(stats_holder["metadata"].get("detectedPatterns", [])),
                 entity_type_caps=baseline.get("entityTypeCaps") or None,
                 relationship_type_caps=baseline.get("relationshipTypeCaps") or None,
                 warnings=["LLM provider not configured; returning deterministic baseline inference"],
@@ -551,18 +584,7 @@ class AgenticSchemaAnalyzer:
                 used_baseline=True,
                 detected_domain=domain_hint.domain if domain_hint else None,
                 detected_domain_confidence=domain_hint.confidence if domain_hint else None,
-                statistics=stats_holder["metadata"].get("statistics"),
-                statistics_status=stats_holder["metadata"].get("statistics_status"),
-                sharding_profile=stats_holder["metadata"].get("shardingProfile"),
-                sharding_profile_status=stats_holder["metadata"].get("shardingProfileStatus"),
-                multitenancy=stats_holder["metadata"].get("multitenancy"),
-                multitenancy_status=stats_holder["metadata"].get("multitenancyStatus"),
-                vci=stats_holder["metadata"].get("vci"),
-                nested_fields=stats_holder["metadata"].get("nestedFields"),
-                rdf_topology=stats_holder["metadata"].get("rdfTopology"),
-                graph_rag=stats_holder["metadata"].get("graphRag"),
-                graph_membership=stats_holder["metadata"].get("graphMembership"),
-                tenant_scope_report=stats_holder["metadata"].get("tenantScopeReport"),
+                **_pass_metadata(stats_holder["metadata"]),
                 arango_product=arango_product,
                 arango_product_status=arango_product_status,
                 quality_metrics=baseline_quality,
@@ -930,8 +952,8 @@ class AgenticSchemaAnalyzer:
         domain_hint: DomainHint | None = None,
         entity_strategy: str = "auto",
     ) -> AnalysisResult:
-        doc_count = sum(1 for c in snapshot.get("collections", []) if c.get("type") == "document")
-        edge_count = sum(1 for c in snapshot.get("collections", []) if c.get("type") == "edge")
+        md = data.get("metadata")
+        md = md if isinstance(md, dict) else {}
 
         # The LLM only ever saw the top-K discriminator values the snapshot
         # sampled, so value drops apply to this path as much as to baseline
@@ -945,11 +967,9 @@ class AgenticSchemaAnalyzer:
         if errors:
             confidence = 0.0
         else:
+            reported = md.get("confidence")
             confidence = (
-                float(data.get("metadata", {}).get("confidence"))
-                if isinstance(data.get("metadata"), dict)
-                and isinstance(data.get("metadata", {}).get("confidence"), (int, float))
-                else _compute_confidence(errors, warnings)
+                float(reported) if isinstance(reported, (int, float)) else _compute_confidence(errors, warnings)
             )
         confidence = max(0.0, min(1.0, confidence))
         review_required = confidence < self.review_threshold or bool(errors)
@@ -963,12 +983,7 @@ class AgenticSchemaAnalyzer:
 
         annotate_provenance(data, used_baseline=bool(errors))
         stamp_temporal_provenance(data, now=now_iso())
-        conceptual_schema = ConceptualSchema.from_json(
-            data.get("conceptualSchema", {}) if isinstance(data.get("conceptualSchema"), dict) else {}
-        ).to_json()
-        physical_mapping = PhysicalMapping.from_json(
-            data.get("physicalMapping", {}) if isinstance(data.get("physicalMapping"), dict) else {}
-        ).to_json()
+        conceptual_schema, physical_mapping = _schema_json(data)
         quality_metrics, health_score = build_quality_block(
             conceptual_schema, physical_mapping, snapshot, confidence, self.gold_reference
         )
@@ -976,11 +991,11 @@ class AgenticSchemaAnalyzer:
 
         metadata = AnalysisMetadata(
             confidence=confidence,
-            timestamp=str(data.get("metadata", {}).get("timestamp") or now_iso()),
-            analyzed_collection_counts={"documentCollections": doc_count, "edgeCollections": edge_count},
-            detected_patterns=list(data.get("metadata", {}).get("detectedPatterns") or []),
-            warnings=list(data.get("metadata", {}).get("warnings") or []) + warnings + errors,
-            assumptions=list(data.get("metadata", {}).get("assumptions") or []),
+            timestamp=str(md.get("timestamp") or now_iso()),
+            analyzed_collection_counts=_collection_counts(snapshot),
+            detected_patterns=list(md.get("detectedPatterns") or []),
+            warnings=list(md.get("warnings") or []) + warnings + errors,
+            assumptions=list(md.get("assumptions") or []),
             review_required=review_required,
             provider=str(self.llm_provider).lower() if self.llm_provider else None,
             model=model,
@@ -988,46 +1003,14 @@ class AgenticSchemaAnalyzer:
             used_baseline=bool(errors),
             detected_domain=domain_hint.domain if domain_hint else None,
             detected_domain_confidence=domain_hint.confidence if domain_hint else None,
-            reconciliation=data.get("metadata", {}).get("reconciliation")
-            if isinstance(data.get("metadata"), dict)
-            else None,
             entity_type_caps=entity_type_caps or None,
             relationship_type_caps=relationship_type_caps or None,
-            statistics=data.get("metadata", {}).get("statistics") if isinstance(data.get("metadata"), dict) else None,
-            statistics_status=data.get("metadata", {}).get("statistics_status")
-            if isinstance(data.get("metadata"), dict)
-            else None,
-            tenant_scope_report=data.get("metadata", {}).get("tenantScopeReport")
-            if isinstance(data.get("metadata"), dict)
-            else None,
+            **_pass_metadata(md),
             arango_product=arango_product,
             arango_product_status=arango_product_status,
-            sharding_profile=data.get("metadata", {}).get("shardingProfile")
-            if isinstance(data.get("metadata"), dict)
-            else None,
-            sharding_profile_status=data.get("metadata", {}).get("shardingProfileStatus")
-            if isinstance(data.get("metadata"), dict)
-            else None,
-            multitenancy=data.get("metadata", {}).get("multitenancy")
-            if isinstance(data.get("metadata"), dict)
-            else None,
-            multitenancy_status=data.get("metadata", {}).get("multitenancyStatus")
-            if isinstance(data.get("metadata"), dict)
-            else None,
             foreign_key_status=fk_status,
             declared_reference_status=declared_status,
             taxonomy_status=taxonomy_status,
-            vci=data.get("metadata", {}).get("vci") if isinstance(data.get("metadata"), dict) else None,
-            nested_fields=data.get("metadata", {}).get("nestedFields")
-            if isinstance(data.get("metadata"), dict)
-            else None,
-            rdf_topology=data.get("metadata", {}).get("rdfTopology")
-            if isinstance(data.get("metadata"), dict)
-            else None,
-            graph_rag=data.get("metadata", {}).get("graphRag") if isinstance(data.get("metadata"), dict) else None,
-            graph_membership=data.get("metadata", {}).get("graphMembership")
-            if isinstance(data.get("metadata"), dict)
-            else None,
             quality_metrics=quality_metrics,
             health_score=health_score,
         )

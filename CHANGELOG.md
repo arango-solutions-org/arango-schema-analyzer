@@ -35,6 +35,16 @@
   - **Output change:** only schemas holding copies lose suggestions. None of the bundled
     eval domains has one.
   - Port of relational-schema-analyzer#81 (PR relational-schema-analyzer#84).
+- **The LLM path keeps the class-hierarchy proposals.** `conceptualSchema.abstractClasses`
+  and `subClassOfProposals` were carried across only on the no-LLM path. With an LLM
+  provider, `discover_taxonomy=True` reported `taxonomyStatus.abstractClasses: N` and
+  returned none, and a failed model call that fell back to the baseline dropped the
+  subtype proposals the baseline makes from secondary node labels (issue #28).
+  - **Now:** all three paths (no LLM, LLM, LLM failed → baseline) build the conceptual
+    schema, physical mapping and the snapshot-pass metadata through the same helpers in
+    `analyzer.py`, so a block added for one path reaches the others.
+  - **Output change:** on the LLM path and its baseline fallback only, those two blocks
+    now appear when there are proposals. Nothing else in any result changes.
 
 ## 0.22.0 — 2026-11-23
 
