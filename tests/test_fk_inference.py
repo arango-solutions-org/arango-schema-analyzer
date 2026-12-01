@@ -349,6 +349,19 @@ def test_a_composite_stays_within_its_own_copy():
     assert composite == {("old_album", "old_artist")}
 
 
+def test_a_composite_mapping_to_the_other_copy_keeps_its_link():
+    # Both fields name `old_artist` outright, so their composite crosses copies on purpose,
+    # as a migration mapping does (PR #85 review). RSA's two composite-twin tests have no
+    # port: a twin needs a multi-column key target, and this engine targets single keys.
+    shapes = _shape_map(
+        _with_fields("old_artist"),
+        _with_fields("new_artist"),
+        _with_fields("new_album_map", old_artist_id="string", oldArtistId="string"),
+    )
+    composite = {(r.collection, r.foreign_collection) for r in infer_foreign_keys(shapes) if r.method == "composite"}
+    assert composite == {("new_album_map", "old_artist")}
+
+
 def test_an_id_shaped_value_naming_the_other_copy_is_followed():
     # ARANGO: `new_rental/1` states the target; the copy rule is about names, not data.
     shapes = _shape_map(
