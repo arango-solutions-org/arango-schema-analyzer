@@ -313,9 +313,7 @@ def _build_prompt(snapshot: dict[str, Any], *, domain_hint: DomainHint | None = 
     )
 
 
-def _compute_confidence(errors: list[str], warnings: list[str]) -> float:
-    if errors:
-        return 0.0
+def _compute_confidence(warnings: list[str]) -> float:
     penalty = min(CONFIDENCE_MAX_PENALTY, CONFIDENCE_WARNING_PENALTY * len(warnings))
     return max(CONFIDENCE_FLOOR, CONFIDENCE_BASE - penalty)
 
@@ -968,9 +966,7 @@ class AgenticSchemaAnalyzer:
             confidence = 0.0
         else:
             reported = md.get("confidence")
-            confidence = (
-                float(reported) if isinstance(reported, (int, float)) else _compute_confidence(errors, warnings)
-            )
+            confidence = float(reported) if isinstance(reported, (int, float)) else _compute_confidence(warnings)
         confidence = max(0.0, min(1.0, confidence))
         review_required = confidence < self.review_threshold or bool(errors)
 

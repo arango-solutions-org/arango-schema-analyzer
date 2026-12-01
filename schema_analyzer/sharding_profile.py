@@ -67,10 +67,8 @@ CollectionKind = Literal[
     "system",
 ]
 
-# Fields from ``col.properties()`` that carry shard topology. Kept
-# in a constant so the snapshot augmentation step (see
-# :mod:`schema_analyzer.snapshot`) and this classifier agree on the
-# name list.
+# Fields from ``col.properties()`` that carry shard topology, copied into each
+# collection's block. ``isSystem`` is not one: system collections are skipped.
 _SHARD_PROPERTY_KEYS = (
     "numberOfShards",
     "shardKeys",
@@ -83,7 +81,6 @@ _SHARD_PROPERTY_KEYS = (
     "isSmart",
     "isDisjoint",
     "isSatellite",
-    "isSystem",
 )
 
 
@@ -175,8 +172,6 @@ def _build_collections_block(
 
         block: dict[str, Any] = {"kind": kind}
         for key in _SHARD_PROPERTY_KEYS:
-            if key in ("isSystem",):
-                continue
             if key in props and props[key] is not None:
                 block[key] = props[key]
 
