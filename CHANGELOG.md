@@ -20,6 +20,11 @@
   - Port of relational-schema-analyzer#79 (PR relational-schema-analyzer#82), so the two
     engines propose the same targets.
 
+### Deprecated
+- `ConceptualSchema.get_entity_by_label`, `has_relationship_type` and `validate_pattern`
+  emit a `DeprecationWarning`. Only the library's own tests call them; they will be
+  removed in the next minor release. Results are unchanged.
+
 ### Removed
 - The type aliases `multitenancy.MultitenancyStyle`, `sharding_profile.ShardingStatus` and
   `tenant_scope.TenantScopeSource`. Nothing in the library annotates with them, and no

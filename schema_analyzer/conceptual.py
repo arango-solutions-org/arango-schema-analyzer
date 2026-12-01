@@ -1,7 +1,17 @@
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Any
+
+
+def _deprecated(name: str) -> None:
+    warnings.warn(
+        f"ConceptualSchema.{name} is deprecated and will be removed in the next minor release; "
+        "nothing in the library calls it",
+        DeprecationWarning,
+        stacklevel=3,
+    )
 
 
 @dataclass
@@ -32,18 +42,27 @@ class ConceptualSchema:
         }
 
     def get_entity_by_label(self, label: str) -> dict[str, Any] | None:
+        _deprecated("get_entity_by_label")
+        return self._entity_by_label(label)
+
+    def has_relationship_type(self, rel_type: str) -> bool:
+        _deprecated("has_relationship_type")
+        return self._has_relationship_type(rel_type)
+
+    def _entity_by_label(self, label: str) -> dict[str, Any] | None:
         for e in self.entities:
             labels = e.get("labels", []) if isinstance(e, dict) else []
             if isinstance(labels, list) and label in labels:
                 return e
         return None
 
-    def has_relationship_type(self, rel_type: str) -> bool:
+    def _has_relationship_type(self, rel_type: str) -> bool:
         return any(isinstance(r, dict) and r.get("type") == rel_type for r in self.relationships)
 
     def validate_pattern(self, pattern_ast: dict[str, Any]) -> dict[str, Any]:
         """
-        Minimal deterministic validation contract for transpilers.
+        Minimal deterministic validation contract for transpilers. Deprecated: nothing
+        in the library calls it, and it goes in the next minor release.
 
         v0.1 pattern_ast shape:
         {
@@ -51,6 +70,7 @@ class ConceptualSchema:
           "relationships": [{"variable": "r", "type": "FOLLOWS", "properties": ["since"]}]
         }
         """
+        _deprecated("validate_pattern")
         errors: list[dict[str, str]] = []
         warnings: list[dict[str, str]] = []
 
@@ -74,7 +94,7 @@ class ConceptualSchema:
             for label in labels:
                 if not isinstance(label, str) or not label:
                     continue
-                known = self.get_entity_by_label(label) is not None or any(
+                known = self._entity_by_label(label) is not None or any(
                     isinstance(e, dict) and e.get("name") == label for e in self.entities
                 )
                 if not known:
@@ -85,7 +105,7 @@ class ConceptualSchema:
                 continue
             rel_type = rel.get("type")
             if isinstance(rel_type, str) and rel_type.strip():
-                if not self.has_relationship_type(rel_type):
+                if not self._has_relationship_type(rel_type):
                     errors.append({"code": "UNKNOWN_REL_TYPE", "message": f"Unknown relationship type: {rel_type}"})
             else:
                 warnings.append({"code": "MISSING_REL_TYPE", "message": "Relationship type not specified in pattern"})
