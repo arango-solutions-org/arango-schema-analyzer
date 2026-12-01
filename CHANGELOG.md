@@ -13,8 +13,8 @@
     points at `old_hotels`, never `new_hotels`. Otherwise a `dim`, `ref` or `lkp` collection
     wins, so `fact_sales.customer_id` points at `dim_customer`, not `stg_customer`. A
     prefixed match scores 0.1 lower than an exact one, and its evidence names the prefix.
-  - **ArangoDB only:** camelCase prefixes count too (`dimCustomer`, `tblOrders`). An
-    all-capitals name is never split (`NEWSLETTERS`).
+  - **ArangoDB only:** camelCase prefixes count too (`dimCustomer`, `tblOrders`,
+    `V2Rooms`). An all-capitals word prefix is never split (`NEWSLETTERS`, `OLDHotels`).
   - **Output change:** only schemas with prefixed collection names gain references. None of
     the bundled eval domains has one.
   - Port of relational-schema-analyzer#79 (PR relational-schema-analyzer#82), so the two

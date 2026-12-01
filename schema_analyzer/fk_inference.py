@@ -234,10 +234,12 @@ def _is_known_prefix(word: str) -> bool:
 def _camel_prefix(name: str) -> tuple[str, str] | None:
     """ARANGO: a known prefix run into a camelCase/PascalCase name.
 
-    ``dimCustomer``, ``tblOrders``, ``DimCustomer``, ``v2Rooms``. The name must go on with
-    a capital (``newsItems``, ``dimension`` and ``Newcomers`` do not), and the prefix must
-    hold a lower-case letter, because an all-capitals name has no case boundary at all:
-    ``NEWSLETTERS`` is not ``NEW`` + ``SLETTERS``. RSA reads underscores only (RSA #83).
+    ``dimCustomer``, ``tblOrders``, ``DimCustomer``, ``v2Rooms``, ``V2Rooms``. The name must
+    go on with a capital (``newsItems``, ``dimension`` and ``Newcomers`` do not). A word
+    prefix must also hold a lower-case letter, because an all-capitals name has no case
+    boundary at all: ``NEWSLETTERS`` is not ``NEW`` + ``SLETTERS``. A version prefix needs
+    no such letter, since its digit already ends it: ``V2Rooms`` is ``V2`` + ``Rooms``.
+    RSA reads underscores only (RSA #83).
     """
     heads = [p for p in _COLLECTION_NAME_PREFIXES if name.lower().startswith(p)]
     version = _VERSION_HEAD.match(name)
@@ -246,7 +248,8 @@ def _camel_prefix(name: str) -> tuple[str, str] | None:
     for head in sorted(heads, key=len, reverse=True):
         n = len(head)
         rest = name[n:]
-        if rest[:1].isupper() and any(ch.islower() for ch in name[:n]):
+        is_version = _VERSION_HEAD.fullmatch(name[:n]) is not None
+        if rest[:1].isupper() and (is_version or any(ch.islower() for ch in name[:n])):
             return name[:n].lower(), rest
     return None
 

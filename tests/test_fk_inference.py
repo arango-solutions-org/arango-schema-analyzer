@@ -208,11 +208,18 @@ def test_camel_case_prefixes_are_recognised(target, source):
     assert _pairs(infer_foreign_keys(shapes)) == {(source, field_name, target)}
 
 
-@pytest.mark.parametrize("target", ["newsItems", "NEWSLETTERS", "dimension", "Newcomers"])
+@pytest.mark.parametrize("target", ["newsItems", "NEWSLETTERS", "dimension", "Newcomers", "OLDHotels"])
 def test_names_that_only_start_like_a_prefix_are_not_split(target):
     from schema_analyzer.fk_inference import _collection_name_prefix
 
     assert _collection_name_prefix(target) is None
+
+
+def test_a_pascal_case_version_prefix_splits_at_its_digit():
+    # `V2` holds no lower-case letter, but the digit already ends it — unlike `OLDHotels`,
+    # where nothing in the capitals says where the prefix stops (PR #83 review).
+    shapes = _shapes(V1Hotels={}, V2Hotels={}, V2Rooms={"hotelId": "string"})
+    assert _pairs(infer_foreign_keys(shapes)) == {("V2Rooms", "hotelId", "V2Hotels")}
 
 
 def test_incompatible_types_are_rejected():
