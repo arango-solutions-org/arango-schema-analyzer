@@ -32,6 +32,8 @@ from functools import lru_cache
 from importlib import resources
 from typing import Any
 
+from ..errors import SchemaAnalyzerError
+
 __all__ = [
     "lower_camel",
     "pascal_singular",
@@ -293,7 +295,12 @@ def apply_owl_naming(
     Renames conceptual entities/properties/relationships and the matching
     ``arangoPhysicalMapping`` keys; records each renamed property's physical
     field (``properties.<name>.field``) when not already recorded. Idempotent:
-    conforming names pass through unchanged.
+    conforming names pass through unchanged. Shard-family members and subclass
+    proposals follow the entity renames.
+
+    Raises :class:`SchemaAnalyzerError` (``INVALID_REQUEST``) when two different names
+    would become one (``user`` and ``users`` both ``User``): the mapping is keyed by
+    name, so one of them would be dropped. The overrides resolve a clash.
     """
     import copy
 
@@ -322,6 +329,7 @@ def apply_owl_naming(
             p_new = lower_camel(p_old, property_overrides)
             prop_renames[p_old] = p_new
             prop["name"] = p_new
+        _refuse_clashes(f"property names on {new!r}", prop_renames, "property_overrides")
 
         # Mirror into the physical mapping: key rename + property map.
         spec = phys_entities.get(old)
@@ -350,6 +358,7 @@ def apply_owl_naming(
             if isinstance(prop_ids, dict):
                 spec["propertyIds"] = {prop_renames.get(k, k): v for k, v in prop_ids.items()}
 
+    _refuse_clashes("entity names", entity_renames, "entity_overrides")
     # Physical-mapping entity keys follow the conceptual rename; the physical
     # collection name stays what it is.
     if isinstance(phys_entities, dict) and entity_renames:
@@ -369,11 +378,37 @@ def apply_owl_naming(
             val = rel.get(endpoint)
             if isinstance(val, str) and val in entity_renames:
                 rel[endpoint] = entity_renames[val]
+    _refuse_clashes("relationship names", rel_renames, "property_overrides")
     phys_rels = physical.get("relationships")
     if isinstance(phys_rels, dict) and rel_renames:
         physical["relationships"] = {rel_renames.get(name, name): spec for name, spec in phys_rels.items()}
 
+    # Entity names are referenced from two more places; leave neither on the old name.
+    families = [f for f in physical.get("shardFamilies") or [] if isinstance(f, dict)]
+    refs = [(m, "entity") for f in families for m in f.get("members") or [] if isinstance(m, dict)]
+    proposals = [p for p in conceptual.get("subClassOfProposals") or [] if isinstance(p, dict)]
+    refs += [(p, end) for p in proposals for end in ("subClass", "superClass")]
+    for holder, key in refs:
+        if isinstance(holder.get(key), str) and holder[key] in entity_renames:
+            holder[key] = entity_renames[holder[key]]
+
     return doc
+
+
+def _refuse_clashes(what: str, renames: dict[str, str], override_arg: str) -> None:
+    """Raise when two different raw names in *renames* map to one new name."""
+    by_new: dict[str, list[str]] = {}
+    for old, new in renames.items():
+        by_new.setdefault(new, []).append(old)
+    clashes = [
+        f"{', '.join(map(repr, sorted(olds)))} all become {new!r}" for new, olds in by_new.items() if len(olds) > 1
+    ]
+    if clashes:
+        raise SchemaAnalyzerError(
+            f"OWL naming would merge {what}: {'; '.join(clashes)}. "
+            f"Give one of each a distinct name with {override_arg}, or pass owl_naming=False",
+            code="INVALID_REQUEST",
+        )
 
 
 def naming_issues(csi: dict[str, Any]) -> list[str]:

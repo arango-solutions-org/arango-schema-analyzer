@@ -57,6 +57,20 @@
     `""`. A collection shared by several mapping entries still counts once per entry.
   - `quality` and `reconcile` read snapshot collection names through
     `utils.collections_by_name`, and entity names through `utils.conceptual_entities`.
+- **`to_csi` no longer drops a mapping when two names rename to one.** OWL naming turns
+  `user` and `users` into `User`, and `account_id` and `accountId` into `accountId`. The
+  physical mapping is keyed by name, so one of the two entries was lost, and
+  `validate_csi` passed the result.
+  - **Now:** `apply_owl_naming` (and so `to_csi` with the default `owl_naming=True`)
+    raises `INVALID_REQUEST` naming the raw names that clash, for entities, properties of
+    one entity, and relationships. `entity_overrides` / `property_overrides` resolve it.
+  - Shard-family members (`physicalMapping.shardFamilies[].members[].entity`),
+    `subClassOfProposals` and `conceptualModel.abstractClasses` now follow the entity
+    renames, so the OWL export of a CSI round trip no longer names classes no entity
+    defines.
+  - **Output change:** an analysis with such a clash gets an error instead of a document
+    missing an entry. A document whose shard families, subclass proposals or abstract
+    classes name entities that OWL naming renames now carries the renamed names there too.
 
 ## 0.22.0 — 2026-11-23
 

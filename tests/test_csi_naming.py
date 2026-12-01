@@ -1,12 +1,15 @@
 """CC-12 OWL naming for CSI conceptual models (contextual-data-fabric CC-12)."""
 
-from schema_analyzer.csi import to_csi, validate_csi
+import pytest
+
+from schema_analyzer.csi import from_csi, to_csi, validate_csi
 from schema_analyzer.csi.naming import (
     apply_owl_naming,
     lower_camel,
     naming_issues,
     pascal_singular,
 )
+from schema_analyzer.errors import SchemaAnalyzerError
 
 RAW = {
     "csiVersion": "1",
@@ -95,3 +98,88 @@ def test_to_csi_applies_owl_naming_by_default():
     assert validate_csi(doc) == []
     raw_doc = to_csi(analysis, source={"kind": "arango", "ref": "x"}, owl_naming=False)
     assert raw_doc["conceptualModel"]["entities"][0]["name"] == "documents"
+
+
+def _analysis(entities, mapping, relationships=(), rel_mapping=None, **physical):
+    return {
+        "conceptualSchema": {"entities": entities, "relationships": list(relationships)},
+        "physicalMapping": {"entities": mapping, "relationships": rel_mapping or {}, **physical},
+        "metadata": {},
+    }
+
+
+def test_to_csi_refuses_two_entities_that_rename_to_one_name():
+    # `user` and `users` both become `User`; the mapping kept only one of them.
+    analysis = _analysis(
+        [{"name": "user"}, {"name": "users"}],
+        {
+            "user": {"style": "LABEL", "collectionName": "nodes", "typeField": "kind", "typeValue": "user"},
+            "users": {"style": "COLLECTION", "collectionName": "users"},
+        },
+    )
+    with pytest.raises(SchemaAnalyzerError, match=r"entity names: 'user', 'users' all become 'User'") as err:
+        to_csi(analysis)
+    assert err.value.code == "INVALID_REQUEST"
+    assert "entity_overrides" in str(err.value)
+    # The documented way out: an override keeps both mappings.
+    doc = to_csi(analysis, entity_overrides={"user": "UserLabel"})
+    assert sorted(doc["arangoPhysicalMapping"]["entities"]) == ["User", "UserLabel"]
+
+
+def test_to_csi_refuses_two_properties_that_rename_to_one_name():
+    analysis = _analysis(
+        [{"name": "Account", "properties": [{"name": "account_id"}, {"name": "accountId"}]}],
+        {"Account": {"style": "COLLECTION", "collectionName": "accounts"}},
+    )
+    with pytest.raises(SchemaAnalyzerError, match=r"property names on 'Account': 'accountId', 'account_id'"):
+        to_csi(analysis)
+    doc = to_csi(analysis, property_overrides={"accountId": "legacyAccountId"})
+    assert sorted(doc["arangoPhysicalMapping"]["entities"]["Account"]["properties"]) == ["accountId", "legacyAccountId"]
+
+
+def test_to_csi_refuses_two_relationships_that_rename_to_one_name():
+    analysis = _analysis(
+        [{"name": "A"}, {"name": "B"}],
+        {},
+        relationships=[
+            {"type": "HAS_B", "fromEntity": "A", "toEntity": "B"},
+            {"type": "hasB", "fromEntity": "B", "toEntity": "A"},
+        ],
+        rel_mapping={
+            "HAS_B": {"style": "DEDICATED_COLLECTION", "edgeCollectionName": "has_b"},
+            "hasB": {"style": "DEDICATED_COLLECTION", "edgeCollectionName": "b_links"},
+        },
+    )
+    with pytest.raises(SchemaAnalyzerError, match=r"relationship names: 'HAS_B', 'hasB' all become 'hasB'"):
+        to_csi(analysis)
+
+
+def test_to_csi_allows_one_relationship_type_used_twice():
+    # The same raw type on two conceptual relationships is one name, not a clash.
+    analysis = _analysis(
+        [{"name": "A"}, {"name": "B"}],
+        {},
+        relationships=[
+            {"type": "LINKS", "fromEntity": "A", "toEntity": "B"},
+            {"type": "LINKS", "fromEntity": "B", "toEntity": "A"},
+        ],
+    )
+    assert [r["type"] for r in to_csi(analysis)["conceptualModel"]["relationships"]] == ["links", "links"]
+
+
+def test_to_csi_renames_shard_family_members_and_subclass_proposals():
+    analysis = _analysis(
+        [{"name": "IBEXDocument"}, {"name": "OR1200Document"}],
+        {
+            "IBEXDocument": {"style": "COLLECTION", "collectionName": "IBEX_Documents"},
+            "OR1200Document": {"style": "COLLECTION", "collectionName": "OR1200_Documents"},
+        },
+        shardFamilies=[{"name": "Document", "members": [{"entity": "IBEXDocument"}, {"entity": "OR1200Document"}]}],
+    )
+    analysis["conceptualSchema"]["subClassOfProposals"] = [{"subClass": "IBEXDocument", "superClass": "Document"}]
+    back = from_csi(to_csi(analysis))
+    names = {e["name"] for e in back["conceptualSchema"]["entities"]}
+    members = {m["entity"] for m in back["physicalMapping"]["shardFamilies"][0]["members"]}
+    proposal = back["conceptualSchema"]["subClassOfProposals"][0]
+    assert members == names == {"IbexDocument", "Or1200Document"}
+    assert proposal == {"subClass": "IbexDocument", "superClass": "Document"}
