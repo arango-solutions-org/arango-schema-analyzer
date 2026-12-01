@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Foreign-key inference finds a target collection whose name has a prefix (issue #82).**
+  `customer_id` used to find only a `customer` or `customers` collection, so collections
+  named `dim_customer`, `old_hotels`/`new_hotels` or `v2_rooms` got no inferred references.
+  - **Now:** the exact name is tried first, and that answer is unchanged. Only when no
+    collection has the exact name does inference accept one behind a known prefix (`dim`,
+    `fact`, `fct`, `stg`, `tbl`, `raw`, `src`, `ref`, `lkp`, `old`, `new`, `legacy`, `v1`,
+    `v2`…). A collection with the source collection's own prefix wins, so `old_rooms.hotel_id`
+    points at `old_hotels`, never `new_hotels`. Otherwise a `dim`, `ref` or `lkp` collection
+    wins, so `fact_sales.customer_id` points at `dim_customer`, not `stg_customer`. A
+    prefixed match scores 0.1 lower than an exact one, and its evidence names the prefix.
+  - **ArangoDB only:** camelCase prefixes count too (`dimCustomer`, `tblOrders`). An
+    all-capitals name is never split (`NEWSLETTERS`).
+  - **Output change:** only schemas with prefixed collection names gain references. None of
+    the bundled eval domains has one.
+  - Port of relational-schema-analyzer#79 (PR relational-schema-analyzer#82), so the two
+    engines propose the same targets.
+
 ## 0.22.0 — 2026-11-23
 
 A minor version because every JSON-LD `@id` changes: the OWL JSON-LD export now names the
