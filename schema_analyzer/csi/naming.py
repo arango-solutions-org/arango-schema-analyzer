@@ -383,14 +383,21 @@ def apply_owl_naming(
     if isinstance(phys_rels, dict) and rel_renames:
         physical["relationships"] = {rel_renames.get(name, name): spec for name, spec in phys_rels.items()}
 
-    # Entity names are referenced from two more places; leave neither on the old name.
+    # Entity names are referenced from three more places; leave none on the old name.
     families = [f for f in physical.get("shardFamilies") or [] if isinstance(f, dict)]
     refs = [(m, "entity") for f in families for m in f.get("members") or [] if isinstance(m, dict)]
     proposals = [p for p in conceptual.get("subClassOfProposals") or [] if isinstance(p, dict)]
     refs += [(p, end) for p in proposals for end in ("subClass", "superClass")]
+    abstracts = [a for a in conceptual.get("abstractClasses") or [] if isinstance(a, dict)]
+    refs += [(a, "conceptualClass") for a in abstracts]
     for holder, key in refs:
         if isinstance(holder.get(key), str) and holder[key] in entity_renames:
             holder[key] = entity_renames[holder[key]]
+    for abstract in abstracts:
+        for key in ("subClasses", "members"):
+            names = abstract.get(key)
+            if isinstance(names, list):
+                abstract[key] = [entity_renames.get(n, n) if isinstance(n, str) else n for n in names]
 
     return doc
 
@@ -406,7 +413,8 @@ def _refuse_clashes(what: str, renames: dict[str, str], override_arg: str) -> No
     if clashes:
         raise SchemaAnalyzerError(
             f"OWL naming would merge {what}: {'; '.join(clashes)}. "
-            f"Give one of each a distinct name with {override_arg}, or pass owl_naming=False",
+            f"Rename one of each at the source, or call to_csi with {override_arg} "
+            "or owl_naming=False",
             code="INVALID_REQUEST",
         )
 

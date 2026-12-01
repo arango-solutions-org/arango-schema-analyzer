@@ -950,8 +950,11 @@ class AgenticSchemaAnalyzer:
         domain_hint: DomainHint | None = None,
         entity_strategy: str = "auto",
     ) -> AnalysisResult:
+        # setdefault, not get: the FK and declared-reference passes below append to
+        # data["metadata"], and md must be that same dict.
         md = data.get("metadata")
-        md = md if isinstance(md, dict) else {}
+        if not isinstance(md, dict):
+            md = data["metadata"] = {}
 
         # The LLM only ever saw the top-K discriminator values the snapshot
         # sampled, so value drops apply to this path as much as to baseline

@@ -183,3 +183,22 @@ def test_to_csi_renames_shard_family_members_and_subclass_proposals():
     proposal = back["conceptualSchema"]["subClassOfProposals"][0]
     assert members == names == {"IbexDocument", "Or1200Document"}
     assert proposal == {"subClass": "IbexDocument", "superClass": "Document"}
+
+
+def test_to_csi_renames_abstract_classes_with_their_entities():
+    analysis = _analysis(
+        [{"name": "orders"}, {"name": "online_orders"}, {"name": "Order_Base", "abstract": True}],
+        {
+            "orders": {"style": "COLLECTION", "collectionName": "orders"},
+            "online_orders": {"style": "COLLECTION", "collectionName": "online_orders"},
+        },
+    )
+    analysis["conceptualSchema"]["abstractClasses"] = [
+        {"conceptualClass": "Order_Base", "subClasses": ["orders", "online_orders"], "members": ["orders"]}
+    ]
+    back = from_csi(to_csi(analysis))
+    abstract = back["conceptualSchema"]["abstractClasses"][0]
+    names = {e["name"] for e in back["conceptualSchema"]["entities"]}
+    assert abstract["conceptualClass"] in names
+    assert set(abstract["subClasses"]) <= names
+    assert set(abstract["members"]) <= names
