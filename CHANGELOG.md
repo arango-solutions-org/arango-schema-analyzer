@@ -20,6 +20,11 @@
   - Port of relational-schema-analyzer#79 (PR relational-schema-analyzer#82), so the two
     engines propose the same targets.
 
+### Removed
+- The type aliases `multitenancy.MultitenancyStyle`, `sharding_profile.ShardingStatus` and
+  `tenant_scope.TenantScopeSource`. Nothing in the library annotates with them, and no
+  consumer imports them. They were `typing.Literal` aliases, so no runtime value changes.
+
 ### Fixed
 - **A copy of a schema no longer links to its twin in another copy (issue #84).** With
   `old_` and `new_` copies of the same collections, the key-name pass matched

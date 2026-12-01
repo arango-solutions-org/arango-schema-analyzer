@@ -60,16 +60,6 @@ _DEFAULT_TENANT_COLLECTION_PATTERNS_COMPILED: tuple[re.Pattern[str], ...] = tupl
     re.compile(p) for p in TENANT_COLLECTION_NAMING_PATTERNS
 )
 
-MultitenancyStyle = Literal[
-    "none",
-    "disjoint_smartgraph",
-    "shard_key",
-    "discriminator_field",
-    "collection_per_tenant",
-    "database_per_tenant",
-    "unknown_single_db",
-]
-
 MultitenancyStatus = Literal["ok", "degraded"]
 
 
@@ -554,6 +544,5 @@ def classify_multitenancy(
 
 __all__ = [
     "MultitenancyStatus",
-    "MultitenancyStyle",
     "classify_multitenancy",
 ]

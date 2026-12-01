@@ -62,15 +62,8 @@ DEFAULT_TENANT_ROOT_NAMES: tuple[str, ...] = TENANT_SCOPE_ROOT_NAMES
 
 DEFAULT_MAX_HOPS: int = TENANT_SCOPE_MAX_HOPS
 
-# Discovery sources surfaced in the tenantScopeReport metadata block.
+# Roles surfaced in the tenantScopeReport metadata block.
 TenantScopeRole = Literal["tenant_root", "tenant_scoped", "global"]
-TenantScopeSource = Literal[
-    "explicit_annotation",
-    "denorm_field_heuristic",
-    "traversal_reachability",
-    "tenant_root",
-    "global_default",
-]
 
 # --- Configuration ----------------------------------------------------------
 
@@ -389,6 +382,5 @@ __all__ = [
     "DEFAULT_MAX_HOPS",
     "DEFAULT_TENANT_ROOT_NAMES",
     "TenantScopeRole",
-    "TenantScopeSource",
     "annotate_tenant_scope",
 ]

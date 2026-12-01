@@ -60,8 +60,6 @@ ShardingStyle = Literal[
     "Sharded",
 ]
 
-ShardingStatus = Literal["ok", "degraded"]
-
 CollectionKind = Literal[
     "smartgraph",
     "satellite",
@@ -380,7 +378,6 @@ def classify_sharding_profile(
 
 __all__ = [
     "CollectionKind",
-    "ShardingStatus",
     "ShardingStyle",
     "classify_sharding_profile",
 ]
