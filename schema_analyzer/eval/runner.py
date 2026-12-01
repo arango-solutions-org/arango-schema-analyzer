@@ -191,11 +191,7 @@ def _run_one(
 
 def _fallback_reason(warnings: list[str]) -> str:
     """The analyzer's warnings for a fallback run, de-duplicated in order."""
-    seen: list[str] = []
-    for w in warnings:
-        if w and w not in seen:
-            seen.append(w)
-    return "; ".join(seen) or "baseline used although an LLM was requested"
+    return "; ".join(dict.fromkeys(w for w in warnings if w)) or "baseline used although an LLM was requested"
 
 
 def _reset_eval_database(db: StandardDatabase) -> None:
