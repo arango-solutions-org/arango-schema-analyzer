@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .utils import singularize
+from .utils import collections_by_name, conceptual_entities, mapping_collection_names, singularize
 
 # Composite health-score weights. Components that are not applicable for a
 # given schema (see ``compute_health_score``) are dropped and the remaining
@@ -35,11 +35,7 @@ HEALTH_WEIGHTS = {
 
 
 def _entity_names(conceptual: dict[str, Any]) -> list[str]:
-    out: list[str] = []
-    for e in conceptual.get("entities", []) or []:
-        if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"]:
-            out.append(e["name"])
-    return out
+    return [e["name"] for e in conceptual_entities(conceptual)]
 
 
 def _ratio(num: int, denom: int) -> float | None:
@@ -98,21 +94,6 @@ def compute_structural_metrics(conceptual: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _mapping_collection_names(physical_mapping: dict[str, Any]) -> list[str]:
-    names: list[str] = []
-    entities = physical_mapping.get("entities")
-    if isinstance(entities, dict):
-        for entry in entities.values():
-            if isinstance(entry, dict) and isinstance(entry.get("collectionName"), str):
-                names.append(entry["collectionName"])
-    relationships = physical_mapping.get("relationships")
-    if isinstance(relationships, dict):
-        for entry in relationships.values():
-            if isinstance(entry, dict) and isinstance(entry.get("edgeCollectionName"), str):
-                names.append(entry["edgeCollectionName"])
-    return names
-
-
 def compute_grounding_metrics(
     conceptual: dict[str, Any],
     physical_mapping: dict[str, Any],
@@ -123,13 +104,8 @@ def compute_grounding_metrics(
     Checks that every collection the mapping references actually exists in the
     snapshot, and that every conceptual entity has a mapping entry.
     """
-    snapshot_names = {
-        c.get("name")
-        for c in (snapshot.get("collections", []) or [])
-        if isinstance(c, dict) and isinstance(c.get("name"), str)
-    }
-
-    mapped = _mapping_collection_names(physical_mapping)
+    snapshot_names = collections_by_name(snapshot)
+    mapped = mapping_collection_names(physical_mapping)
     grounded = [n for n in mapped if n in snapshot_names]
     ungrounded = sorted({n for n in mapped if n not in snapshot_names})
 
@@ -140,9 +116,7 @@ def compute_grounding_metrics(
     # A synthesized abstract class has no physical mapping *by design* — the absent mapping
     # is precisely what marks it as not directly queryable (PRD §6.3). Counting it as
     # ungrounded would penalise the analyzer for discovering a taxonomy.
-    abstract_names = {
-        e.get("name") for e in (conceptual.get("entities") or []) if isinstance(e, dict) and e.get("abstract") is True
-    }
+    abstract_names = {e["name"] for e in conceptual_entities(conceptual) if e.get("abstract") is True}
     unmapped_entities = sorted(n for n in entity_names if n not in mapped_entity_keys and n not in abstract_names)
 
     return {

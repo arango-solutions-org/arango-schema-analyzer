@@ -45,6 +45,18 @@
     `analyzer.py`, so a block added for one path reaches the others.
   - **Output change:** on the LLM path and its baseline fallback only, those two blocks
     now appear when there are proposals. Nothing else in any result changes.
+- **Quality grounding reads a mapping's collection names the way reconciliation does.**
+  `compute_grounding_metrics` looked only at a relationship's `edgeCollectionName`, so a
+  relationship mapped by the pre-#6 `collectionName` was never checked against the
+  snapshot, while `reconcile` counted it as covered.
+  - **Now:** both read names through one helper, `utils.mapping_collection_names`.
+    `collections_referenced_by_mapping` returns the same set as before.
+  - **Output change** (`metadata.qualityMetrics.grounding`): a relationship mapped by
+    `collectionName` is now counted, and an empty `collectionName` or
+    `edgeCollectionName` is no longer counted as a mapped, ungrounded collection named
+    `""`. A collection shared by several mapping entries still counts once per entry.
+  - `quality` and `reconcile` read snapshot collection names through
+    `utils.collections_by_name`, and entity names through `utils.conceptual_entities`.
 
 ## 0.22.0 — 2026-11-23
 

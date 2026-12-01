@@ -23,6 +23,7 @@ from __future__ import annotations
 from typing import Any
 
 from .baseline import infer_baseline_from_snapshot
+from .utils import collections_by_name, mapping_collection_names
 
 RECONCILIATION_STRATEGY = "baseline_per_missing_collection"
 
@@ -35,13 +36,7 @@ def snapshot_collection_names(snapshot: dict[str, Any]) -> set[str]:
     LLM-supplied ``collectionName`` / ``edgeCollectionName`` values
     before they are persisted in the analysis output.
     """
-    out: set[str] = set()
-    for c in snapshot.get("collections") or []:
-        if isinstance(c, dict):
-            name = c.get("name")
-            if isinstance(name, str) and name:
-                out.add(name)
-    return out
+    return {name for name in collections_by_name(snapshot) if name}
 
 
 def strip_unknown_collection_names(
@@ -102,29 +97,7 @@ def collections_referenced_by_mapping(physical_mapping: dict[str, Any]) -> set[s
     ``collectionName`` — both are recognised so this helper is stable
     across the rename.
     """
-    names: set[str] = set()
-    if not isinstance(physical_mapping, dict):
-        return names
-
-    entities = physical_mapping.get("entities")
-    if isinstance(entities, dict):
-        for entry in entities.values():
-            if not isinstance(entry, dict):
-                continue
-            col = entry.get("collectionName")
-            if isinstance(col, str) and col:
-                names.add(col)
-
-    relationships = physical_mapping.get("relationships")
-    if isinstance(relationships, dict):
-        for entry in relationships.values():
-            if not isinstance(entry, dict):
-                continue
-            col = entry.get("edgeCollectionName") or entry.get("collectionName")
-            if isinstance(col, str) and col:
-                names.add(col)
-
-    return names
+    return set(mapping_collection_names(physical_mapping))
 
 
 def reconcile_physical_mapping(
@@ -146,11 +119,7 @@ def reconcile_physical_mapping(
     (so callers can omit the ``metadata.reconciliation`` key entirely —
     the contract says do not emit an empty key).
     """
-    snapshot_col_names = [
-        c.get("name")
-        for c in (snapshot.get("collections") or [])
-        if isinstance(c, dict) and isinstance(c.get("name"), str) and c.get("name")
-    ]
+    snapshot_col_names = [name for name in collections_by_name(snapshot) if name]
     if not snapshot_col_names:
         return None
 
