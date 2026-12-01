@@ -20,6 +20,10 @@ defaults, which are already exercised across five value samplers. Divergences ar
   sets are disjoint by construction.
 * A collection-name prefix run into a camelCase name (``dimCustomer``, ``tblOrders``) is
   recognised as well as an underscore one (``dim_customer``); RSA reads underscores only.
+* The rule that a copy of a schema refers within itself (RSA #81) lives in the key-name
+  pass only. Composites here fold single-field candidates rather than scanning
+  multi-column keys, so they inherit it, and an ``_id``-shaped value naming the other
+  copy is followed as the data says.
 """
 
 from __future__ import annotations
@@ -310,6 +314,47 @@ def _targets_for_prefix(
     return [(c, p) for c, p in (same_copy or reference or prefixed)]
 
 
+# ── copies of one schema (RSA #81) ───────────────────────────────────────────
+
+#: Prefixes that mark a *copy* of the same collections: ``old``/``new``, ``legacy``,
+#: numbered ``v1``/``v2`` (see ``_VERSION_PREFIX``), and the pipeline layers
+#: ``stg``/``raw``/``src``. Same lists as RSA's. Explicit, so a prefix added to
+#: ``_COLLECTION_NAME_PREFIXES`` later is *not* a copy until someone says so: treating
+#: collections as copies removes suggestions, so the safe default is not to.
+_COPY_PREFIXES = frozenset({"old", "new", "legacy", "stg", "raw", "src"})
+#: Prefixes that mark a role, not a copy: ``fact_order → dim_order`` is a fact pointing at
+#: its dimension. Every prefix is in exactly one of the two sets (a test checks it).
+_ROLE_PREFIXES = frozenset({"dim", "fact", "fct", "ref", "lkp", "tbl"})
+
+
+def _copy_of(name: str) -> str | None:
+    """The copy ``name`` belongs to (``"old"`` for ``old_rental`` or ``oldRental``), or ``None``."""
+    split = _collection_name_prefix(name)
+    if split is None:
+        return None
+    prefix = split[0]
+    return prefix if prefix in _COPY_PREFIXES or _VERSION_PREFIX.fullmatch(prefix) else None
+
+
+def _within_own_copy(source: str, matches: list[str]) -> list[str]:
+    """Key-name matches, without other copies' collections when the source's copy has one.
+
+    Ported from RSA's ``_within_own_copy`` (RSA #81). ``old_payment.rental_id`` matches the
+    key of ``old_rental`` and of ``new_rental`` equally; the name gives no reason to cross
+    into the other copy, so only ``old_rental`` stays. A key only another copy holds is
+    kept: ``new_hotel_xref.old_hotel_code`` is a migration mapping saying which copy it
+    means. A collection outside every copy is never dropped.
+
+    ARANGO: this is the only pass that needs it. RSA's composite pass scans multi-column
+    keys and needs its own check; here composites fold single-field candidates that have
+    already been through this filter or #82's own-copy-first lookup.
+    """
+    own = _copy_of(source)
+    if own is None or not any(_copy_of(m) == own for m in matches):
+        return matches
+    return [m for m in matches if _copy_of(m) in (own, None)]
+
+
 def _split_prefix(field_name: str) -> list[tuple[str, str, InferenceMethod, float]]:
     """``(prefix, required_key_suffix, method, base_confidence)``.
 
@@ -437,11 +482,17 @@ def _candidates_for_field(
                     candidates.append(candidate)
 
     if lowered not in opts.generic_key_names:
-        for foreign, foreign_shape in collections.items():
-            if foreign == name or len(foreign_shape.key_fields) != 1:
+        # The source itself stays in `matches` so `_within_own_copy` sees its own copy's
+        # key; it is skipped as a target below.
+        matches = [
+            foreign
+            for foreign, foreign_shape in collections.items()
+            if len(foreign_shape.key_fields) == 1 and _normalize(foreign_shape.key_fields[0]) == _normalize(field_name)
+        ]
+        for foreign in _within_own_copy(name, matches):
+            if foreign == name:
                 continue
-            if _normalize(foreign_shape.key_fields[0]) != _normalize(field_name):
-                continue
+            foreign_shape = collections[foreign]
             candidate = _make_candidate(
                 collections,
                 name,

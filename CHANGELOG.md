@@ -20,6 +20,22 @@
   - Port of relational-schema-analyzer#79 (PR relational-schema-analyzer#82), so the two
     engines propose the same targets.
 
+### Fixed
+- **A copy of a schema no longer links to its twin in another copy (issue #84).** With
+  `old_` and `new_` copies of the same collections, the key-name pass matched
+  `old_payment.rental_id` to the key of both `old_rental` and `new_rental`.
+  - **Now:** when a collection in the source's own copy holds the key, other copies'
+    collections holding it are dropped. A key only the other copy holds keeps its link, so
+    a migration mapping such as `new_hotel_xref.old_hotel_code → old_hotels` still works.
+    Collections outside every copy are never dropped.
+  - Copies are `old`, `new`, `legacy`, `v1`, `v2`… and the layers `stg`, `raw`, `src`.
+    Role prefixes (`dim`, `fact`, `fct`, `ref`, `lkp`, `tbl`) are not copies:
+    `fact_order → dim_order` is unaffected. camelCase copies (`oldRental`) count.
+  - An `_id`-shaped value naming the other copy (`new_rental/1`) is still followed.
+  - **Output change:** only schemas holding copies lose suggestions. None of the bundled
+    eval domains has one.
+  - Port of relational-schema-analyzer#81 (PR relational-schema-analyzer#84).
+
 ## 0.22.0 — 2026-11-23
 
 A minor version because every JSON-LD `@id` changes: the OWL JSON-LD export now names the
