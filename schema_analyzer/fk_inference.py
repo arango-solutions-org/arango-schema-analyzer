@@ -18,6 +18,8 @@ defaults, which are already exercised across five value samplers. Divergences ar
 * Fields excluded by ``type_detection._ID_SUFFIXES`` are deliberately re-admitted. That
   exclusion is correct for discriminator detection and exactly wrong here; the two candidate
   sets are disjoint by construction.
+* A collection-name prefix run into a camelCase name (``dimCustomer``, ``tblOrders``) is
+  recognised as well as an underscore one (``dim_customer``); RSA reads underscores only.
 """
 
 from __future__ import annotations
@@ -154,6 +156,7 @@ def infer_foreign_keys(
     opts = options or InferenceOptions()
     edges = existing_relationships or set()
     key_index = _build_key_index(collections)
+    prefixed_index = _build_prefixed_index(collections)
 
     single: list[InferredForeignKey] = []
     for name, shape in sorted(collections.items()):
@@ -163,7 +166,9 @@ def infer_foreign_keys(
                 continue
             if field_name.startswith("_"):
                 continue
-            single.extend(_candidates_for_field(collections, name, field_name, shape, key_index, opts, edges))
+            single.extend(
+                _candidates_for_field(collections, name, field_name, shape, key_index, prefixed_index, opts, edges)
+            )
 
     composite: list[InferredForeignKey] = []
     if opts.allow_composite:
@@ -198,6 +203,111 @@ def _name_variants(name: str) -> set[str]:
     base = _normalize(name)
     singular = _normalize(singularize(name))
     return {base, singular, f"{singular}s", f"{singular}es"}
+
+
+# ── collection-name prefixes (RSA #79) ───────────────────────────────────────
+
+#: Collection-name prefixes that mark a collection's role or copy rather than what it holds.
+#: Same list as RSA's ``_TABLE_NAME_PREFIXES``: collections landed from a warehouse keep
+#: ``dim_customer``, staging layers ``stg_customer``, migrations ``old_hotels``/``new_hotels``.
+#: A fixed list on purpose — reading *any* first word as a prefix would make ``order_items``
+#: an ``order_`` copy of ``items``.
+_COLLECTION_NAME_PREFIXES = frozenset(
+    {"dim", "fact", "fct", "stg", "tbl", "raw", "src", "ref", "lkp", "old", "new", "legacy"}
+)
+#: Numbered copies — ``v1_``, ``v2_`` — are the same kind of prefix as ``old_``/``new_``.
+_VERSION_PREFIX = re.compile(r"v\d+")
+#: Prefixes of collections that exist to be referenced. When ``dim_customer`` and
+#: ``stg_customer`` both match, a fact collection means the dimension (RSA PR #82 review).
+_REFERENCE_COLLECTION_PREFIXES = frozenset({"dim", "ref", "lkp"})
+#: Confidence deducted when the target was found only behind a prefix: an exact name wins
+#: any tie, and the prefix alone never pushes a candidate under ``min_confidence``.
+_PREFIXED_COLLECTION_PENALTY = 0.1
+_VERSION_HEAD = re.compile(r"[vV]\d+")
+
+
+def _is_known_prefix(word: str) -> bool:
+    lowered = word.lower()
+    return lowered in _COLLECTION_NAME_PREFIXES or _VERSION_PREFIX.fullmatch(lowered) is not None
+
+
+def _camel_prefix(name: str) -> tuple[str, str] | None:
+    """ARANGO: a known prefix run into a camelCase/PascalCase name.
+
+    ``dimCustomer``, ``tblOrders``, ``DimCustomer``, ``v2Rooms``, ``V2Rooms``. The name must
+    go on with a capital (``newsItems``, ``dimension`` and ``Newcomers`` do not). A word
+    prefix must also hold a lower-case letter, because an all-capitals name has no case
+    boundary at all: ``NEWSLETTERS`` is not ``NEW`` + ``SLETTERS``. A version prefix needs
+    no such letter, since its digit already ends it: ``V2Rooms`` is ``V2`` + ``Rooms``.
+    RSA reads underscores only (RSA #83).
+    """
+    heads = [p for p in _COLLECTION_NAME_PREFIXES if name.lower().startswith(p)]
+    version = _VERSION_HEAD.match(name)
+    if version:
+        heads.append(version.group(0))
+    for head in sorted(heads, key=len, reverse=True):
+        n = len(head)
+        rest = name[n:]
+        is_version = _VERSION_HEAD.fullmatch(name[:n]) is not None
+        if rest[:1].isupper() and (is_version or any(ch.islower() for ch in name[:n])):
+            return name[:n].lower(), rest
+    return None
+
+
+def _collection_name_prefix(name: str) -> tuple[str, str] | None:
+    """Split ``dim_customer`` into ``("dim", "customer")``; ``None`` without a known prefix.
+
+    The prefix comes back lower-cased; the rest keeps its casing for ``_name_variants``.
+    """
+    head, sep, rest = name.partition("_")
+    if sep and rest and _is_known_prefix(head):
+        return head.lower(), rest
+    return _camel_prefix(name)
+
+
+def _build_prefixed_index(collections: dict[str, CollectionShape]) -> dict[str, list[tuple[str, str]]]:
+    """``{normalized base name: [(collection, prefix), ...]}`` for prefixed collections.
+
+    ARANGO: separate from ``_build_key_index`` because ``_normalize`` drops ``_``, so
+    ``dim_customer`` is indexed there as ``dimcustomer`` and the prefix boundary is gone.
+    RSA scans table names instead; the answer is the same.
+    """
+    index: dict[str, list[tuple[str, str]]] = {}
+    for name in collections:
+        split = _collection_name_prefix(name)
+        if split is None:
+            continue
+        prefix, base = split
+        for variant in _name_variants(base):
+            index.setdefault(variant, []).append((name, prefix))
+    return index
+
+
+def _targets_for_prefix(
+    prefix: str,
+    source: str,
+    key_index: dict[str, list[str]],
+    prefixed_index: dict[str, list[tuple[str, str]]],
+) -> list[tuple[str, str | None]]:
+    """``(collection, removed_prefix)`` the field prefix could name; ``None`` = exact name.
+
+    Ported from RSA's ``_candidate_tables_for_prefix``, three steps, first that finds wins:
+
+    1. **Exactly** — unchanged, so no schema that already got an answer gets a different one.
+    2. **With the source collection's own prefix** — ``old_rooms.hotel_id`` → ``old_hotels``.
+    3. **With any known prefix**, a reference prefix (``dim``/``ref``/``lkp``) winning over
+       the rest — ``fact_sales.customer_id`` → ``dim_customer``, not ``stg_customer``. If
+       several still match, all are returned: nothing in the names says which is meant.
+    """
+    normalized = _normalize(prefix)
+    exact = key_index.get(normalized, [])
+    if exact:
+        return [(c, None) for c in exact]
+    prefixed = prefixed_index.get(normalized, [])
+    source_split = _collection_name_prefix(source)
+    same_copy = [(c, p) for c, p in prefixed if source_split is not None and p == source_split[0]]
+    reference = [(c, p) for c, p in prefixed if p in _REFERENCE_COLLECTION_PREFIXES]
+    return [(c, p) for c, p in (same_copy or reference or prefixed)]
 
 
 def _split_prefix(field_name: str) -> list[tuple[str, str, InferenceMethod, float]]:
@@ -255,6 +365,7 @@ def _candidates_for_field(
     field_name: str,
     shape: CollectionShape,
     key_index: dict[str, list[str]],
+    prefixed_index: dict[str, list[tuple[str, str]]],
     opts: InferenceOptions,
     edges: set[tuple[str, str]],
 ) -> list[InferredForeignKey]:
@@ -281,7 +392,7 @@ def _candidates_for_field(
 
     # Original casing, not `lowered` — the camel branch needs the boundary to still be there.
     for prefix, required_suffix, method, base in _split_prefix(field_name):
-        for foreign in key_index.get(_normalize(prefix), []):
+        for foreign, collection_prefix in _targets_for_prefix(prefix, name, key_index, prefixed_index):
             if foreign == name:
                 continue
             foreign_shape = collections[foreign]
@@ -303,6 +414,7 @@ def _candidates_for_field(
                     # target the collection key only — never a unique field (avoids noise
                     # like `document_id` also proposing `documents.code`).
                     continue
+                total_penalty = penalty + (0.0 if collection_prefix is None else _PREFIXED_COLLECTION_PENALTY)
                 candidate = _make_candidate(
                     collections,
                     name,
@@ -310,8 +422,15 @@ def _candidates_for_field(
                     foreign,
                     [foreign_field],
                     method=method,
-                    base_confidence=base - penalty,
-                    evidence=[f"name pattern '{field_name}' → {foreign}.{foreign_field}"],
+                    base_confidence=base - total_penalty,
+                    evidence=[
+                        f"name pattern '{field_name}' → {foreign}.{foreign_field}"
+                        + (
+                            ""
+                            if collection_prefix is None
+                            else f" (matched after removing collection-name prefix '{collection_prefix}')"
+                        )
+                    ],
                     edges=edges,
                 )
                 if candidate is not None:
