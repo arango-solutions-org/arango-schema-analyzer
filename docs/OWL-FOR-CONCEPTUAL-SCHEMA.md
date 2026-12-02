@@ -320,6 +320,10 @@ phys:observedCardinality a owl:AnnotationProperty .
 phys:attributeName a owl:AnnotationProperty .
 phys:attributePath a owl:AnnotationProperty .
 phys:multiValued a owl:AnnotationProperty .
+phys:tableName a owl:AnnotationProperty .
+phys:toTableName a owl:AnnotationProperty .
+phys:fromColumnOrder a owl:AnnotationProperty .
+phys:toColumnOrder a owl:AnnotationProperty .
 
 # Physical mappings on classes
 :User phys:mappingStyle "COLLECTION" ;
@@ -345,6 +349,12 @@ phys:multiValued a owl:AnnotationProperty .
     phys:typeField "relation" ;
     phys:typeValue "authored" .
 
+:partOf phys:mappingStyle "FOREIGN_KEY" ;
+    phys:tableName "chunks" ;
+    phys:toTableName "documents" ;
+    phys:fromColumnOrder "[\"document_id\"]" ;
+    phys:toColumnOrder "[\"_key\"]" .
+
 # Physical locations on datatype properties
 :email phys:attributeName "email_address" .
 :city phys:attributePath "[\"address\", \"city\"]" .
@@ -360,12 +370,21 @@ phys:multiValued a owl:AnnotationProperty .
 | `phys:labelsField` | class | For `LABELS`: the field holding each document's list of labels. |
 | `phys:labelValue` | class | For `LABELS`: the label in that list that selects this class. |
 | `phys:edgeCollectionName` | object property | The edge collection holding the relationship's edges. |
+| `phys:tableName` | object property | For `FOREIGN_KEY`: the collection whose documents hold the referencing attribute(s). |
+| `phys:toTableName` | object property | For `FOREIGN_KEY`: the referenced collection. |
+| `phys:fromColumnOrder` | object property | For `FOREIGN_KEY`: the referencing field(s), as one JSON array in order. |
+| `phys:toColumnOrder` | object property | For `FOREIGN_KEY`: the referenced field(s) (usually `["_key"]`), as one JSON array in the same order. |
 | `phys:observedCardinality` | object property | `1:1`, `1:N`, `N:1` or `N:M`, from sampled statistics (`metadata.statistics`); the export also marks `owl:FunctionalProperty` / `owl:InverseFunctionalProperty` from it. It is what was observed, not a constraint. |
 | `phys:attributeName` | datatype property | The stored field, written only when it differs from the property's IRI local name. |
 | `phys:attributePath` | datatype property | For a value inside a nested object: a JSON array with one name per level. `phys:attributeName` is then absent. |
 | `phys:multiValued` | datatype property | `"true"` when the field holds a list: read one value per element. |
 
 The JSON-LD export carries the same annotations on the same nodes.
+
+The four `FOREIGN_KEY` annotations use relational-schema-analyzer's names and format, so
+one reader handles both exports: there a "table" is a table and a "column" a column, here
+a collection and a field. A field list is one JSON-array literal, not one triple per field,
+because RDF triples are unordered and a multi-field reference has to keep its order.
 
 ---
 
