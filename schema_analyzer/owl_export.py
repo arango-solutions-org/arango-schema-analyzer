@@ -40,6 +40,19 @@ _RELATIONSHIP_ANNOTATIONS: tuple[tuple[str, str], ...] = (
     ("typeValue", "typeValue"),
 )
 
+#: Where a ``FOREIGN_KEY`` relationship lives, as ``(annotation local name, mapping key)``:
+#: the collection holding the referencing attribute, the referenced collection, and each
+#: side's fields. The names are relational-schema-analyzer's (issue #88), so one reader
+#: handles both exports; "table" there is a collection here, and "column" a field. Field
+#: lists are one JSON-array literal each, because RDF triples are unordered and a
+#: multi-field reference has to keep its order.
+_FOREIGN_KEY_ANNOTATIONS: tuple[tuple[str, str], ...] = (
+    ("tableName", "fromCollection"),
+    ("toTableName", "toCollection"),
+    ("fromColumnOrder", "fromFields"),
+    ("toColumnOrder", "toKeyFields"),
+)
+
 #: Every ``phys:`` annotation property the exports can write, declared once in the
 #: Turtle header: the two mapping tables, the observed cardinality of a relationship,
 #: and the location annotations of a datatype property.
@@ -49,6 +62,7 @@ _ANNOTATION_PROPERTIES: tuple[str, ...] = (
     "attributeName",
     "attributePath",
     "multiValued",
+    *(name for name, _ in _FOREIGN_KEY_ANNOTATIONS),
 )
 
 
@@ -98,6 +112,25 @@ def _property_path(mapping: Any, prop: str) -> list[str] | None:
 def _property_multi_valued(mapping: Any, prop: str) -> bool:
     """Whether an entity mapping marks *prop* ``multiValued`` (its attribute holds a list)."""
     return _property_spec(mapping, prop).get("multiValued") is True
+
+
+def _foreign_key_location(mapping: Any) -> list[tuple[str, str]]:
+    """``(annotation local name, value)`` for where a ``FOREIGN_KEY`` relationship lives.
+
+    Field lists are written as a compact JSON array, byte for byte as
+    relational-schema-analyzer writes ``phys:fromColumnOrder``.
+    """
+    if not isinstance(mapping, dict) or mapping.get("style") != "FOREIGN_KEY":
+        return []
+    out: list[tuple[str, str]] = []
+    for name, key in _FOREIGN_KEY_ANNOTATIONS:
+        value = mapping.get(key)
+        if isinstance(value, list):
+            if value:
+                out.append((name, json.dumps([str(v) for v in value], ensure_ascii=False, separators=(",", ":"))))
+        elif isinstance(value, str) and value:
+            out.append((name, value))
+    return out
 
 
 def _ttl_escape(s: str) -> str:
@@ -365,6 +398,8 @@ def export_conceptual_model_as_owl_turtle(
 
         for ap, value in _phys_annotations(pm_rels.get(rtype), _RELATIONSHIP_ANNOTATIONS):
             lines.append(f'{iri} phys:{ap} "{_ttl_escape(value)}" .')
+        for ap, value in _foreign_key_location(pm_rels.get(rtype)):
+            lines.append(f'{iri} phys:{ap} "{_ttl_escape(value)}" .')
 
         pattern = cardinality_by_rel.get(rtype)
         if pattern:
@@ -479,6 +514,8 @@ def export_conceptual_model_as_jsonld(
         if isinstance(r.get("inverseOf"), str) and r["inverseOf"]:
             node["owl:inverseOf"] = {"@id": iri(r["inverseOf"])}
         for ap, value in _phys_annotations(pm_rels.get(rtype), _RELATIONSHIP_ANNOTATIONS):
+            node[f"phys:{ap}"] = value
+        for ap, value in _foreign_key_location(pm_rels.get(rtype)):
             node[f"phys:{ap}"] = value
         graph.append(node)
 

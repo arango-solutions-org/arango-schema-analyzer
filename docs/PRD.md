@@ -221,8 +221,12 @@ The system produces multiple output formats:
 property name shared by several classes takes an `owl:unionOf` domain (repeated `rdfs:domain`
 would mean their intersection); `rdfs:range` is an `xsd:` type only when all those classes agree
 on an inferred type; `phys:attributeName` records the stored field when it differs from the IRI
-local name. Names that would collide with a class or relationship IRI, or with each other after
-sanitizing, are omitted rather than punned. Relationship (edge) properties are not yet exported.
+local name. A `FOREIGN_KEY` relationship also carries where it lives in the documents:
+`phys:tableName` / `phys:toTableName` for the referencing and referenced collections, and
+`phys:fromColumnOrder` / `phys:toColumnOrder` for the field lists as one JSON array each, in the
+same names and format relational-schema-analyzer uses. Names that would collide with a class or
+relationship IRI, or with each other after sanitizing, are omitted rather than punned.
+Relationship (edge) properties are not yet exported.
 
 **Implementation**: `docs.py`, `exports.py`, `owl_export.py` (`export_conceptual_model_as_owl_turtle`, `export_conceptual_model_as_jsonld`).
 

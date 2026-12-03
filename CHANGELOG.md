@@ -3,6 +3,17 @@
 ## Unreleased
 
 ### Added
+- **The OWL export says where a foreign-key relationship lives (issue #88).** A
+  `FOREIGN_KEY` relationship (inferred by `detectForeignKeys` or declared in
+  `declaredReferences`) used to export only `phys:mappingStyle "FOREIGN_KEY"`, so a reader
+  of the OWL knew it existed but not which attribute to follow.
+  - **Now:** Turtle and JSON-LD also write `phys:tableName` (the referencing collection),
+    `phys:toTableName` (the referenced collection), and `phys:fromColumnOrder` /
+    `phys:toColumnOrder` (each side's fields, one JSON array in order, so a multi-field
+    reference keeps its order). The names and the compact JSON format are
+    relational-schema-analyzer's (0.17.0), so one reader handles both exports.
+  - **Output change:** OWL exports of analyses with foreign-key relationships gain these
+    triples. Nothing is removed, and the analysis JSON is unchanged.
 - **A relational column can name the property it feeds** (issue #42 follow-up). A
   `columns[]` entry may carry an optional `property`: the key in the sibling `properties`
   under its final conceptual name. `name` stays the physical SQL column, so a renamed

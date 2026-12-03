@@ -186,6 +186,7 @@ _EVERY_ANNOTATION = {
         "relationships": [
             {"type": "WROTE", "fromEntity": "User", "toEntity": "Doc"},
             {"type": "FOLLOWS", "fromEntity": "User", "toEntity": "User"},
+            {"type": "PART_OF", "fromEntity": "Chunk", "toEntity": "Doc"},
         ],
     },
     "physicalMapping": {
@@ -210,6 +211,17 @@ _EVERY_ANNOTATION = {
                 "typeValue": "wrote",
             },
             "FOLLOWS": {"style": "DEDICATED_COLLECTION", "edgeCollectionName": "follows"},
+            # A reference carried by attributes, not an edge (issue #88). Two fields, in an
+            # order that is not sorted order, so a reader that lost the order would fail.
+            "PART_OF": {
+                "style": "FOREIGN_KEY",
+                "fromCollection": "nodes",
+                "fromFields": ["doc_region", "doc_id"],
+                "toCollection": "nodes",
+                "toKeyFields": ["region", "_key"],
+                "enforced": False,
+                "confidence": 0.9,
+            },
         },
     },
     "metadata": {"statistics": {"relationships": {"WROTE": {"cardinality_pattern": "1:N"}}}},
@@ -235,6 +247,73 @@ def test_turtle_declares_every_phys_annotation_it_writes():
     assert phys.typeField in used and phys.labelValue in used and phys.attributePath in used
     undeclared = {p for p in used if (p, RDF.type, OWL.AnnotationProperty) not in g}
     assert not undeclared
+
+
+def test_a_foreign_key_relationship_says_where_it_lives():
+    """Issue #88: a FOREIGN_KEY relationship exported only its style, so a reader of the
+    OWL knew it existed but not which attribute to follow."""
+    import json
+
+    _, phys = _ns()
+    g = _graph(export_conceptual_model_as_owl_turtle(_EVERY_ANNOTATION))
+    part_of = _ns()[0].PART_OF
+    assert str(g.value(part_of, phys.mappingStyle)) == "FOREIGN_KEY"
+    assert str(g.value(part_of, phys.tableName)) == "nodes"
+    assert str(g.value(part_of, phys.toTableName)) == "nodes"
+    assert json.loads(str(g.value(part_of, phys.fromColumnOrder))) == ["doc_region", "doc_id"]
+    assert json.loads(str(g.value(part_of, phys.toColumnOrder))) == ["region", "_key"]
+
+
+def test_foreign_key_location_uses_relational_schema_analyzers_names_and_format():
+    """The same predicates and the same compact JSON-array literal as RSA's export writes
+    for a foreign key, so one reader of foreign-key locations handles both exports."""
+    by_id = _by_local(export_conceptual_model_as_jsonld(_EVERY_ANNOTATION))
+    part_of = by_id["PART_OF"]
+    assert part_of["phys:tableName"] == "nodes"
+    assert part_of["phys:toTableName"] == "nodes"
+    assert part_of["phys:fromColumnOrder"] == '["doc_region","doc_id"]'
+    assert part_of["phys:toColumnOrder"] == '["region","_key"]'
+
+
+def test_only_foreign_keys_get_a_location():
+    by_id = _by_local(export_conceptual_model_as_jsonld(_EVERY_ANNOTATION))
+    for edge in ("WROTE", "FOLLOWS"):
+        assert not {k for k in by_id[edge] if k in ("phys:tableName", "phys:fromColumnOrder")}
+    # The confidence and enforced flags are evidence, not location: never annotations.
+    assert "phys:confidence" not in by_id["PART_OF"] and "phys:enforced" not in by_id["PART_OF"]
+
+
+def test_an_inferred_foreign_key_exports_its_location():
+    """The mapping fk_inference writes, end to end, not a hand-built dict."""
+    import json
+
+    from schema_analyzer.fk_inference import InferredForeignKey
+
+    fk = InferredForeignKey(
+        collection="chunks",
+        fields=["document_id"],
+        foreign_collection="documents",
+        foreign_fields=["_key"],
+        confidence=0.9,
+        method="name_suffix",
+    )
+    analysis = {
+        "conceptualSchema": {
+            "entities": [{"name": "Chunk"}, {"name": "Document"}],
+            "relationships": [{"type": "CHUNK_DOCUMENT", "fromEntity": "Chunk", "toEntity": "Document"}],
+        },
+        "physicalMapping": {
+            "entities": {
+                "Chunk": {"style": "COLLECTION", "collectionName": "chunks"},
+                "Document": {"style": "COLLECTION", "collectionName": "documents"},
+            },
+            "relationships": {"CHUNK_DOCUMENT": fk.to_mapping()},
+        },
+    }
+    node = _by_local(export_conceptual_model_as_jsonld(analysis))["CHUNK_DOCUMENT"]
+    assert node["phys:tableName"] == "chunks" and node["phys:toTableName"] == "documents"
+    assert json.loads(node["phys:fromColumnOrder"]) == ["document_id"]
+    assert json.loads(node["phys:toColumnOrder"]) == ["_key"]
 
 
 def test_jsonld_carries_a_relationships_type_discriminator():
