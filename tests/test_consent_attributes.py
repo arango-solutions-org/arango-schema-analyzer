@@ -336,7 +336,8 @@ def test_allow_mode_refuses_attributes_differing_only_in_case():
 def test_exclude_mode_withholds_both_dotted_shapes_without_refusing():
     consent = policy({"columns": {"accounts": ["a.b"]}})
     query, binds = consent.projection("accounts")
-    assert "a.b" in binds["consent0"]  # the literal shape, withheld at the top level
+    # The literal shape is withheld at the top level.
+    assert any(isinstance(v, list) and "a.b" in v for v in binds.values())
     data = attribute_data()
     data["accounts"] = (
         DOCUMENT,
@@ -502,7 +503,7 @@ def test_the_output_check_refuses_rather_than_emit(monkeypatch):
     def leak(self, data):
         data["physicalMapping"]["entities"]["Account"]["properties"]["tax_id"] = {"field": "tax_id"}
 
-    monkeypatch.setattr(AgenticSchemaAnalyzer, "_discover_taxonomy", lambda self, data: leak(self, data))
+    monkeypatch.setattr(AgenticSchemaAnalyzer, "_discover_taxonomy", lambda self, data, consent=None: leak(self, data))
     with pytest.raises(ConsentError) as info:
         AgenticSchemaAnalyzer(llm_provider=None, cache=cache).analyze_physical_schema(
             AttributeDB(EXCLUDE), consent=EXCLUDE

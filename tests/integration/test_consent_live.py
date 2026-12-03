@@ -9,6 +9,7 @@ analysis, and the cost of projecting is measured (reported, not asserted).
 from __future__ import annotations
 
 import json
+import sys
 import time
 
 import pytest
@@ -135,3 +136,24 @@ def test_projection_cost_is_measured(seeded, capsys):
     projected = time.perf_counter() - started
     with capsys.disabled():
         print(f"\nconsent projection over 5004 documents: plain {plain:.3f}s, projected {projected:.3f}s")
+
+
+def test_unicode_names_fold_on_the_server_as_the_declaration_means(seeded):
+    """U8: ``ß`` / ``STRASSE``, final sigma and ligatures match as Python (and CDF) fold them."""
+    from schema_analyzer.snapshot import _unsafe_fold_characters
+
+    db_name, db = seeded
+    db.create_collection("places").insert_many(
+        [{"_key": "1", "Straße": "S1", "STRASSE": "S2", "ΟΔΟΣ": "G1", "ﬁle": "F1", "keep": "K"}]
+    )
+    unsafe = _unsafe_fold_characters(db)
+    for mode, scope in [
+        ("exclude", {"columns": {"places": ["strasse", "οδος", "file"]}}),
+        ("allow", {"columns": {"places": ["straße", "keep"]}}),
+    ]:
+        policy = load_consent(declaration(db_name, mode, scope), expected_source_id=f"arango:{db_name}")
+        expr, binds = policy.projection("places", unsafe=unsafe)
+        (row,) = db.aql.execute(f"FOR {RAW_DOC} IN places RETURN UNSET({expr}, '_rev', '_id')", bind_vars=binds)
+        (raw,) = db.aql.execute("FOR d IN places RETURN UNSET(d, '_rev', '_id')")
+        assert row == {k: v for k, v in offered_document(policy, "places", raw).items() if k not in ("_rev", "_id")}
+    print(f"\nserver folds {len(unsafe)} character(s) differently from Python {sys.version.split()[0]}")

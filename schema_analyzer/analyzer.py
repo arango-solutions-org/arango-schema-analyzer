@@ -173,7 +173,9 @@ def _strip_provenance_for_cache(d: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _withhold_unoffered(data: dict[str, Any], consent: ConsentPolicy | None) -> list[str]:
+def _withhold_unoffered(
+    data: dict[str, Any], consent: ConsentPolicy | None, snapshot: dict[str, Any] | None = None
+) -> list[str]:
     """Last step before a result is built under a consent policy (issue #70).
 
     Removes the property mappings the policy does not offer (a model's guess, or a
@@ -187,10 +189,17 @@ def _withhold_unoffered(data: dict[str, Any], consent: ConsentPolicy | None) -> 
     removed = consent.withhold_from_analysis(data)
     if consent.output_violations(data):
         raise ConsentError(OUTPUT_REFUSED)
-    if not removed:
-        return []
-    plural = "s" if removed != 1 else ""
-    return [f"Removed {removed} mapping{plural} the consent declaration does not offer"]
+    out = []
+    if removed:
+        plural = "s" if removed != 1 else ""
+        out.append(f"Removed {removed} mapping{plural} the consent declaration does not offer")
+    unsafe = (snapshot or {}).get("consent_unsafe_characters")
+    if unsafe:
+        out.append(
+            f"The database folds {unsafe} character(s) differently from the consent declaration; "
+            "attributes whose names contain them were withheld"
+        )
+    return out
 
 
 def _prior_consent(prior: AnalysisResult | dict[str, Any]) -> Any:
@@ -603,8 +612,8 @@ class AgenticSchemaAnalyzer:
             # leave the capability unreachable for most callers.
             baseline_fk_status = self._detect_attribute_relationships(stats_holder, snapshot, consent)
             baseline_declared_status = self._apply_declared_references(stats_holder, consent)
-            baseline_taxonomy_status = self._discover_taxonomy(stats_holder)
-            consent_warnings = _withhold_unoffered(stats_holder, consent)
+            baseline_taxonomy_status = self._discover_taxonomy(stats_holder, consent)
+            consent_warnings = _withhold_unoffered(stats_holder, consent, snapshot)
 
             baseline_conceptual, baseline_physical = _schema_json(stats_holder)
             baseline_payload = {
@@ -711,8 +720,11 @@ class AgenticSchemaAnalyzer:
     ) -> AnalysisResult:
         """Analyze ``db``'s physical schema.
 
-        ``consent`` is internal and unsupported until source-owner consent is complete
-        (issue #70): today it withholds collections only, not attributes.
+        ``consent`` (issue #70) is a :class:`~schema_analyzer.consent.ConsentPolicy` from
+        :func:`~schema_analyzer.consent.load_consent`. Collections and attributes it
+        withholds are never queried or sampled: they are removed inside every database
+        query. The result records ``metadata.consent`` (the declaration's SHA-256, revision
+        and mode), which ``to_csi`` writes as ``provenance.consent``.
         """
         prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso(), consent=consent)
         self._db = db
@@ -771,8 +783,8 @@ class AgenticSchemaAnalyzer:
         With no ``prior``, this is just a full analysis. So is a ``prior`` that did not
         run under exactly ``consent`` (another declaration, none, or a malformed
         record): it may hold what ``consent`` withholds, so nothing of it is reused.
-        ``consent`` is internal and unsupported until source-owner consent is complete
-        (issue #70).
+        ``consent`` is applied to whichever path runs, as in
+        :meth:`analyze_physical_schema`.
         """
         if prior is None or not same_consent(_prior_consent(prior), consent):
             return self.analyze_physical_schema(db, consent=consent, **analyze_kwargs)
@@ -844,8 +856,11 @@ class AgenticSchemaAnalyzer:
     ) -> AnalysisResult:
         """Async version of analyze_physical_schema. Requires provider with agenerate().
 
-        ``consent`` is internal and unsupported until source-owner consent is complete
-        (issue #70): today it withholds collections only, not attributes.
+        ``consent`` (issue #70) is a :class:`~schema_analyzer.consent.ConsentPolicy` from
+        :func:`~schema_analyzer.consent.load_consent`. Collections and attributes it
+        withholds are never queried or sampled: they are removed inside every database
+        query. The result records ``metadata.consent`` (the declaration's SHA-256, revision
+        and mode), which ``to_csi`` writes as ``provenance.consent``.
         """
         prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso(), consent=consent)
         self._db = db
@@ -992,7 +1007,7 @@ class AgenticSchemaAnalyzer:
             data, self.declared_references, containment=aql_containment(self._db), consent=consent
         )
 
-    def _discover_taxonomy(self, data: dict[str, Any]) -> dict[str, Any] | None:
+    def _discover_taxonomy(self, data: dict[str, Any], consent: ConsentPolicy | None = None) -> dict[str, Any] | None:
         """Class abstractions, via the shared ``conceptual-taxonomy`` library (PRD §6.3)."""
         if not self.discover_taxonomy:
             return None
@@ -1005,11 +1020,12 @@ class AgenticSchemaAnalyzer:
                 data,
                 db=self._db,
                 measure_containment=self.measure_key_containment and self._db is not None,
+                consent=consent,
             )
             merge_into_analysis(data, proposals)
         except Exception as err:  # noqa: BLE001 - enrichment must never fail an analysis
-            logger.warning("abstraction discovery failed: %s", err)
-            return {"status": "degraded", "reason": str(err)}
+            logger.warning("abstraction discovery failed: %s", safe_error(err, consent))
+            return {"status": "degraded", "reason": safe_error(err, consent)}
 
         classes = (proposals or {}).get("abstractClasses") or []
         return {"status": "ok", "abstractClasses": len(classes)}
@@ -1058,8 +1074,8 @@ class AgenticSchemaAnalyzer:
         # same relationships and class hierarchy. Running earlier would mean doing it twice.
         fk_status = self._detect_attribute_relationships(data, snapshot, prov.consent)
         declared_status = self._apply_declared_references(data, prov.consent)
-        taxonomy_status = self._discover_taxonomy(data)
-        warnings.extend(_withhold_unoffered(data, prov.consent))
+        taxonomy_status = self._discover_taxonomy(data, prov.consent)
+        warnings.extend(_withhold_unoffered(data, prov.consent, snapshot))
 
         annotate_provenance(data, used_baseline=bool(errors))
         stamp_temporal_provenance(data, now=now_iso())

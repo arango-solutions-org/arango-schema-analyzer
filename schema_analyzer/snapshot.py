@@ -21,7 +21,15 @@ from ._arango import (
     database_graphs,
     graph_properties,
 )
-from .consent import AMBIGUOUS, RAW_DOC, ConsentError, safe_error
+from .consent import (
+    AMBIGUOUS,
+    FOLD_UNVERIFIED,
+    RAW_DOC,
+    ConsentError,
+    fold_parity_blocks,
+    safe_error,
+    unsafe_characters,
+)
 from .defaults import (
     FULL_LABEL_SET_HARD_CAP,
     MAX_TYPE_VALUE_LENGTH,
@@ -93,10 +101,12 @@ class _Reads:
 _NO_READS = _Reads()
 
 
-def _reads_for(consent: ConsentPolicy | None, name: str, is_edge: bool, offered: Iterable[str]) -> _Reads:
+def _reads_for(
+    consent: ConsentPolicy | None, name: str, is_edge: bool, offered: Iterable[str], unsafe: Iterable[str] = ()
+) -> _Reads:
     if consent is None:
         return _NO_READS
-    projected = consent.projection(name)
+    projected = consent.projection(name, unsafe=unsafe)
     expr, binds = projected if projected is not None else ("", {})
     return _Reads(consent, tuple(sorted(offered)) if is_edge else None, expr, binds)
 
@@ -1101,6 +1111,9 @@ def snapshot_physical_schema(
     # edge may point at any of them, but at nothing else.
     offered = {n for n in (_listed_name(c) for c in _as_list(collections_info)) if n and n not in withheld}
     reads_by_name: dict[str, _Reads] = {}
+    # Under a policy that withholds attributes, check first that the server folds names
+    # as the declaration means them (U8); names it cannot fold so are never offered.
+    unsafe = _unsafe_fold_characters(db) if consent is not None and consent.columns else ()
     # The listing's own type, so an edge collection whose properties cannot be read is
     # still read as one (with the endpoint filter) under consent.
     listed_edges = {
@@ -1130,6 +1143,9 @@ def snapshot_physical_schema(
         snapshot["nested_field_depth"] = depth
     if consent is not None:
         snapshot["consent"] = consent.provenance()
+    if unsafe:
+        # A count only: the characters, never a name.
+        snapshot["consent_unsafe_characters"] = len(unsafe)
 
     # ── Phase 1: Collect metadata for every collection ──────────────────
     entries: list[dict[str, Any]] = []
@@ -1144,7 +1160,7 @@ def snapshot_physical_schema(
             props = {"error": describe(e)}
 
         is_edge = bool(props.get("type") == 3) if isinstance(props, dict) else False
-        reads = reads_by_name[name] = _reads_for(consent, name, is_edge or name in listed_edges, offered)
+        reads = reads_by_name[name] = _reads_for(consent, name, is_edge or name in listed_edges, offered, unsafe)
 
         try:
             # Under consent an edge collection counts only its edges between offered
@@ -1430,3 +1446,56 @@ def _index_attributes(idx: Any) -> list[str]:
             if isinstance(name, str) and name:
                 out.append(name.replace("[*]", ""))
     return out
+
+
+#: Builds each character of ``@blocks`` from its code point (``JSON_PARSE`` of a ``\\u``
+#: escape, a surrogate pair above U+FFFF) as ``c``. Shared by the two parity queries.
+_EACH_CHARACTER = """
+FOR cp IN blk[0]..blk[1]
+  FILTER cp < 55296 OR cp > 57343
+  LET hi = cp < 65536 ? cp : 55296 + FLOOR((cp - 65536) / 1024)
+  LET lo = 56320 + (cp - 65536) % 1024
+  LET esc = CONCAT(
+    "\\\\u", SUBSTRING(hx, FLOOR(hi / 4096) % 16, 1), SUBSTRING(hx, FLOOR(hi / 256) % 16, 1),
+    SUBSTRING(hx, FLOOR(hi / 16) % 16, 1), SUBSTRING(hx, hi % 16, 1),
+    cp < 65536 ? "" : CONCAT(
+      "\\\\u", SUBSTRING(hx, FLOOR(lo / 4096) % 16, 1), SUBSTRING(hx, FLOOR(lo / 256) % 16, 1),
+      SUBSTRING(hx, FLOOR(lo / 16) % 16, 1), SUBSTRING(hx, lo % 16, 1)))
+  LET c = JSON_PARSE(CONCAT('"', esc, '"'))
+"""
+
+#: Per block, the MD5 of the server's ``LOWER`` of each character, joined with ``|``.
+_FOLD_PARITY_AQL = (
+    'LET hx = "0123456789ABCDEF" FOR blk IN @blocks LET s = ('
+    + _EACH_CHARACTER
+    + ' RETURN LOWER(c)) RETURN [blk[0], MD5(CONCAT_SEPARATOR("|", s))]'
+)
+
+#: The server's ``LOWER`` of every character of ``@blocks`` that it changes.
+_FOLD_DETAIL_AQL = (
+    'LET hx = "0123456789ABCDEF" FOR blk IN @blocks ' + _EACH_CHARACTER + " FILTER LOWER(c) != c RETURN [cp, LOWER(c)]"
+)
+
+
+def _unsafe_fold_characters(db: StandardDatabase) -> tuple[str, ...]:
+    """The characters this server folds differently from Python (issue #70, U8).
+
+    A consent declaration's names are folded as Python folds them (contextual-data-
+    fabric admission does the same); inside the queries, names are folded by the
+    server's ``LOWER`` and a fixed table. The two agree wherever the server lower-cases
+    as Python does, which this checks block by block over every cased character. The
+    characters of a block that disagrees are returned: a name holding one is never
+    offered. A check that cannot run refuses the analysis (fail closed).
+    """
+    spans, expected = fold_parity_blocks()
+    try:
+        rows = list(aql_execute(db, _FOLD_PARITY_AQL, bind_vars={"blocks": [list(s) for s in spans]}))
+        server = {int(r[0]): r[1] for r in rows}
+        differing = [s for s in spans if server.get(s[0]) != expected[s[0]]]
+        if not differing:
+            return ()
+        detail = aql_execute(db, _FOLD_DETAIL_AQL, bind_vars={"blocks": [list(s) for s in differing]})
+        lowered = {int(r[0]): str(r[1]) for r in detail}
+    except Exception:
+        raise ConsentError(FOLD_UNVERIFIED) from None
+    return unsafe_characters(lowered, differing)

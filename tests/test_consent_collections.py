@@ -114,6 +114,8 @@ class RecordingAQL:
         db = self._db
         bv = dict(bind_vars or {})
         db.queries.append((query, bv))
+        if "@blocks" in query:
+            return iter(db.fold_rows(query, bv["blocks"]))
         name = bv.get("@c") or bv.get("@ec")
         if name is not None:
             db.touched.append(("aql", name))
@@ -155,6 +157,20 @@ class RecordingDB:
         self.queries: list[tuple[str, dict[str, Any]]] = []
         self.returned: list[Any] = []
         self.aql = RecordingAQL(self)
+        # A server's LOWER where it differs from Python's (empty: a server that agrees).
+        self.server_lower: dict[int, str] = {}
+
+    def fold_rows(self, query: str, blocks: list[list[int]]) -> list[Any]:
+        """Answer the name-folding parity queries as a server would (U8)."""
+        import hashlib
+
+        def lower(cp: int) -> str:
+            return self.server_lower.get(cp, chr(cp).lower())
+
+        cps = {lo: [cp for cp in range(lo, hi + 1) if not 0xD800 <= cp <= 0xDFFF] for lo, hi in blocks}
+        if "MD5(" in query:
+            return [[lo, hashlib.md5("|".join(lower(cp) for cp in cs).encode()).hexdigest()] for lo, cs in cps.items()]
+        return [[cp, lower(cp)] for cs in cps.values() for cp in cs if lower(cp) != chr(cp)]
 
     def collections(self):
         listing = [{"name": n, "type": t, "system": False} for n, (t, _) in self.data.items()]

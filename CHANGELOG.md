@@ -3,29 +3,52 @@
 ## Unreleased
 
 ### Added
-- **The source-owner consent declaration schema is published here (issue #70).**
-  `consent_v1.schema.json` is the JSON Schema of the declaration contextual-data-fabric
-  ADR-0008 D1 defines: the collections and attributes a data-source owner does not offer
-  to the fabric. This library is its canonical publisher: contextual-data-fabric and
-  r2g-arango pin byte-identical copies from a release.
-  - **Where:** bundled at `schema_analyzer/consent/v1/consent_v1.schema.json`
-    (`schema_analyzer.consent.load_consent_schema_v1()`), and in the sdist at
-    `docs/consent/v1/`, beside `consent_policy_vectors.json`, the shared cases each
-    repository runs against its copy.
-  - **Content:** the same as contextual-data-fabric's interim copy, except `$id`
-    (`https://arangodb.com/schema-analyzer/consent/v1/consent_v1.schema.json`, as CSI's)
-    and `$comment`.
-  - **Vectors:** `consent_policy_vectors.json` also holds matching cases (what a
-    declaration offers, nested paths and case-insensitive names included) and case-collision
-    cases, the latter marked pending.
-  - **Not supported yet:** the loader, the policy and the internal `consent=` parameter
-    of the analysis methods are not a supported API until consent is complete (the CSI
-    does not yet record `provenance.consent`, and the tool, CLI and MCP do not take a
-    declaration). A policy withholds collections and attributes inside the database
-    queries.
-  - **Output change:** `metadata.consent` is a new field: `{sha256, revision, mode}` for a
-    run made under a declaration, `null` otherwise. A cached or prior result is reused
-    only under the same declaration.
+- **Source-owner consent: an analysis option that withholds collections and attributes
+  (issue #70, contextual-data-fabric ADR-0008).** A data-source owner's consent
+  declaration lists collections (`tables`) and attributes (`columns`, dotted when nested)
+  that are not offered, or, in `allow` mode, the only ones that are.
+  - **Interfaces:**
+    - tool contract and MCP: `analysisOptions.consent: {document, sourceId?}` on
+      `snapshot` and `analyze`;
+    - CLI: `--consent FILE` / `--source-id` on `snapshot`, `analyze`, `docs` and `owl`;
+    - Python: `load_consent(...)` and `analyze_physical_schema(db, consent=...)`, also on
+      the async and incremental methods.
+  - **Checks:** the declaration is validated before the database is touched (schema,
+    blank names, malformed paths, repeated keys, size limits, `sourceId`). It is
+    fingerprinted by the SHA-256 of its bytes. Refusals use fixed messages that repeat
+    nothing from it.
+  - **Enforcement:**
+    - A withheld collection is never queried.
+    - Withheld attributes are removed inside every database query (`LET d = <projection>`),
+      so their values never leave ArangoDB.
+    - Edges into withheld collections are filtered out, and edge counts include only
+      edges between offered collections.
+    - Indexes, shard keys, validation rules, computed values and graphs lose withheld
+      names.
+    - FK probes, declared references and taxonomy probes never touch withheld items.
+    - A final check refuses any output that still names one.
+    - Under consent, errors and logs (tool, MCP, CLI included) give an error's type,
+      never its text.
+  - **Provenance:**
+    - `metadata.consent` is `{sha256, revision, mode}`; it is `null` without a declaration.
+    - CSI `provenance.consent` is additive and optional, with no `csiVersion` change.
+    - A cached or prior result is reused only under the same declaration.
+  - **Unicode name matching (provisional U8):**
+    - Names match as Python's `casefold` matches them, as contextual-data-fabric does
+      (`straße` ~ `STRASSE`).
+    - Inside AQL, `LOWER` plus a fixed 183-character table reproduces that exactly.
+    - Each analysis first compares the server's `LOWER` with Python's over every cased
+      character. An attribute whose name holds a character the server folds differently
+      is withheld, with a count-only warning; a check that cannot run refuses the analysis.
+  - **Shared schema:** `consent_v1.schema.json` is published here, the canonical copy,
+    bundled at `schema_analyzer/consent/v1/` and in the sdist at `docs/consent/v1/`
+    beside `consent_policy_vectors.json`. contextual-data-fabric and r2g-arango pin
+    byte-identical copies from a release. The content is contextual-data-fabric's interim
+    copy except `$id` and `$comment`.
+  - **Output change:** `metadata.consent` is a new field, and the tool request schema
+    gains `analysisOptions.consent`. Without a declaration, nothing else changes.
+  - **Provisional:** several choices await the declaration's owners (U1–U13, T2.4,
+    T9.2; see PRD).
 - **Foreign-key inference finds a target collection whose name has a prefix (issue #82).**
   `customer_id` used to find only a `customer` or `customers` collection, so collections
   named `dim_customer`, `old_hotels`/`new_hotels` or `v2_rooms` got no inferred references.

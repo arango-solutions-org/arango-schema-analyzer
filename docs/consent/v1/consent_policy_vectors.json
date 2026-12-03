@@ -240,7 +240,13 @@
     {"name": "allow: the parent of a listed nested attribute", "mode": "allow", "scope": {"columns": {"accounts": ["address.street"]}}, "table": "accounts", "column": "address", "offered": false},
     {"name": "allow: under a listed parent", "mode": "allow", "scope": {"columns": {"accounts": ["address"]}}, "table": "accounts", "column": "address.street", "offered": true},
     {"name": "allow: an empty attribute list offers nothing", "mode": "allow", "scope": {"columns": {"accounts": []}}, "table": "accounts", "column": null, "offered": false},
-    {"name": "allow: collections match case-insensitively", "mode": "allow", "scope": {"tables": ["Products"]}, "table": "products", "column": null, "offered": true}
+    {"name": "allow: collections match case-insensitively", "mode": "allow", "scope": {"tables": ["Products"]}, "table": "products", "column": null, "offered": true},
+    {"name": "Unicode: sharp s matches its case fold (straße ~ STRASSE)", "mode": "exclude", "scope": {"columns": {"accounts": ["straße"]}}, "table": "accounts", "column": "STRASSE", "offered": false},
+    {"name": "Unicode: a declared STRASSE excludes straße", "mode": "exclude", "scope": {"columns": {"accounts": ["STRASSE"]}}, "table": "accounts", "column": "straße", "offered": false},
+    {"name": "Unicode: capital sharp s folds the same", "mode": "exclude", "scope": {"columns": {"accounts": ["strasse"]}}, "table": "accounts", "column": "STRAẞE", "offered": false},
+    {"name": "Unicode: final sigma matches sigma", "mode": "exclude", "scope": {"columns": {"accounts": ["οδος"]}}, "table": "accounts", "column": "ΟΔΟΣ", "offered": false},
+    {"name": "Unicode: a ligature matches its letters", "mode": "exclude", "scope": {"columns": {"accounts": ["file"]}}, "table": "accounts", "column": "ﬁle", "offered": false},
+    {"name": "allow: Unicode case folding offers the folded name", "mode": "allow", "scope": {"columns": {"accounts": ["straße"]}}, "table": "accounts", "column": "Strasse", "offered": true}
   ],
   "collisions": [
     {"name": "exclude: names differing in case are all left out", "pending": "U8", "mode": "exclude", "scope": {"tables": ["users"]}, "names": ["Users", "users", "orders"], "expect": {"offered": ["orders"]}},

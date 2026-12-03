@@ -31,9 +31,11 @@ open question for the declaration's owners (U12).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-from collections.abc import Callable, Iterable, Mapping
+import sys
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, cast
@@ -64,15 +66,83 @@ NOT_APPLIED = "snapshot was not taken under this consent declaration"
 UNBUILDABLE = "consent declaration names a path the analysis cannot withhold"
 OUTPUT_REFUSED = "analysis output failed the consent check"
 REFERENCE_REFUSED = "a declared reference names something the consent declaration does not offer"
+FOLD_UNVERIFIED = "the database's name matching could not be verified for the consent declaration"
+#: Every refusal message above: safe to return verbatim, since none repeats a name.
+REFUSALS = frozenset(
+    {
+        INVALID,
+        TOO_LARGE,
+        UNREADABLE,
+        SOURCE_MISMATCH,
+        AMBIGUOUS,
+        NOT_APPLIED,
+        UNBUILDABLE,
+        OUTPUT_REFUSED,
+        REFERENCE_REFUSED,
+        FOLD_UNVERIFIED,
+    }
+)
 
-#: AQL normalizing an attribute name the way :func:`_fold` does. AQL has no Unicode case
-#: folding; ``LOWER`` equals it for ASCII and most scripts. Names whose folding differs
-#: from lower-casing (``ß``, ligatures) match only as written (provisional U8).
-_AQL_FOLD = "LOWER(SUBSTITUTE({k}, '\"', ''))"
+#: AQL normalizing an attribute name the way :func:`_fold` does (provisional U8). AQL has
+#: no Unicode case folding. Python's ``casefold(s)`` equals ``lower(s)`` with a fixed
+#: table of characters replaced (``ß`` -> ``ss``, ``ς`` -> ``σ``, ligatures; see
+#: :func:`fold_table`), so ``LOWER`` and that table fold exactly as Python does wherever
+#: the server lower-cases as Python does. Where it does not (a server with older Unicode
+#: data), :func:`unsafe_characters` finds the characters, and a name holding one is never
+#: offered (``@consentUnsafe``).
+_AQL_FOLD = "SUBSTITUTE(LOWER(SUBSTITUTE({k}, '\"', '')), @consentFold)"
+_AQL_UNSAFE = "LENGTH(FOR {u} IN @consentUnsafe FILTER CONTAINS({k}, {u}) LIMIT 1 RETURN 1) > 0"
 
 #: The loop variable a consent-aware query reads raw documents into; the offered
 #: (projected) document is then bound to the variable the rest of the query uses.
 RAW_DOC = "consentDoc"
+
+
+def _code_points() -> Iterator[str]:
+    return (chr(cp) for cp in range(sys.maxunicode + 1) if not 0xD800 <= cp <= 0xDFFF)
+
+
+@lru_cache(maxsize=1)
+def fold_table() -> dict[str, str]:
+    """Lower-case characters whose case folding still changes them. For every string,
+    ``s.casefold()`` equals ``s.lower()`` with each of these replaced (the tests check
+    every code point)."""
+    return {c: c.casefold() for c in _code_points() if c.casefold() != c and c.lower() == c}
+
+
+@lru_cache(maxsize=1)
+def fold_parity_blocks() -> tuple[tuple[tuple[int, int], ...], dict[int, str]]:
+    """The 256-code-point blocks holding every cased character, and per block the MD5 of
+    its characters lower-cased by Python and joined with ``|``: what a server whose
+    ``LOWER`` agrees with Python's ``lower`` returns for the snapshot's parity query."""
+    starts = sorted({ord(c) // 256 for c in _code_points() if c.lower() != c or c.upper() != c or c.casefold() != c})
+    spans = tuple((b * 256, b * 256 + 255) for b in starts)
+    expected = {lo: _md5("|".join(c.lower() for c in _block(lo, hi))) for lo, hi in spans}
+    return spans, expected
+
+
+def _block(lo: int, hi: int) -> list[str]:
+    return [chr(cp) for cp in range(lo, hi + 1) if not 0xD800 <= cp <= 0xDFFF]
+
+
+def _md5(text: str) -> str:
+    return hashlib.md5(text.encode("utf-8"), usedforsecurity=False).hexdigest()
+
+
+def unsafe_characters(lowered: Mapping[int, str], blocks: Iterable[tuple[int, int]]) -> tuple[str, ...]:
+    """The characters of ``blocks`` that a server folds differently from Python.
+
+    ``lowered`` holds the server's ``LOWER`` of every character of those blocks it changes;
+    a character missing from it is one the server leaves unchanged.
+    """
+    table = fold_table()
+    out = []
+    for lo, hi in blocks:
+        for c in _block(lo, hi):
+            server = "".join(table.get(x, x) for x in lowered.get(ord(c), c))
+            if server != c.casefold():
+                out.append(c)
+    return tuple(out)
 
 
 def safe_error(exc: BaseException, policy: ConsentPolicy | None) -> str:
@@ -178,7 +248,9 @@ class ConsentPolicy:
         self._refuse_ambiguous(paths, lambda p: self.allows_attribute(collection, p))
         return [p for p in paths if self.allows_attribute(collection, p)]
 
-    def projection(self, collection: str, root: str = RAW_DOC) -> tuple[str, dict[str, Any]] | None:
+    def projection(
+        self, collection: str, root: str = RAW_DOC, unsafe: Iterable[str] = ()
+    ) -> tuple[str, dict[str, Any]] | None:
         """An AQL expression over ``root`` giving the part of a document of ``collection``
         this policy offers, with its bind variables; ``None`` when nothing is withheld.
 
@@ -190,6 +262,10 @@ class ConsentPolicy:
         allowed nested path keeps its parents as objects holding only that path. A
         dotted path also matches an attribute literally named with the dots (provisional
         T2.4).
+
+        ``unsafe`` are the characters the server folds differently from Python
+        (:func:`unsafe_characters`): an attribute whose name holds one is never offered,
+        in either mode, since it cannot be matched as the declaration means (U8).
 
         Raises :class:`ConsentError` (:data:`UNBUILDABLE`) when the paths nest deeper than
         the projection supports (provisional T9.2: refuse rather than read the rest).
@@ -203,8 +279,11 @@ class ConsentPolicy:
         tree = _path_tree(listed)
         if self.mode == "allow":
             tree.whole |= SYSTEM_FIELDS
-        binds: dict[str, Any] = {}
-        return self._project(root, tree, 0, binds), binds
+        binds: dict[str, Any] = {"consentFold": fold_table()}
+        unsafe = tuple(unsafe)
+        if unsafe:
+            binds["consentUnsafe"] = list(unsafe)
+        return self._project(root, tree, 0, binds, bool(unsafe)), binds
 
     def ambiguity_rules(self, collection: str, var: str = "d") -> list[list[tuple[str, dict[str, Any]]]]:
         """When ``allow`` mode cannot say what the owner meant for ``collection``.
@@ -220,15 +299,16 @@ class ConsentPolicy:
         if self.mode != "allow" or any(_table_matches(name, collection) for name in self.tables):
             return []
         names = f"(FOR k IN ATTRIBUTES({var}) RETURN {_AQL_FOLD.format(k='k')})"
-        rules: list[list[tuple[str, dict[str, Any]]]] = [[(f"LENGTH({names}) != LENGTH(UNIQUE({names}))", {})]]
+        fold = {"consentFold": fold_table()}
+        rules: list[list[tuple[str, dict[str, Any]]]] = [[(f"LENGTH({names}) != LENGTH(UNIQUE({names}))", fold)]]
         for path in sorted(p for p in self._listed(collection) if "." in p):
             segments = path.split(".")
             literal = f"LENGTH(FOR k IN ATTRIBUTES({var}) FILTER {_AQL_FOLD.format(k='k')} == @consentLit RETURN 1) > 0"
             nested = _nested_exists(var, segments, 0)
             rules.append(
                 [
-                    (literal, {"consentLit": path}),
-                    (nested, {f"consentSeg{j}": s for j, s in enumerate(segments)}),
+                    (literal, {"consentLit": path, **fold}),
+                    (nested, {**{f"consentSeg{j}": s for j, s in enumerate(segments)}, **fold}),
                 ]
             )
         return rules
@@ -322,11 +402,13 @@ class ConsentPolicy:
             entry.get("toCollection"), entry.get("toKeyFields")
         )
 
-    def _project(self, x: str, node: _PathNode, depth: int, binds: dict[str, Any]) -> str:
+    def _project(self, x: str, node: _PathNode, depth: int, binds: dict[str, Any], unsafe: bool) -> str:
         if depth >= CONSENT_MAX_PROJECTION_DEPTH:
             raise ConsentError(UNBUILDABLE)
         k = f"consentKey{depth}"
         key = _AQL_FOLD.format(k=k)
+        # A name the server cannot fold as Python does is never offered (U8).
+        safe = f" AND NOT ({_AQL_UNSAFE.format(k=k, u=f'consentU{depth}')})" if unsafe else ""
 
         def bind(value: Any) -> str:
             name = f"consent{len(binds)}"
@@ -337,23 +419,23 @@ class ConsentPolicy:
         children = sorted(node.children)
         if self.mode == "exclude":
             nested = bind(children)
-            offered = f"{key} NOT IN {whole} AND {key} NOT IN {nested}"
+            offered = f"{key} NOT IN {whole} AND {key} NOT IN {nested}{safe}"
             keep = f"KEEP({x}, (FOR {k} IN ATTRIBUTES({x}) FILTER {offered} RETURN {k}))"
         else:
-            keep = f"KEEP({x}, (FOR {k} IN ATTRIBUTES({x}) FILTER {key} IN {whole} RETURN {k}))"
+            keep = f"KEEP({x}, (FOR {k} IN ATTRIBUTES({x}) FILTER {key} IN {whole}{safe} RETURN {k}))"
         parts = [f"[{keep}]"]
         for child in children:
             name = bind(child)
             value = f"{x}[{k}]"
-            inner = self._project(value, node.children[child], depth + 1, binds)
+            inner = self._project(value, node.children[child], depth + 1, binds, unsafe)
             if self.mode == "exclude":
                 # An object is projected; a list is withheld whole (U5); a scalar or null
                 # has nothing under it to withhold.
                 kept = f"IS_OBJECT({value}) ? {{[{k}]: {inner}}} : (IS_ARRAY({value}) ? {{}} : {{[{k}]: {value}}})"
-                parts.append(f"(FOR {k} IN ATTRIBUTES({x}) FILTER {key} == {name} RETURN {kept})")
+                parts.append(f"(FOR {k} IN ATTRIBUTES({x}) FILTER {key} == {name}{safe} RETURN {kept})")
             else:
                 # Only an object can hold the allowed path; anything else offers nothing.
-                match = f"{key} == {name} AND IS_OBJECT({value})"
+                match = f"{key} == {name} AND IS_OBJECT({value}){safe}"
                 parts.append(f"(FOR {k} IN ATTRIBUTES({x}) FILTER {match} RETURN {{[{k}]: {inner}}})")
         if len(parts) == 1:
             return keep
