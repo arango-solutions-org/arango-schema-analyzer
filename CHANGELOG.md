@@ -12,12 +12,20 @@
   - **Naming:** OWL naming renames `property` together with the property key and its
     `propertyIds` entry. Column names, SQL types and ids are kept.
   - **Refused:** `validate_csi` reports, and `to_csi` raises `INVALID_REQUEST` for, a
-    `property` that names no key in `properties`, on entity and relationship mappings.
-  - **Several columns may name one property.** That is schema-valid, but it doesn't say
-    how they combine. Producers omit `property` for computed, multi-source or ambiguous
-    values, and never infer it from `field` equal to the column name.
+    `property` that names no key in `properties`, or one another column of the same
+    mapping already names, on entity and relationship mappings.
+  - **One column per property.** A value several columns feed is multi-source: producers
+    omit `property` for it, as for computed or ambiguous values, and never infer it from
+    `field` equal to the column name.
   - **Compatibility:** optional and additive on `csiVersion` `"1"`. Documents without it
-    are unchanged, and output carrying it is valid for a 0.20.0 reader.
+    are unchanged, and output carrying it is valid for 0.20.0, 0.21.0 and 0.22.0 readers.
+
+### Fixed
+- **OWL naming no longer merges two properties into one name.** When two properties of
+  one entity normalize to the same name (`full_name` and `FullName` → `fullName`),
+  `to_csi` used to keep one of their physical fields and drop the other silently; with
+  column references, both columns would then claim the survivor. It now raises
+  `INVALID_REQUEST` naming both properties; `property_overrides` resolves the clash.
 
 ## 0.22.0 — 2026-11-23
 

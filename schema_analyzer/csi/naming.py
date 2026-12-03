@@ -32,6 +32,8 @@ from functools import lru_cache
 from importlib import resources
 from typing import Any
 
+from ..errors import SchemaAnalyzerError
+
 __all__ = [
     "lower_camel",
     "pascal_singular",
@@ -293,7 +295,8 @@ def apply_owl_naming(
     Renames conceptual entities/properties/relationships and the matching
     ``arangoPhysicalMapping`` keys; records each renamed property's physical
     field (``properties.<name>.field``) when not already recorded. Idempotent:
-    conforming names pass through unchanged.
+    conforming names pass through unchanged. Raises :class:`SchemaAnalyzerError`
+    (``INVALID_REQUEST``) when two properties of one entity would get the same name.
     """
     import copy
 
@@ -320,6 +323,15 @@ def apply_owl_naming(
                 continue
             p_old = prop["name"]
             p_new = lower_camel(p_old, property_overrides)
+            # Two properties sharing one name would keep only one physical field, and
+            # their column references would claim lineage that isn't there; refuse.
+            clash = next((k for k, v in prop_renames.items() if v == p_new and k != p_old), None)
+            if clash is not None:
+                raise SchemaAnalyzerError(
+                    f"OWL naming maps properties {clash!r} and {p_old!r} of entity {old!r} "
+                    f"to the same name {p_new!r}; rename one with property_overrides",
+                    code="INVALID_REQUEST",
+                )
             prop_renames[p_old] = p_new
             prop["name"] = p_new
 

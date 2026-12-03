@@ -161,7 +161,8 @@ def to_csi(
     Raises :class:`SchemaAnalyzerError` (``INVALID_REQUEST``) rather than return a
     document :func:`validate_csi` would refuse: a malformed publisher URI, ids carried
     from another publisher (never re-minted), a ``propertyIds`` key whose property
-    is gone (never dropped silently), or a ``columns[].property`` naming no property.
+    is gone (never dropped silently), a ``columns[].property`` naming no property or
+    one another column already names, or OWL naming merging two properties into one name.
     """
     return _to_csi(
         analysis,
@@ -254,7 +255,7 @@ def _to_csi(
     issues = _relational_reference_issues(doc)
     if issues:
         raise SchemaAnalyzerError(
-            "refusing to write a CSI document with dangling column references: " + "; ".join(issues),
+            "refusing to write a CSI document with invalid column references: " + "; ".join(issues),
             code="INVALID_REQUEST",
         )
     return doc
@@ -555,7 +556,8 @@ def _relational_reference_issues(document: dict[str, Any]) -> list[str]:
     """What JSON Schema cannot check about ``columns[].property`` (issue #42).
 
     A column's ``property`` names a key of the sibling ``properties`` on the same entity
-    or relationship mapping. Several columns may name one property; a column without
+    or relationship mapping. At most one column may name a property: a value fed by
+    several columns is multi-source and carries no reference. A column without
     ``property`` claims no link. Checked on ``arangoPhysicalMapping`` only: the alias
     must equal it (:func:`_identity_issues`).
     """
@@ -570,6 +572,7 @@ def _relational_reference_issues(document: dict[str, Any]) -> list[str]:
                 continue
             raw_props = spec.get("properties")
             props: dict[str, Any] = raw_props if isinstance(raw_props, dict) else {}
+            claimed: dict[str, int] = {}
             for i, column in enumerate(spec["columns"]):
                 if not isinstance(column, dict) or "property" not in column:
                     continue
@@ -579,6 +582,10 @@ def _relational_reference_issues(document: dict[str, Any]) -> list[str]:
                     issues.append(f"{where} must be a non-empty string, not {ref!r}")
                 elif ref not in props:
                     issues.append(f"{where} {ref!r} names no property in properties")
+                elif ref in claimed:
+                    issues.append(f"{where} {ref!r} duplicates the property reference of columns[{claimed[ref]}]")
+                else:
+                    claimed[ref] = i
     return issues
 
 

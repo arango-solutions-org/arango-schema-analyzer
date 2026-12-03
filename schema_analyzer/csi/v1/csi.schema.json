@@ -210,7 +210,7 @@
       }
     },
     "RelationalColumn": {
-      "description": "One column of the relational source, with its SQL type. `name` is the physical column. `property`, when present, is the key in the sibling `properties` that this column feeds (the final conceptual name, not the column), so a reader can follow a renamed column to its property and, with a publisher, to `propertyIds[property]`. A producer omits it when the column feeds no single property (a computed or multi-source value). Several columns may name the same property; that alone does not say how they combine.",
+      "description": "One column of the relational source, with its SQL type. `name` is the physical column. `property`, when present, is the key in the sibling `properties` that this column feeds (the final conceptual name, not the column), so a reader can follow a renamed column to its property and, with a publisher, to `propertyIds[property]`. A producer omits it when the column feeds no single property (a computed or multi-source value). At most one column names a given property: a value several columns feed is multi-source and carries no `property`.",
       "type": "object",
       "additionalProperties": true,
       "required": ["name", "sqlType"],

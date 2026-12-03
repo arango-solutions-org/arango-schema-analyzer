@@ -17,6 +17,8 @@ from schema_analyzer.tool_contract_v1 import validate_response_v1
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_0_20_0 = Path(__file__).resolve().parent / "fixtures" / "csi.schema.v0.20.0.json"
+#: The CSI schema exactly as released in 0.22.0 (byte-identical to 0.21.0's).
+SCHEMA_0_22_0 = Path(__file__).resolve().parent / "fixtures" / "csi.schema.v0.22.0.json"
 BASE = "https://pub.example/csi/crm"
 
 ANALYSIS: dict[str, Any] = {
@@ -90,7 +92,7 @@ def test_a_dangling_reference_is_refused_by_the_validator(kind, name):
 def test_to_csi_refuses_to_write_a_dangling_reference(kind, name):
     analysis = _analysis()
     analysis["physicalMapping"][kind][name]["columns"][0]["property"] = "nothing"
-    with pytest.raises(SchemaAnalyzerError, match="dangling column references") as err:
+    with pytest.raises(SchemaAnalyzerError, match="invalid column references") as err:
         to_csi(analysis)
     assert err.value.code == "INVALID_REQUEST"
 
@@ -222,12 +224,86 @@ def test_references_survive_a_round_trip(publisher):
     "kind, name, given, final",
     [("entities", "Customer", "full_name", "fullName"), ("relationships", "placed", "at", "at")],
 )
-def test_several_columns_may_name_one_property(kind, name, given, final):
+def test_several_columns_may_not_name_one_property(kind, name, given, final):
+    # One column per property; a multi-source value carries no reference (Arthur, PR #81).
+    doc = to_csi(_analysis())
+    first = next(i for i, c in enumerate(_columns(doc, kind, name)) if c.get("property") == final)
+    _columns(doc, kind, name).append({"name": "extra", "sqlType": "text", "property": final})
+    issues = validate_csi(doc)
+    assert issues == [
+        f"arangoPhysicalMapping.{kind}.{name}.columns[{len(_columns(doc, kind, name)) - 1}].property "
+        f"{final!r} duplicates the property reference of columns[{first}]"
+    ]
+
+
+@pytest.mark.parametrize(
+    "kind, name, given",
+    [("entities", "Customer", "full_name"), ("relationships", "placed", "at")],
+)
+def test_to_csi_refuses_two_columns_naming_one_property(kind, name, given):
     analysis = _analysis()
     analysis["physicalMapping"][kind][name]["columns"].append({"name": "extra", "sqlType": "text", "property": given})
-    doc = to_csi(analysis)
-    assert [c.get("property") for c in _columns(doc, kind, name)].count(final) == 2
+    with pytest.raises(SchemaAnalyzerError) as err:
+        to_csi(analysis)
+    assert err.value.code == "INVALID_REQUEST"
+    assert "duplicates the property reference" in str(err.value)
+
+
+def test_the_tool_refuses_two_columns_naming_one_property():
+    analysis = _analysis()
+    analysis["physicalMapping"]["entities"]["Customer"]["columns"][2]["property"] = "email"
+    resp = _tool_csi(analysis)
+    assert validate_response_v1(resp) == []
+    assert resp["error"]["code"] == "INVALID_REQUEST"
+    assert "columns[2].property 'email' duplicates" in resp["error"]["message"]
+
+
+def test_one_column_per_property_is_valid():
+    doc = to_csi(_analysis(), publisher_uri=BASE)
+    for kind, name in (("entities", "Customer"), ("relationships", "placed")):
+        refs = [c["property"] for c in _columns(doc, kind, name) if "property" in c]
+        assert len(refs) == len(set(refs))
     assert validate_csi(doc) == []
+
+
+def _colliding_analysis() -> dict[str, Any]:
+    analysis = _analysis()
+    entity = analysis["conceptualSchema"]["entities"][0]
+    entity["properties"].append({"name": "FullName"})
+    spec = analysis["physicalMapping"]["entities"]["Customer"]
+    spec["properties"]["FullName"] = {"field": "fn2"}
+    spec["columns"].append({"name": "fn2_col", "sqlType": "text", "property": "FullName"})
+    return analysis
+
+
+@pytest.mark.parametrize("publisher", [None, BASE])
+def test_owl_naming_refuses_two_properties_merging_into_one_name(publisher):
+    # full_name and FullName both become fullName; keeping one would point both columns at it.
+    with pytest.raises(SchemaAnalyzerError) as err:
+        to_csi(_colliding_analysis(), publisher_uri=publisher)
+    assert err.value.code == "INVALID_REQUEST"
+    assert "'full_name' and 'FullName'" in str(err.value) and "'fullName'" in str(err.value)
+
+
+def test_the_tool_refuses_a_naming_collision():
+    resp = _tool_csi(_colliding_analysis())
+    assert validate_response_v1(resp) == []
+    assert resp["error"]["code"] == "INVALID_REQUEST"
+    assert "same name 'fullName'" in resp["error"]["message"]
+
+
+def test_an_override_resolves_a_naming_collision():
+    doc = to_csi(_colliding_analysis(), property_overrides={"FullName": "fullNameAlt"})
+    spec = doc["arangoPhysicalMapping"]["entities"]["Customer"]
+    assert spec["properties"]["fullName"]["field"] == "name"
+    assert spec["properties"]["fullNameAlt"]["field"] == "fn2"
+    assert [c.get("property") for c in spec["columns"]] == ["fullName", "email", None, "fullNameAlt"]
+    assert validate_csi(doc) == []
+
+
+def test_raw_naming_keeps_distinct_properties_apart():
+    doc = to_csi(_colliding_analysis(), owl_naming=False)
+    assert validate_csi(doc, naming=False) == []
 
 
 def test_a_document_without_references_is_unchanged_and_valid():
@@ -248,8 +324,10 @@ def test_a_field_equal_to_a_column_name_is_not_turned_into_a_reference():
     assert "property" not in _columns(doc, "entities", "Customer")[1]
 
 
-def test_output_with_references_is_valid_for_a_0_20_0_reader():
-    validator = Draft202012Validator(json.loads(SCHEMA_0_20_0.read_text()))
+@pytest.mark.parametrize("schema", [SCHEMA_0_20_0, SCHEMA_0_22_0], ids=["0.20.0", "0.21.0-0.22.0"])
+def test_output_with_references_is_valid_for_released_readers(schema):
+    # 0.21.0 and 0.22.0 released the same CSI schema, so one fixture covers both.
+    validator = Draft202012Validator(json.loads(schema.read_text()))
     doc = to_csi(_analysis(), publisher_uri=BASE)
     assert [e.message for e in validator.iter_errors(doc)] == []
 
