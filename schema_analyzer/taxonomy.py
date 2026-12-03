@@ -106,6 +106,7 @@ def measure_key_containment(
     physical_mapping: dict[str, Any],
     *,
     max_probes: int = 64,
+    consent: Any = None,
 ) -> tuple[list[Any], list[Any]]:
     """Find collections whose ``_key`` set is a subset of another's.
 
@@ -116,6 +117,10 @@ def measure_key_containment(
     Returns ``(containment, measurements)`` — the second carries the disjointness and
     completeness counts that make ``owl:disjointWith`` and a covering axiom *earned* rather
     than assumed (PRD §6.3, SPEC §4.3.1).
+
+    Under a consent policy (issue #70) only collections it offers are probed, and a failed
+    probe is logged by its error type only. The probes read ``_key`` alone, which every
+    policy offers.
     """
     if not TAXONOMY_AVAILABLE or db is None:
         return [], []
@@ -128,7 +133,11 @@ def measure_key_containment(
     for name, mapping in entities.items():
         if isinstance(mapping, dict) and mapping.get("style") == "COLLECTION":
             collection = mapping.get("collectionName")
-            if isinstance(collection, str) and collection:
+            if (
+                isinstance(collection, str)
+                and collection
+                and (consent is None or consent.allows_collection(collection))
+            ):
                 collections[name] = collection
 
     containment: list[Any] = []
@@ -140,7 +149,7 @@ def measure_key_containment(
             if child == parent or probes >= max_probes:
                 continue
             probes += 1
-            ratio = _key_containment_ratio(db, child_collection, parent_collection)
+            ratio = _key_containment_ratio(db, child_collection, parent_collection, quiet=consent is not None)
             if ratio is not None and ratio >= 0.99:
                 containment.append(KeyContainment(child=child, parent=parent, ratio=ratio))
                 child_hits.setdefault(parent, []).append(child)
@@ -149,7 +158,9 @@ def measure_key_containment(
     for parent, children in sorted(child_hits.items()):
         if len(children) < 2:
             continue
-        overlap = _specialization_counts(db, collections[parent], [collections[c] for c in children])
+        overlap = _specialization_counts(
+            db, collections[parent], [collections[c] for c in children], quiet=consent is not None
+        )
         if overlap is not None:
             measurements.append(
                 SpecializationMeasurement(
@@ -183,7 +194,7 @@ RETURN {
 """
 
 
-def _key_containment_ratio(db: Any, child: str, parent: str, sample: int = 200) -> float | None:
+def _key_containment_ratio(db: Any, child: str, parent: str, sample: int = 200, *, quiet: bool = False) -> float | None:
     row = aql_first(
         db,
         _CONTAINMENT_AQL,
@@ -191,11 +202,14 @@ def _key_containment_ratio(db: Any, child: str, parent: str, sample: int = 200) 
         log=logger,
         what=f"key containment probe for {child} in {parent}",
         level=logging.WARNING,
+        quiet=quiet,
     )
     return None if row is None else float(row)
 
 
-def _specialization_counts(db: Any, parent: str, children: list[str], sample: int = 200) -> dict[str, int] | None:
+def _specialization_counts(
+    db: Any, parent: str, children: list[str], sample: int = 200, *, quiet: bool = False
+) -> dict[str, int] | None:
     row = aql_first(
         db,
         _SPECIALIZATION_AQL,
@@ -203,6 +217,7 @@ def _specialization_counts(db: Any, parent: str, children: list[str], sample: in
         log=logger,
         what=f"specialization probe for {parent}",
         level=logging.WARNING,
+        quiet=quiet,
     )
     return row if isinstance(row, dict) else None
 
@@ -213,6 +228,7 @@ def discover(
     db: Any = None,
     namer: Any = None,
     measure_containment: bool = False,
+    consent: Any = None,
 ) -> dict[str, Any] | None:
     """Run abstraction discovery over an analysis and return the proposals.
 
@@ -244,7 +260,7 @@ def discover(
     containment: list[Any] = []
     measurements: list[Any] = []
     if measure_containment and db is not None:
-        containment, measurements = measure_key_containment(db, physical)
+        containment, measurements = measure_key_containment(db, physical, consent=consent)
 
     result = discover_abstractions(
         bundle,

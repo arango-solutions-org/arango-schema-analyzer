@@ -36,17 +36,20 @@ def aql_first(
     log: logging.Logger,
     what: str,
     level: int = logging.DEBUG,
+    quiet: bool = False,
 ) -> Any:
     """Run a one-row AQL probe and return its first row, or ``None``.
 
     ``None`` also when the query fails: the failure is logged on the caller's ``log`` as
     ``"<what> failed: <error>"`` and swallowed, since a probe feeds a best-effort estimate
-    that degrades to "unknown" rather than failing the analysis.
+    that degrades to "unknown" rather than failing the analysis. ``quiet`` logs only the
+    error's type: under a consent declaration a server message could repeat a withheld
+    name (issue #70).
     """
     try:
         return next(iter(aql_execute(db, query, bind_vars)), None)
     except Exception as exc:  # noqa: BLE001
-        log.log(level, "%s failed: %s", what, exc)
+        log.log(level, "%s failed: %s", what, type(exc).__name__ if quiet else exc)
         return None
 
 

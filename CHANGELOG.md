@@ -3,6 +3,52 @@
 ## Unreleased
 
 ### Added
+- **Source-owner consent: an analysis option that withholds collections and attributes
+  (issue #70, contextual-data-fabric ADR-0008).** A data-source owner's consent
+  declaration lists collections (`tables`) and attributes (`columns`, dotted when nested)
+  that are not offered, or, in `allow` mode, the only ones that are.
+  - **Interfaces:**
+    - tool contract and MCP: `analysisOptions.consent: {document, sourceId?}` on
+      `snapshot` and `analyze`;
+    - CLI: `--consent FILE` / `--source-id` on `snapshot`, `analyze`, `docs` and `owl`;
+    - Python: `load_consent(...)` and `analyze_physical_schema(db, consent=...)`, also on
+      the async and incremental methods.
+  - **Checks:** the declaration is validated before the database is touched (schema,
+    blank names, malformed paths, repeated keys, size limits, `sourceId`). It is
+    fingerprinted by the SHA-256 of its bytes. Refusals use fixed messages that repeat
+    nothing from it.
+  - **Enforcement:**
+    - A withheld collection is never queried.
+    - Withheld attributes are removed inside every database query (`LET d = <projection>`),
+      so their values never leave ArangoDB.
+    - Edges into withheld collections are filtered out, and edge counts include only
+      edges between offered collections.
+    - Indexes, shard keys, validation rules, computed values and graphs lose withheld
+      names.
+    - FK probes, declared references and taxonomy probes never touch withheld items.
+    - A final check refuses any output that still names one.
+    - Under consent, errors and logs (tool, MCP, CLI included) give an error's type,
+      never its text.
+  - **Provenance:**
+    - `metadata.consent` is `{sha256, revision, mode}`; it is `null` without a declaration.
+    - CSI `provenance.consent` is additive and optional, with no `csiVersion` change.
+    - A cached or prior result is reused only under the same declaration.
+  - **Unicode name matching (provisional U8):**
+    - Names match as Python's `casefold` matches them, as contextual-data-fabric does
+      (`straße` ~ `STRASSE`).
+    - Inside AQL, `LOWER` plus a fixed 183-character table reproduces that exactly.
+    - Each analysis first compares the server's `LOWER` with Python's over every cased
+      character. An attribute whose name holds a character the server folds differently
+      is withheld, with a count-only warning; a check that cannot run refuses the analysis.
+  - **Shared schema:** `consent_v1.schema.json` is published here, the canonical copy,
+    bundled at `schema_analyzer/consent/v1/` and in the sdist at `docs/consent/v1/`
+    beside `consent_policy_vectors.json`. contextual-data-fabric and r2g-arango pin
+    byte-identical copies from a release. The content is contextual-data-fabric's interim
+    copy except `$id` and `$comment`.
+  - **Output change:** `metadata.consent` is a new field, and the tool request schema
+    gains `analysisOptions.consent`. Without a declaration, nothing else changes.
+  - **Provisional:** several choices await the declaration's owners (U1–U13, T2.4,
+    T9.2; see PRD).
 - **Foreign-key inference finds a target collection whose name has a prefix (issue #82).**
   `customer_id` used to find only a `customer` or `customers` collection, so collections
   named `dim_customer`, `old_hotels`/`new_hotels` or `v2_rooms` got no inferred references.
@@ -31,6 +77,10 @@
   consumer imports them. They were `typing.Literal` aliases, so no runtime value changes.
 
 ### Fixed
+- **A stats-only refresh no longer counts collections the change check left out.**
+  `analyze_incremental(exclude_collections=...)` compared fingerprints without those
+  collections, but when only counts had changed, `refresh_statistics` still listed every
+  collection, so its statistics counted the excluded ones too. It now leaves them out.
 - **A copy of a schema no longer links to its twin in another copy (issue #84).** With
   `old_` and `new_` copies of the same collections, the key-name pass matched
   `old_payment.rental_id` to the key of both `old_rental` and `new_rental`.

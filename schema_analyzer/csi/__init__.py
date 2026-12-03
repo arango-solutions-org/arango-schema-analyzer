@@ -128,6 +128,12 @@ def build_provenance(
         prov["predecessorFingerprint"] = predecessor
     if publisher_uri:
         prov["publisher"] = {"uri": publisher_uri}
+    # The source-owner consent declaration the analysis ran under (issue #70,
+    # contextual-data-fabric ADR-0008 D2): its SHA-256, revision and mode, exactly as
+    # recorded on the analysis. Absent when there was none.
+    consent = _meta_get(meta, "consent")
+    if isinstance(consent, dict) and {"sha256", "revision", "mode"} <= set(consent):
+        prov["consent"] = {k: consent[k] for k in ("sha256", "revision", "mode")}
     return prov
 
 
@@ -494,6 +500,8 @@ def from_csi(csi: dict[str, Any]) -> dict[str, Any]:
     publisher = prov.get("publisher")
     if isinstance(publisher, dict) and isinstance(publisher.get("uri"), str):
         metadata["publisherUri"] = publisher["uri"]
+    if isinstance(prov.get("consent"), dict):
+        metadata["consent"] = dict(prov["consent"])
 
     conceptual, physical = _restore_attribute_references(conceptual, physical)
     return {

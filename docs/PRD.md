@@ -676,6 +676,75 @@ r2g `export-csi`) emit these keys in their own repositories. **Implementation**:
 `_identity_issues`, `from_csi`), `csi/naming.py` (`propertyIds` follow renames),
 `tool.py` (`csiPublisherUri`).
 
+**Source-owner consent declarations (issue #70) — _implemented; release gated on the
+declaration owners' open decisions_.** contextual-data-fabric
+ADR-0008 lets a data-source owner withhold collections and attributes from the fabric with a
+versioned declaration (D1). For an ArangoDB source, `tables` lists collections, document and
+edge alike, and `columns` lists attributes under their collection, dotted for a nested
+attribute. This library publishes the declaration's JSON Schema, and contextual-data-fabric
+and r2g-arango pin byte-identical copies. _Shipped so far:_ the schema, the shared
+policy vectors, an internal policy, and collection withholding. The policy reads a declaration
+once, fingerprints its bytes, validates it, checks its `sourceId`, and answers which collections
+and attributes it offers. It matches names the way contextual-data-fabric admission does.
+Under a policy (internal `consent=` on the analysis methods), a withheld collection,
+document or edge, is dropped from the listing before anything touches it. That applies to
+full, incremental and stats-only analysis and the change fingerprints. Every query over an
+edge collection keeps only edges between offered collections, filtered in the database.
+Named graphs lose withheld collections, and `graphScope` is narrowed, never widened. A model
+guessing a withheld collection has the whole element removed, with a name-free warning.
+`metadata.consent` records the declaration's identity, which is part of the snapshot
+fingerprint and the cache key. A cached or prior result recorded under another declaration,
+none, or a malformed record, is never reused.
+
+Withheld attributes are removed **inside every query** that reads documents (`FOR
+consentDoc IN @@c ... LET d = <projection>`), so their values never leave ArangoDB. That
+covers discriminators, observed and nested fields, samples, edge queries, statistics, the
+FK overlap probe and declared references. Names travel only as bind variables. A withheld
+parent covers its descendants. `allow` mode keeps only the listed paths and the system
+attributes; an allowed nested path keeps its parents as objects holding only that path. A
+withheld path through a list of objects removes the whole list. Indexes, shard keys, smart
+attributes, validation rules, computed values and a graph's smart attribute lose withheld
+names. An edge collection counts only edges between offered collections. Before anything
+is sampled, `allow` mode refuses a collection whose attributes differ only in case, or
+whose allowed dotted path exists both literally and nested. The FK sampler and declared
+references refuse a withheld collection or attribute without querying, and without naming
+it. Errors are described by type only. Before a result is built, property mappings the
+declaration does not offer are removed (count-only warning), and a final check refuses
+any output that still names a withheld item.
+
+**Interfaces and provenance.** The tool contract and MCP take `analysisOptions.consent:
+{document, sourceId?}` on `snapshot` and `analyze`. The CLI takes `--consent FILE` and
+`--source-id`. Python takes `load_consent` and `consent=` on the analysis methods. The
+declaration is loaded and checked before the database is touched. The CSI records
+`provenance.consent: {sha256, revision, mode}`, which is additive with no `csiVersion` change.
+Under a declaration, tool errors keep their code, but only fixed consent refusals keep
+their message. Validation errors name only the failing location. Logs give the error type,
+with no traceback.
+
+**Unicode name matching (provisional U8).** Declared names fold with Python's
+`casefold`, as contextual-data-fabric admission folds them. In AQL, `LOWER` and a fixed
+table of the 183 characters whose folding differs from lower-casing (`ß`, `ς`, ligatures)
+reproduce it exactly wherever the server lower-cases as Python does. Each analysis with
+attribute rules first compares the server's `LOWER` with Python's, block by block over
+every cased character. Names holding a character the server folds differently are never
+offered, and a count-only warning says so. If the check cannot run, the analysis is
+refused. Measured on one ArangoDB server: 70 characters from Unicode 14–16 (Vithkuqi,
+Garay, Latin Extended-D, …) differ from Python 3.14's Unicode 16; `ß`, `ς` and the
+ligatures do not. Exact parity with contextual-data-fabric additionally requires both to
+run Python with the same Unicode data. The shared vectors include `ß`, `ς` and ligature
+cases. **Open decisions for the owners:** U1–U13, T2.4 and T9.2 (tracked on issue #70).
+**Implementation**:
+`consent/v1/consent_v1.schema.json`, `consent/__init__.py` (`load_consent_schema_v1`,
+`load_consent`, `ConsentPolicy`), `docs/consent/v1/` (the published copy and
+`consent_policy_vectors.json`), `defaults.py` (`CONSENT_MAX_*`), `snapshot.py`
+(`consent_excluded_names`, `_Reads`, `_withhold_from_metadata`, `_withhold_from_graphs`,
+`_refuse_if_ambiguous`, `_offered_edge_count`), `consent/__init__.py` (`projection`,
+`ambiguity_rules`, `withhold_from_analysis`, `output_violations`), `statistics.py`,
+`fk_sampler.py`, `declared_references.py`,
+`incremental.py`, `analyzer.py` (`same_consent` at the cache read and the incremental
+prior), `reconcile.py` (`_remove_unknown_elements`), `tool.py` (`_request_consent`, consent-aware errors), `cli.py` (`--consent`),
+`csi/__init__.py` (`build_provenance`), `taxonomy.py`, `tool_contract_v1.py` (`withhold_values`).
+
 #### **6.1. Additional Mapping Styles**
 - `TRIPLE` — _Shipped in 0.7.0_ as an additive annotation
   (`physicalMapping[*].triple = {"style":"TRIPLE"}` + `tripleCandidate`) driven

@@ -176,6 +176,17 @@
         },
         "validTimeSource": { "type": "string", "enum": ["catalog", "event", "file", "fingerprint-continuity", "observed"] },
         "predecessorFingerprint": { "type": ["string", "null"] },
+        "consent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sha256", "revision", "mode"],
+          "description": "The source-owner consent declaration the analysis ran under (contextual-data-fabric ADR-0008 D2): the SHA-256 of the declaration's bytes, its revision and its mode. Absent when no declaration applied.",
+          "properties": {
+            "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "revision": { "type": "integer", "minimum": 1 },
+            "mode": { "enum": ["exclude", "allow"] }
+          }
+        },
         "publisher": {
           "type": "object",
           "additionalProperties": true,

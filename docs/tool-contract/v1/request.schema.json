@@ -144,6 +144,25 @@
           "description": "Restrict snapshot/analysis to one ArangoDB named graph's collections (edge collections + their from/to vertices + orphan collections). Bounds cost / LLM egress / focus. INVALID_ARGUMENT if the named graph does not exist. Omit to analyze the whole database (membership of every named graph is still labeled in metadata.graphMembership)."
         },
 
+        "consent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["document"],
+          "description": "A source-owner consent declaration (contextual-data-fabric ADR-0008; consent_v1.schema.json). Collections and attributes it withholds are never queried, sampled or emitted, and the analysis records consent: {sha256, revision, mode}. Refused (INVALID_ARGUMENT, with a message that repeats nothing from the declaration) when malformed or for another source.",
+          "properties": {
+            "document": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The declaration's JSON text exactly as the owner wrote it: its SHA-256 is the declaration's identity, so it is not re-encoded."
+            },
+            "sourceId": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The source id the declaration must carry. Default: arango:<connection.database>."
+            }
+          }
+        },
+
         "useCache": { "type": "boolean", "default": true },
         "cache": {
           "type": "object",

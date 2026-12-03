@@ -1,0 +1,259 @@
+{
+  "schemaVersion": "1",
+  "source": "contextual-data-fabric ADR-0008 D1 (amended by contextual-data-fabric#426) and the consent admission semantics of contextual-data-fabric#414",
+  "declarations": [
+    {
+      "name": "ADR-0008 D1 relational example",
+      "valid": true,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "postgresql:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-10-06",
+        "revision": 3,
+        "mode": "exclude",
+        "exclude": {"tables": ["payroll", "hr_reviews"], "columns": {"accounts": ["tax_id", "credit_limit"]}}
+      }
+    },
+    {
+      "name": "ArangoDB collections and dotted nested attributes",
+      "valid": true,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "mode": "exclude",
+        "exclude": {"tables": ["payroll", "reports_to"], "columns": {"accounts": ["tax_id", "address.street"]}}
+      }
+    },
+    {
+      "name": "mode defaults to exclude",
+      "valid": true,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "allow mode",
+      "valid": true,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 2,
+        "mode": "allow",
+        "allow": {"tables": ["products"], "columns": {"accounts": ["address.street"]}}
+      }
+    },
+    {
+      "name": "an empty scope excludes nothing",
+      "valid": true,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {}
+      }
+    },
+    {
+      "name": "missing owner",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "unknown consentVersion",
+      "valid": false,
+      "document": {
+        "consentVersion": "2",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "allow mode without an allow scope",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "mode": "allow",
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "exclude mode carrying an allow scope",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]},
+        "allow": {"tables": ["products"]}
+      }
+    },
+    {
+      "name": "unknown mode",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "mode": "hidden",
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "revision below 1",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 0,
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "decidedAt is not a date",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "23 November 2026",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "empty sourceId",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "empty collection name",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": [""]}
+      }
+    },
+    {
+      "name": "attributes not given as a list",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"columns": {"accounts": "tax_id"}}
+      }
+    },
+    {
+      "name": "unknown key in a scope",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"collections": ["payroll"]}
+      }
+    },
+    {
+      "name": "unknown top-level key",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]},
+        "sealed": true
+      }
+    }
+  ],
+  "cases": [
+    {"name": "an excluded collection", "mode": "exclude", "scope": {"tables": ["payroll"]}, "table": "payroll", "column": null, "offered": false},
+    {"name": "an unlisted collection", "mode": "exclude", "scope": {"tables": ["payroll"]}, "table": "accounts", "column": null, "offered": true},
+    {"name": "attributes of an excluded collection", "mode": "exclude", "scope": {"tables": ["payroll"]}, "table": "payroll", "column": "salary", "offered": false},
+    {"name": "an excluded attribute", "mode": "exclude", "scope": {"columns": {"accounts": ["tax_id"]}}, "table": "accounts", "column": "tax_id", "offered": false},
+    {"name": "another attribute of that collection", "mode": "exclude", "scope": {"columns": {"accounts": ["tax_id"]}}, "table": "accounts", "column": "email", "offered": true},
+    {"name": "a collection with an excluded attribute is still offered", "mode": "exclude", "scope": {"columns": {"accounts": ["tax_id"]}}, "table": "accounts", "column": null, "offered": true},
+    {"name": "excluding a parent excludes a nested attribute", "mode": "exclude", "scope": {"columns": {"accounts": ["address"]}}, "table": "accounts", "column": "address.street", "offered": false},
+    {"name": "excluding a nested attribute leaves its sibling", "mode": "exclude", "scope": {"columns": {"accounts": ["address.street"]}}, "table": "accounts", "column": "address.city", "offered": true},
+    {"name": "excluding a nested attribute leaves the parent name", "mode": "exclude", "scope": {"columns": {"accounts": ["address.street"]}}, "table": "accounts", "column": "address", "offered": true},
+    {"name": "a name prefix is not a parent", "mode": "exclude", "scope": {"columns": {"accounts": ["addr"]}}, "table": "accounts", "column": "address", "offered": true},
+    {"name": "collections match case-insensitively", "mode": "exclude", "scope": {"tables": ["Payroll"]}, "table": "payroll", "column": null, "offered": false},
+    {"name": "double quotes are ignored", "mode": "exclude", "scope": {"tables": ["\"Payroll\""]}, "table": "payroll", "column": null, "offered": false},
+    {"name": "a qualified collection matches on its last part", "mode": "exclude", "scope": {"tables": ["payroll"]}, "table": "public.payroll", "column": null, "offered": false},
+    {"name": "a qualified declared name does not match an unqualified one", "mode": "exclude", "scope": {"tables": ["public.payroll"]}, "table": "payroll", "column": null, "offered": true},
+    {"name": "attributes match case-insensitively", "mode": "exclude", "scope": {"columns": {"Accounts": ["Tax_ID"]}}, "table": "accounts", "column": "tax_id", "offered": false},
+    {"name": "allow: a listed collection", "mode": "allow", "scope": {"tables": ["products"]}, "table": "products", "column": null, "offered": true},
+    {"name": "allow: an unlisted collection", "mode": "allow", "scope": {"tables": ["products"]}, "table": "orders", "column": null, "offered": false},
+    {"name": "allow: every attribute of a listed collection", "mode": "allow", "scope": {"tables": ["products"]}, "table": "products", "column": "price", "offered": true},
+    {"name": "allow: a collection listed only by its attributes", "mode": "allow", "scope": {"columns": {"accounts": ["email"]}}, "table": "accounts", "column": null, "offered": true},
+    {"name": "allow: a listed attribute", "mode": "allow", "scope": {"columns": {"accounts": ["email"]}}, "table": "accounts", "column": "email", "offered": true},
+    {"name": "allow: an unlisted attribute", "mode": "allow", "scope": {"columns": {"accounts": ["email"]}}, "table": "accounts", "column": "tax_id", "offered": false},
+    {"name": "allow: a listed nested attribute", "mode": "allow", "scope": {"columns": {"accounts": ["address.street"]}}, "table": "accounts", "column": "address.street", "offered": true},
+    {"name": "allow: a sibling of a listed nested attribute", "mode": "allow", "scope": {"columns": {"accounts": ["address.street"]}}, "table": "accounts", "column": "address.city", "offered": false},
+    {"name": "allow: the parent of a listed nested attribute", "mode": "allow", "scope": {"columns": {"accounts": ["address.street"]}}, "table": "accounts", "column": "address", "offered": false},
+    {"name": "allow: under a listed parent", "mode": "allow", "scope": {"columns": {"accounts": ["address"]}}, "table": "accounts", "column": "address.street", "offered": true},
+    {"name": "allow: an empty attribute list offers nothing", "mode": "allow", "scope": {"columns": {"accounts": []}}, "table": "accounts", "column": null, "offered": false},
+    {"name": "allow: collections match case-insensitively", "mode": "allow", "scope": {"tables": ["Products"]}, "table": "products", "column": null, "offered": true},
+    {"name": "Unicode: sharp s matches its case fold (straße ~ STRASSE)", "mode": "exclude", "scope": {"columns": {"accounts": ["straße"]}}, "table": "accounts", "column": "STRASSE", "offered": false},
+    {"name": "Unicode: a declared STRASSE excludes straße", "mode": "exclude", "scope": {"columns": {"accounts": ["STRASSE"]}}, "table": "accounts", "column": "straße", "offered": false},
+    {"name": "Unicode: capital sharp s folds the same", "mode": "exclude", "scope": {"columns": {"accounts": ["strasse"]}}, "table": "accounts", "column": "STRAẞE", "offered": false},
+    {"name": "Unicode: final sigma matches sigma", "mode": "exclude", "scope": {"columns": {"accounts": ["οδος"]}}, "table": "accounts", "column": "ΟΔΟΣ", "offered": false},
+    {"name": "Unicode: a ligature matches its letters", "mode": "exclude", "scope": {"columns": {"accounts": ["file"]}}, "table": "accounts", "column": "ﬁle", "offered": false},
+    {"name": "allow: Unicode case folding offers the folded name", "mode": "allow", "scope": {"columns": {"accounts": ["straße"]}}, "table": "accounts", "column": "Strasse", "offered": true}
+  ],
+  "collisions": [
+    {"name": "exclude: names differing in case are all left out", "pending": "U8", "mode": "exclude", "scope": {"tables": ["users"]}, "names": ["Users", "users", "orders"], "expect": {"offered": ["orders"]}},
+    {"name": "exclude: an unlisted collision is offered", "pending": "U8", "mode": "exclude", "scope": {"tables": ["payroll"]}, "names": ["Users", "users"], "expect": {"offered": ["Users", "users"]}},
+    {"name": "allow: a listed name that matches two collections is refused", "pending": "U8", "mode": "allow", "scope": {"tables": ["users"]}, "names": ["Users", "users"], "expect": "refused"},
+    {"name": "allow: an unlisted collision is simply not offered", "pending": "U8", "mode": "allow", "scope": {"tables": ["orders"]}, "names": ["Users", "users", "orders"], "expect": {"offered": ["orders"]}},
+    {"name": "allow: a listed attribute that matches two attributes is refused", "pending": "U8", "mode": "allow", "scope": {"columns": {"accounts": ["email"]}}, "names": ["Email", "email"], "expect": "refused", "collection": "accounts"},
+    {"name": "exclude: attributes differing in case are all left out", "pending": "U8", "mode": "exclude", "scope": {"columns": {"accounts": ["email"]}}, "names": ["Email", "email", "name"], "expect": {"offered": ["name"]}, "collection": "accounts"}
+  ]
+}

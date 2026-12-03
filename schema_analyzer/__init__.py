@@ -5,6 +5,7 @@ from .arango_products import (
     detect_arango_products,
 )
 from .conceptual import ConceptualSchema
+from .consent import ConsentError, ConsentPolicy, default_source_id, load_consent
 from .csi import CSI_VERSION, from_csi, to_csi
 from .declared_references import (
     DeclaredReference,
@@ -72,6 +73,10 @@ __all__ = [
     "unmask_field_names",
     "to_csi",
     "from_csi",
+    "load_consent",
+    "ConsentPolicy",
+    "ConsentError",
+    "default_source_id",
     "CSI_VERSION",
     "generate_schema_docs",
     "export_mapping",

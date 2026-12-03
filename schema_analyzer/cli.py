@@ -68,17 +68,41 @@ def _build_connection(args: argparse.Namespace) -> dict[str, Any]:
     return conn
 
 
+def _consent_options(args: argparse.Namespace) -> dict[str, Any] | None:
+    """``analysisOptions.consent`` from ``--consent`` / ``--source-id`` (issue #70).
+
+    The file is read as bytes and decoded strictly, so re-encoding gives the same bytes
+    and the declaration's fingerprint is the file's SHA-256. Nothing from the file is
+    repeated when it cannot be read.
+    """
+    path = getattr(args, "consent", None)
+    if not path:
+        return None
+    try:
+        document = Path(path).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise SystemExit("consent declaration could not be read") from None
+    options: dict[str, Any] = {"document": document}
+    if getattr(args, "source_id", None):
+        options["sourceId"] = args.source_id
+    return options
+
+
 def _cmd_connect(args: argparse.Namespace) -> int:
     """Convenience wrapper: point at a DB and emit snapshot/analysis/docs/owl
     directly, without hand-authoring v1 request JSON."""
     conn = _build_connection(args)
     pretty = getattr(args, "pretty", False)
+    consent = _consent_options(args)
 
     def _dump(obj: Any) -> str:
         return json.dumps(obj, indent=2 if pretty else None, sort_keys=True)
 
     if args.command == "snapshot":
-        resp = run_tool({"contractVersion": "1", "operation": "snapshot", "connection": conn})
+        snapshot_req: dict[str, Any] = {"contractVersion": "1", "operation": "snapshot", "connection": conn}
+        if consent:
+            snapshot_req["analysisOptions"] = {"consent": consent}
+        resp = run_tool(snapshot_req)
         if not resp.get("ok"):
             _emit(_dump(resp), args.out)
             return TOOL_ERROR_EXIT_CODE
@@ -87,6 +111,8 @@ def _cmd_connect(args: argparse.Namespace) -> int:
 
     # analyze / docs / owl all need an analysis first.
     analyze_req: dict[str, Any] = {"contractVersion": "1", "operation": "analyze", "connection": conn}
+    if consent:
+        analyze_req["analysisOptions"] = {"consent": consent}
     prior_run_file = getattr(args, "prior_run", None)
     if prior_run_file:
         prior = json.loads(Path(prior_run_file).read_text(encoding="utf-8"))
@@ -244,6 +270,16 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--out", help="Write output to this path (default: stdout).")
         p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output (indent=2).")
         p.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging.")
+        p.add_argument(
+            "--consent",
+            metavar="FILE",
+            help="A source-owner consent declaration (consent_v1.schema.json): collections and attributes it "
+            "withholds are never queried, sampled or emitted; the output records its SHA-256, revision and mode.",
+        )
+        p.add_argument(
+            "--source-id",
+            help="The sourceId the consent declaration must carry (default: arango:<database>).",
+        )
 
     def _add_llm_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--provider", help="LLM provider (openai|anthropic|openrouter). Omit for baseline inference.")

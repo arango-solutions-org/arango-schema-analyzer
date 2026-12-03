@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 from urllib.parse import urlsplit
 
 from .analyzer import AgenticSchemaAnalyzer
+from .consent import REFUSALS, ConsentPolicy, default_source_id, load_consent
 from .csi import _to_csi
 from .defaults import (
     ALLOWED_HOSTS_ENV_VAR,
@@ -173,10 +174,35 @@ def _error_response(*, op: str | None, code: str, message: str, req_id: str | No
     return resp
 
 
-def _snapshot_kwargs(analysis_options: dict[str, Any]) -> dict[str, Any]:
+def _request_consent(request: dict[str, Any]) -> ConsentPolicy | None:
+    """The request's consent declaration, loaded and validated before the database is
+    touched (issue #70). ``None`` without one."""
+    raw_ao = request.get("analysisOptions")
+    raw = raw_ao.get("consent") if isinstance(raw_ao, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    raw_conn = request.get("connection")
+    database = raw_conn.get("database") if isinstance(raw_conn, dict) else None
+    source_id = raw.get("sourceId") or default_source_id(str(database or ""))
+    return load_consent(raw["document"], expected_source_id=source_id)
+
+
+def _carries_consent(request: Any) -> bool:
+    ao = request.get("analysisOptions") if isinstance(request, dict) else None
+    return isinstance(ao, dict) and "consent" in ao
+
+
+def _withheld_message(e: SchemaAnalyzerError) -> str:
+    """Under consent, only a fixed consent refusal is returned as written: any other
+    message may repeat a withheld name, so it is replaced by its category."""
+    return str(e) if str(e) in REFUSALS else f"{e.code or 'ERROR'}: details withheld under a consent declaration"
+
+
+def _snapshot_kwargs(analysis_options: dict[str, Any], consent: ConsentPolicy | None = None) -> dict[str, Any]:
     """``snapshot_physical_schema`` options, shared by the ``snapshot`` and ``analyze`` operations."""
     raw_graph_scope = analysis_options.get("graphScope")
     return {
+        "consent": consent,
         "sample_limit_per_collection": int(analysis_options.get("sampleLimitPerCollection") or 0),
         "include_samples_in_snapshot": bool(analysis_options.get("includeSamplesInSnapshot") or False),
         "graph_scope": raw_graph_scope if isinstance(raw_graph_scope, str) and raw_graph_scope else None,
@@ -210,7 +236,9 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
     """
     Stable v1 tool entrypoint. Accepts a request dict, returns a response dict.
     """
-    errors = validate_request_v1(request)
+    # Under consent a validation message could repeat the declaration: say only where.
+    withhold = _carries_consent(request)
+    errors = validate_request_v1(request, withhold_values=withhold)
     if errors:
         # Not ``_error_response``: the request failed validation, so its raw
         # ``requestId`` is echoed as sent (``None`` included), not only when valid.
@@ -229,6 +257,7 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
     try:
         logger.info("Processing operation=%s requestId=%s", op, req_id)
 
+        consent = _request_consent(request) if op in ("snapshot", "analyze") else None
         if op in ("snapshot", "analyze"):
             conn = request["connection"]
             db = _connect_db(conn)
@@ -240,7 +269,7 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
         include_snapshot_fingerprint = bool(output_options.get("includeSnapshotFingerprint", True))
 
         if op == "snapshot":
-            snapshot = snapshot_physical_schema(db, **_snapshot_kwargs(analysis_options))
+            snapshot = snapshot_physical_schema(db, **_snapshot_kwargs(analysis_options, consent))
             return _build_response(
                 op=op,
                 req_id=req_id,
@@ -281,7 +310,7 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
                 domain_context=domain_context,
             )
 
-            snapshot = snapshot_physical_schema(db, **_snapshot_kwargs(analysis_options))
+            snapshot = snapshot_physical_schema(db, **_snapshot_kwargs(analysis_options, consent))
 
             # Relational-pattern and taxonomy enrichment (PRD §6.2 / §6.3). Both default
             # off: candidate generation is snapshot-only, but the confirming probes are
@@ -312,6 +341,8 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
                 # Sampling options are not repeated here: ``_snapshot`` is always passed,
                 # so the analyzer never takes its own snapshot.
                 "_snapshot": snapshot,
+                # The same policy the snapshot was taken under (issue #70).
+                "consent": consent,
             }
             if prior_run:
                 analysis = analyzer.analyze_incremental(db, prior=prior_run, **analyze_kwargs)
@@ -419,10 +450,18 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
         raise SchemaAnalyzerError(f"Unsupported operation: {op}", code="INVALID_ARGUMENT")
 
     except SchemaAnalyzerError as e:
+        if withhold:
+            message = _withheld_message(e)
+            logger.warning("Operation %s failed: %s", op, message)
+            return _error_response(op=op, code=e.code or "ERROR", message=message, req_id=req_id)
         logger.warning("Operation %s failed: [%s] %s", op, e.code, e)
         return _error_response(op=op, code=e.code or "ERROR", message=str(e), req_id=req_id)
-    except Exception:
-        logger.exception("Unexpected error during operation %s", op)
+    except Exception as e:
+        if withhold:
+            # No traceback: its frames and message can carry withheld names or values.
+            logger.error("Unexpected error during operation %s: %s", op, type(e).__name__)
+        else:
+            logger.exception("Unexpected error during operation %s", op)
         return _error_response(
             op=op,
             code="INTERNAL_ERROR",

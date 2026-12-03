@@ -322,3 +322,14 @@ FK_PROBE_SAMPLE_SIZE = 50
 # exhaustion the run reports `metadata.foreignKeyStatus = "degraded"` rather than
 # silently truncating.
 FK_MAX_PROBES = 200
+
+# Source-owner consent declarations (issue #70). Operational bounds on a declaration,
+# far above what an owner writes by hand; a larger one is refused before parsing.
+CONSENT_MAX_BYTES = 1_048_576
+# Collection and attribute names across both lists of a scope.
+CONSENT_MAX_NAMES = 10_000
+# Dotted attribute paths: segments per path and characters per path.
+CONSENT_MAX_PATH_SEGMENTS = 32
+CONSENT_MAX_PATH_LENGTH = 1_024
+# Nesting levels the in-query attribute projection builds; a deeper listed path is refused.
+CONSENT_MAX_PROJECTION_DEPTH = 16

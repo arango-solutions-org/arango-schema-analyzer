@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 from .baseline import infer_baseline_from_snapshot, type_value_caps_from_snapshot
 from .cache import AnalysisCache, cache_from_config
 from .conceptual import ConceptualSchema
+from .consent import NOT_APPLIED, OUTPUT_REFUSED, ConsentError, ConsentPolicy, safe_error, same_consent
 from .defaults import (
     BASELINE_NO_LLM_CONFIDENCE,
     CONFIDENCE_BASE,
@@ -84,7 +85,9 @@ from .workflow import WorkflowResult, async_generate_validate_repair, run_genera
 logger = logging.getLogger(__name__)
 
 
-def _apply_snapshot_passes(db: Any, data: dict[str, Any], snapshot: dict[str, Any]) -> None:
+def _apply_snapshot_passes(
+    db: Any, data: dict[str, Any], snapshot: dict[str, Any], consent: ConsentPolicy | None = None
+) -> None:
     """Run every snapshot-based enrichment pass on ``data``, in order.
 
     The one list for all three analysis paths (no LLM, LLM, LLM failed → baseline),
@@ -101,7 +104,7 @@ def _apply_snapshot_passes(db: Any, data: dict[str, Any], snapshot: dict[str, An
     _apply_graphrag(data, snapshot)
     _apply_graph_membership(data, snapshot)
     _apply_tenant_scope(data)
-    _apply_statistics(db, data, snapshot)
+    _apply_statistics(db, data, snapshot, consent)
 
 
 # AnalysisMetadata field -> the ``data["metadata"]`` key the snapshot passes (and, on the
@@ -168,6 +171,48 @@ def _strip_provenance_for_cache(d: dict[str, Any]) -> dict[str, Any]:
         md.pop(k, None)
     out["metadata"] = md
     return out
+
+
+def _withhold_unoffered(
+    data: dict[str, Any], consent: ConsentPolicy | None, snapshot: dict[str, Any] | None = None
+) -> list[str]:
+    """Last step before a result is built under a consent policy (issue #70).
+
+    Removes the property mappings the policy does not offer (a model's guess, or a
+    parent object of an allowed nested path), with a warning that gives only a count.
+    Then the output check runs: any withheld collection or attribute still named refuses
+    the analysis, so nothing is returned or cached. That check is the backstop, never
+    the enforcement, which happened in the queries.
+    """
+    if consent is None:
+        return []
+    removed = consent.withhold_from_analysis(data)
+    if consent.output_violations(data):
+        raise ConsentError(OUTPUT_REFUSED)
+    out = []
+    if removed:
+        plural = "s" if removed != 1 else ""
+        out.append(f"Removed {removed} mapping{plural} the consent declaration does not offer")
+    unsafe = (snapshot or {}).get("consent_unsafe_characters")
+    if unsafe:
+        out.append(
+            f"The database folds {unsafe} character(s) differently from the consent declaration; "
+            "attributes whose names contain them were withheld"
+        )
+    return out
+
+
+def _prior_consent(prior: AnalysisResult | dict[str, Any]) -> Any:
+    """The ``consent`` a prior result records, read without validating the rest of it."""
+    if isinstance(prior, AnalysisResult):
+        return prior.metadata.consent
+    return _recorded_consent(prior) if isinstance(prior, dict) else None
+
+
+def _recorded_consent(cached: dict[str, Any]) -> Any:
+    """The ``consent`` a cached entry records, or ``None`` when its metadata is not a mapping."""
+    md = cached.get("metadata")
+    return md.get("consent") if isinstance(md, dict) else None
 
 
 def _is_cached_fallback(cached: dict[str, Any]) -> bool:
@@ -353,6 +398,9 @@ class _ProvenanceStamp:
     # (§3.13.3) and stamped onto the result metadata by _stamp_metadata.
     shape_fingerprint: str | None = None
     counts_fingerprint: str | None = None
+    # The consent policy this run applies (issue #70). Held on the per-run stamp, never
+    # on the analyzer, so concurrent runs cannot see each other's policy.
+    consent: ConsentPolicy | None = None
 
 
 @dataclass
@@ -438,6 +486,7 @@ class AgenticSchemaAnalyzer:
                 "predecessor_fingerprint": predecessor,
                 "cache_hit": cache_hit,
                 "prompt_version": self.prompt_version,
+                "consent": prov.consent.provenance() if prov.consent is not None else None,
             }
         )
 
@@ -464,6 +513,10 @@ class AgenticSchemaAnalyzer:
         """
         started = time.time()
 
+        consent = prov.consent
+        if _snapshot is not None and consent is not None and not same_consent(_snapshot.get("consent"), consent):
+            # A snapshot taken without this policy may hold what it withholds.
+            raise ConsentError(NOT_APPLIED)
         snapshot = _snapshot or snapshot_physical_schema(
             db,
             sample_limit_per_collection=sample_limit_per_collection,
@@ -472,6 +525,7 @@ class AgenticSchemaAnalyzer:
             sample_value_top_k=max_entity_types,
             min_type_value_count=min_type_value_count,
             nested_field_depth=nested_field_depth,
+            consent=consent,
         )
         snapshot["generated_at"] = now_iso()
         fingerprint = fingerprint_physical_schema(snapshot, include_samples=False)
@@ -480,8 +534,8 @@ class AgenticSchemaAnalyzer:
         # later incremental re-probe can derive the change state without a full
         # snapshot. Best-effort: degrade to None if the DB handle can't answer.
         try:
-            prov.shape_fingerprint = fingerprint_physical_shape(db)
-            prov.counts_fingerprint = fingerprint_physical_counts(db)
+            prov.shape_fingerprint = fingerprint_physical_shape(db, consent=consent)
+            prov.counts_fingerprint = fingerprint_physical_counts(db, consent=consent)
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("shape/counts fingerprint probe failed: %s", exc)
 
@@ -515,6 +569,15 @@ class AgenticSchemaAnalyzer:
                     cache_storage_key[:FINGERPRINT_DISPLAY_LENGTH],
                 )
                 cached = None
+            if cached and not same_consent(_recorded_consent(cached), consent):
+                # The key already carries the consent identity (it is on the snapshot); this
+                # catches an entry that does not record the same one (legacy, malformed,
+                # hand-edited) and never serves it.
+                logger.info(
+                    "Ignoring cached entry recorded under another consent for key prefix %s",
+                    cache_storage_key[:FINGERPRINT_DISPLAY_LENGTH],
+                )
+                cached = None
             if cached:
                 logger.info("Cache hit for key prefix %s", cache_storage_key[:FINGERPRINT_DISPLAY_LENGTH])
                 parsed = AnalysisResult.model_validate(cached)
@@ -543,13 +606,14 @@ class AgenticSchemaAnalyzer:
                 "conceptualSchema": baseline.get("conceptualSchema", {}),
                 "metadata": {"detectedPatterns": list(baseline.get("detectedPatterns", []))},
             }
-            _apply_snapshot_passes(db, stats_holder, snapshot)
+            _apply_snapshot_passes(db, stats_holder, snapshot, consent)
             # Enrichment must run on this path too. It is the *default* path — no LLM
             # provider configured — so hooking only the LLM path in `_build_result` would
             # leave the capability unreachable for most callers.
-            baseline_fk_status = self._detect_attribute_relationships(stats_holder, snapshot)
-            baseline_declared_status = self._apply_declared_references(stats_holder)
-            baseline_taxonomy_status = self._discover_taxonomy(stats_holder)
+            baseline_fk_status = self._detect_attribute_relationships(stats_holder, snapshot, consent)
+            baseline_declared_status = self._apply_declared_references(stats_holder, consent)
+            baseline_taxonomy_status = self._discover_taxonomy(stats_holder, consent)
+            consent_warnings = _withhold_unoffered(stats_holder, consent, snapshot)
 
             baseline_conceptual, baseline_physical = _schema_json(stats_holder)
             baseline_payload = {
@@ -570,7 +634,7 @@ class AgenticSchemaAnalyzer:
                 detected_patterns=list(stats_holder["metadata"].get("detectedPatterns", [])),
                 entity_type_caps=baseline.get("entityTypeCaps") or None,
                 relationship_type_caps=baseline.get("relationshipTypeCaps") or None,
-                warnings=["LLM provider not configured; returning deterministic baseline inference"],
+                warnings=["LLM provider not configured; returning deterministic baseline inference", *consent_warnings],
                 foreign_key_status=baseline_fk_status,
                 declared_reference_status=baseline_declared_status,
                 taxonomy_status=baseline_taxonomy_status,
@@ -652,8 +716,17 @@ class AgenticSchemaAnalyzer:
         min_type_value_count: int = 0,
         nested_field_depth: int = 0,
         _snapshot: dict[str, Any] | None = None,
+        consent: ConsentPolicy | None = None,
     ) -> AnalysisResult:
-        prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso())
+        """Analyze ``db``'s physical schema.
+
+        ``consent`` (issue #70) is a :class:`~schema_analyzer.consent.ConsentPolicy` from
+        :func:`~schema_analyzer.consent.load_consent`. Collections and attributes it
+        withholds are never queried or sampled: they are removed inside every database
+        query. The result records ``metadata.consent`` (the declaration's SHA-256, revision
+        and mode), which ``to_csi`` writes as ``provenance.consent``.
+        """
+        prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso(), consent=consent)
         self._db = db
         prep = self._prepare_analysis(
             db,
@@ -692,6 +765,7 @@ class AgenticSchemaAnalyzer:
         *,
         prior: AnalysisResult | dict[str, Any] | None = None,
         exclude_collections: Iterable[str] | None = None,
+        consent: ConsentPolicy | None = None,
         **analyze_kwargs: Any,
     ) -> AnalysisResult:
         """Analyze only as much as the schema change warrants (PRD §3.13.3).
@@ -706,10 +780,14 @@ class AgenticSchemaAnalyzer:
         * ``unchanged`` → return the prior result annotated ``incrementalRefresh
           = "unchanged"``.
 
-        With no ``prior``, this is just a full analysis.
+        With no ``prior``, this is just a full analysis. So is a ``prior`` that did not
+        run under exactly ``consent`` (another declaration, none, or a malformed
+        record): it may hold what ``consent`` withholds, so nothing of it is reused.
+        ``consent`` is applied to whichever path runs, as in
+        :meth:`analyze_physical_schema`.
         """
-        if prior is None:
-            return self.analyze_physical_schema(db, **analyze_kwargs)
+        if prior is None or not same_consent(_prior_consent(prior), consent):
+            return self.analyze_physical_schema(db, consent=consent, **analyze_kwargs)
 
         pr = coerce_prior(prior)
         state = assess_change_state(
@@ -717,12 +795,13 @@ class AgenticSchemaAnalyzer:
             prior_shape=pr.metadata.shape_fingerprint,
             prior_counts=pr.metadata.counts_fingerprint,
             exclude_collections=exclude_collections,
+            consent=consent,
         )
         status = state["status"]
         logger.info("Incremental analysis change-state: %s", status)
 
         if status in (CHANGE_SHAPE_CHANGED, CHANGE_NO_CACHE):
-            result = self.analyze_physical_schema(db, **analyze_kwargs)
+            result = self.analyze_physical_schema(db, consent=consent, **analyze_kwargs)
             # Elements that survived the schema change keep the firstSeenAt of
             # the run that first discovered them (PRD §3.13.2).
             carry_forward_first_seen(
@@ -747,7 +826,7 @@ class AgenticSchemaAnalyzer:
                 ),
             )
         if status == CHANGE_STATS_CHANGED:
-            return refresh_statistics(db, pr, exclude_collections=exclude_collections)
+            return refresh_statistics(db, pr, exclude_collections=exclude_collections, consent=consent)
 
         # unchanged — the fingerprint match just revalidated every element.
         conceptual, physical, update = revalidated_copy(pr)
@@ -773,9 +852,17 @@ class AgenticSchemaAnalyzer:
         min_type_value_count: int = 0,
         nested_field_depth: int = 0,
         _snapshot: dict[str, Any] | None = None,
+        consent: ConsentPolicy | None = None,
     ) -> AnalysisResult:
-        """Async version of analyze_physical_schema. Requires provider with agenerate()."""
-        prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso())
+        """Async version of analyze_physical_schema. Requires provider with agenerate().
+
+        ``consent`` (issue #70) is a :class:`~schema_analyzer.consent.ConsentPolicy` from
+        :func:`~schema_analyzer.consent.load_consent`. Collections and attributes it
+        withholds are never queried or sampled: they are removed inside every database
+        query. The result records ``metadata.consent`` (the declaration's SHA-256, revision
+        and mode), which ``to_csi`` writes as ``provenance.consent``.
+        """
+        prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso(), consent=consent)
         self._db = db
         prep = self._prepare_analysis(
             db,
@@ -849,7 +936,7 @@ class AgenticSchemaAnalyzer:
             errors.append(str(e))
             repair_attempts = 0
 
-        _apply_snapshot_passes(db, data, prep.snapshot)
+        _apply_snapshot_passes(db, data, prep.snapshot, prov.consent)
 
         return self._build_result(
             snapshot=prep.snapshot,
@@ -866,7 +953,9 @@ class AgenticSchemaAnalyzer:
             entity_strategy=prep.entity_strategy,
         )
 
-    def _detect_attribute_relationships(self, data: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any] | None:
+    def _detect_attribute_relationships(
+        self, data: dict[str, Any], snapshot: dict[str, Any], consent: ConsentPolicy | None = None
+    ) -> dict[str, Any] | None:
         """Relationships carried by a scalar attribute rather than an edge collection.
 
         Off unless asked for: candidate generation is snapshot-only and cheap, but value
@@ -880,13 +969,15 @@ class AgenticSchemaAnalyzer:
         from .fk_sampler import ArangoValueSampler
 
         # Passing a sampler is what turns probing on, so this is the opt-in.
-        sampler = ArangoValueSampler(self._db) if self._db is not None and self.sample_fk_overlap else None
+        sampler = (
+            ArangoValueSampler(self._db, consent=consent) if self._db is not None and self.sample_fk_overlap else None
+        )
 
         try:
             status = apply_to_analysis(data, snapshot, sampler=sampler)
         except Exception as err:  # noqa: BLE001 - enrichment must never fail an analysis
-            logger.warning("foreign-key detection failed: %s", err)
-            return {"status": "degraded", "reason": str(err)}
+            logger.warning("foreign-key detection failed: %s", safe_error(err, consent))
+            return {"status": "degraded", "reason": safe_error(err, consent)}
 
         if sampler is not None:
             probe = sampler.status()
@@ -894,7 +985,9 @@ class AgenticSchemaAnalyzer:
                 status.update(probe)
         return status
 
-    def _apply_declared_references(self, data: dict[str, Any]) -> dict[str, Any] | None:
+    def _apply_declared_references(
+        self, data: dict[str, Any], consent: ConsentPolicy | None = None
+    ) -> dict[str, Any] | None:
         """Verify and merge curator-declared attribute references (issue #27).
 
         Runs after attribute-reference inference so a declaration can outrank an inferred
@@ -910,9 +1003,11 @@ class AgenticSchemaAnalyzer:
             raise DeclaredReferenceError(
                 "declared references are verified against the database, and no database handle is available"
             )
-        return apply_reference_overlay(data, self.declared_references, containment=aql_containment(self._db))
+        return apply_reference_overlay(
+            data, self.declared_references, containment=aql_containment(self._db), consent=consent
+        )
 
-    def _discover_taxonomy(self, data: dict[str, Any]) -> dict[str, Any] | None:
+    def _discover_taxonomy(self, data: dict[str, Any], consent: ConsentPolicy | None = None) -> dict[str, Any] | None:
         """Class abstractions, via the shared ``conceptual-taxonomy`` library (PRD §6.3)."""
         if not self.discover_taxonomy:
             return None
@@ -925,11 +1020,12 @@ class AgenticSchemaAnalyzer:
                 data,
                 db=self._db,
                 measure_containment=self.measure_key_containment and self._db is not None,
+                consent=consent,
             )
             merge_into_analysis(data, proposals)
         except Exception as err:  # noqa: BLE001 - enrichment must never fail an analysis
-            logger.warning("abstraction discovery failed: %s", err)
-            return {"status": "degraded", "reason": str(err)}
+            logger.warning("abstraction discovery failed: %s", safe_error(err, consent))
+            return {"status": "degraded", "reason": safe_error(err, consent)}
 
         classes = (proposals or {}).get("abstractClasses") or []
         return {"status": "ok", "abstractClasses": len(classes)}
@@ -976,9 +1072,10 @@ class AgenticSchemaAnalyzer:
         # Relational-pattern and taxonomy enrichment run here because this is where the
         # baseline and LLM paths converge: both produce `data`, and both should gain the
         # same relationships and class hierarchy. Running earlier would mean doing it twice.
-        fk_status = self._detect_attribute_relationships(data, snapshot)
-        declared_status = self._apply_declared_references(data)
-        taxonomy_status = self._discover_taxonomy(data)
+        fk_status = self._detect_attribute_relationships(data, snapshot, prov.consent)
+        declared_status = self._apply_declared_references(data, prov.consent)
+        taxonomy_status = self._discover_taxonomy(data, prov.consent)
+        warnings.extend(_withhold_unoffered(data, prov.consent, snapshot))
 
         annotate_provenance(data, used_baseline=bool(errors))
         stamp_temporal_provenance(data, now=now_iso())

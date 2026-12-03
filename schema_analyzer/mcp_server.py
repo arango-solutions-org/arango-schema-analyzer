@@ -148,7 +148,8 @@ def build_app(*, host: str | None = None, port: int | None = None):
     def schema_analyzer_snapshot(
         connection: dict[str, Any], analysisOptions: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        """Deterministic physical-schema snapshot. ``connection`` per the v1 contract."""
+        """Deterministic physical-schema snapshot. ``connection`` per the v1 contract;
+        ``analysisOptions.consent`` applies a source-owner consent declaration."""
         return run_tool(_typed_request("snapshot", connection=connection, analysisOptions=analysisOptions))
 
     @mcp.tool()
@@ -157,7 +158,8 @@ def build_app(*, host: str | None = None, port: int | None = None):
         llm: dict[str, Any] | None = None,
         analysisOptions: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Analyze a database into a conceptual schema + physical mapping (optional ``llm``)."""
+        """Analyze a database into a conceptual schema + physical mapping (optional ``llm``).
+        ``analysisOptions.consent`` applies a source-owner consent declaration."""
         return run_tool(_typed_request("analyze", connection=connection, llm=llm, analysisOptions=analysisOptions))
 
     @mcp.tool()
