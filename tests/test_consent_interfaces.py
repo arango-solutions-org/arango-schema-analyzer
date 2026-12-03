@@ -323,21 +323,22 @@ def test_a_server_that_agrees_records_no_unsafe_characters_and_warns_of_none():
 
 
 def test_a_server_that_lowercases_differently_marks_those_characters_unsafe():
-    # A server with older Unicode data leaves U+2C2F (Glagolitic capital) unchanged.
+    # A server that leaves U+2C00 (Glagolitic capital) unchanged. Every supported Python
+    # lower-cases it (Unicode 4.1); U+2C2F only from Unicode 14 (Python 3.11).
     block = (0x2C00, 0x2CFF)
-    lowered = {cp: chr(cp).lower() for cp in range(*block) if chr(cp).lower() != chr(cp) and cp != 0x2C2F}
-    assert unsafe_characters(lowered, [block]) == ("Ⱟ",)
+    lowered = {cp: chr(cp).lower() for cp in range(*block) if chr(cp).lower() != chr(cp) and cp != 0x2C00}
+    assert unsafe_characters(lowered, [block]) == ("Ⰰ",)
     agreeing = {cp: chr(cp).lower() for cp in range(*block) if chr(cp).lower() != chr(cp)}
     assert unsafe_characters(agreeing, [block]) == ()
 
 
 def test_unsafe_characters_withhold_names_and_warn():
     db = AttributeDB(POLICY)
-    db.server_lower = {0x2C2F: "Ⱟ"}  # the server leaves it upper case
+    db.server_lower = {0x2C00: "Ⰰ"}  # the server leaves it upper case
     snap = snapshot_physical_schema(db, consent=POLICY)
     assert snap["consent_unsafe_characters"] == 1
     projected = [bv for _, bv in db.queries if "consentUnsafe" in bv]
-    assert projected and all(bv["consentUnsafe"] == ["Ⱟ"] for bv in projected)
+    assert projected and all(bv["consentUnsafe"] == ["Ⰰ"] for bv in projected)
     result = AgenticSchemaAnalyzer(llm_provider=None, cache=MemoryCache()).analyze_physical_schema(
         db, consent=POLICY, use_cache=False
     )
