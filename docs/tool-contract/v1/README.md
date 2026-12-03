@@ -62,7 +62,11 @@ The tool is designed to be callable via:
   name to use, itself a PascalCase entity or lowerCamel property name), or keep the
   raw names with `outputOptions.csiOwlNaming: false`, which cannot be combined with
   overrides; the document then fails CC-12 validation wherever a raw name does not
-  conform
+  conform. A relational `columns[]` entry may carry `property`, the key in the
+  sibling `properties` the column feeds (see the PRD); it is passed through as
+  given, never inferred, follows that key through OWL renames, and the request
+  fails with `INVALID_REQUEST` when it is not a non-empty string naming such a key
+  or when a second column of the mapping names the same key
 
 ## Request / Response
 

@@ -3,6 +3,24 @@
 ## Unreleased
 
 ### Added
+- **A relational column can name the property it feeds** (issue #42 follow-up). A
+  `columns[]` entry may carry an optional `property`: the key in the sibling `properties`
+  under its final conceptual name. `name` stays the physical SQL column, so a renamed
+  column can be followed to its property without matching names.
+  - **Ids:** with a publisher, the property's mapping id is `propertyIds[property]`;
+    there is no separate column id. Without a publisher the reference works the same.
+  - **Naming:** OWL naming renames `property` together with the property key and its
+    `propertyIds` entry. Column names, SQL types and ids are kept. Two properties that
+    would rename to one name are refused with `INVALID_REQUEST` before any rename
+    reaches the mapping or its columns (see the Fixed entry on names that merge).
+  - **Refused:** `validate_csi` reports, and `to_csi` raises `INVALID_REQUEST` for, a
+    `property` that names no key in `properties`, or one another column of the same
+    mapping already names, on entity and relationship mappings.
+  - **One column per property.** A value several columns feed is multi-source: producers
+    omit `property` for it, as for computed or ambiguous values, and never infer it from
+    `field` equal to the column name.
+  - **Compatibility:** optional and additive on `csiVersion` `"1"`. Documents without it
+    are unchanged, and output carrying it is valid for 0.20.0, 0.21.0 and 0.22.0 readers.
 - **Foreign-key inference finds a target collection whose name has a prefix (issue #82).**
   `customer_id` used to find only a `customer` or `customers` collection, so collections
   named `dim_customer`, `old_hotels`/`new_hotels` or `v2_rooms` got no inferred references.
