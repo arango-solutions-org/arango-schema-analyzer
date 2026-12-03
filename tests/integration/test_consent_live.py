@@ -3,12 +3,14 @@
 The unit tests prove every query carries the projection; this proves the projection's
 AQL does what it promises on a real server: the offered document equals the one
 ``allows_attribute`` describes, nothing withheld comes back from any query of a full
-analysis, and the cost of projecting is measured (reported, not asserted).
+analysis, and the cost of projecting is measured (reported, not compared; each timed
+query has a budget).
 """
 
 from __future__ import annotations
 
 import json
+import statistics
 import sys
 import time
 
@@ -118,7 +120,28 @@ def test_a_full_analysis_returns_nothing_withheld_from_any_query(seeded, monkeyp
         assert secret not in text, secret
 
 
+#: Seconds the server may spend on one timed query before it kills it: well under the
+#: client's read timeout, so a slow projection fails here as itself. The projection runs
+#: in about a second on ArangoDB 3.12; folding every name through the table took minutes.
+PROJECTION_BUDGET = 20
+RUNS = 3
+
+
+def median_seconds(run) -> float:
+    run()  # warm-up: plan caches, collection pages
+    times = []
+    for _ in range(RUNS):
+        started = time.perf_counter()
+        run()
+        times.append(time.perf_counter() - started)
+    return statistics.median(times)
+
+
 def test_projection_cost_is_measured(seeded, capsys):
+    """Reported, not compared: the plain and projected reads of 5,004 documents, and the
+    server folding check an analysis runs once, apart. Each read has a budget."""
+    from schema_analyzer.snapshot import _unsafe_fold_characters
+
     db_name, db = seeded
     db.collection("accounts").insert_many(
         [{"name": f"n{i}", "tax_id": "SECRET-TAX", "address": {"street": "s", "city": "c"}} for i in range(5000)]
@@ -128,14 +151,19 @@ def test_projection_cost_is_measured(seeded, capsys):
         expected_source_id=f"arango:{db_name}",
     )
     expr, binds = policy.projection("accounts")
-    started = time.perf_counter()
-    list(db.aql.execute("FOR d IN accounts RETURN d"))
-    plain = time.perf_counter() - started
-    started = time.perf_counter()
-    list(db.aql.execute(f"FOR {RAW_DOC} IN accounts RETURN {expr}", bind_vars=binds))
-    projected = time.perf_counter() - started
+
+    def read(query: str, bind_vars: dict) -> None:
+        rows = list(db.aql.execute(query, bind_vars=bind_vars, max_runtime=PROJECTION_BUDGET))
+        assert len(rows) == len(DOCS) + 5000
+
+    plain = median_seconds(lambda: read("FOR d IN accounts RETURN d", {}))
+    projected = median_seconds(lambda: read(f"FOR {RAW_DOC} IN accounts RETURN {expr}", binds))
+    check = median_seconds(lambda: _unsafe_fold_characters(db))
     with capsys.disabled():
-        print(f"\nconsent projection over 5004 documents: plain {plain:.3f}s, projected {projected:.3f}s")
+        print(
+            f"\nconsent over {len(DOCS) + 5000} documents, median of {RUNS}: plain read {plain:.3f}s, "
+            f"projected read {projected:.3f}s; server folding check {check:.3f}s (once per analysis)"
+        )
 
 
 def test_unicode_names_fold_on_the_server_as_the_declaration_means(seeded):

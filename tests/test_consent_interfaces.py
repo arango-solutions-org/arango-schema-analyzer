@@ -304,6 +304,24 @@ def test_the_fold_table_reproduces_case_folding_for_every_code_point():
         assert s.casefold() == "".join(table.get(x, x) for x in s.lower())
 
 
+def test_no_fold_table_entry_is_ascii():
+    # The AQL fold skips the table for a name LOWER leaves all ASCII; that is exact only
+    # while nothing ASCII is in it.
+    assert all(not c.isascii() for c in fold_table())
+
+
+def test_a_server_that_agrees_records_no_unsafe_characters_and_warns_of_none():
+    db = AttributeDB(POLICY)  # every block's LOWER matches the running Python's
+    snap = snapshot_physical_schema(db, consent=POLICY)
+    assert "consent_unsafe_characters" not in snap
+    assert not any("consentUnsafe" in bv for _, bv in db.queries)
+    assert any("@blocks" in q for q, _ in db.queries)  # the check did run
+    result = AgenticSchemaAnalyzer(llm_provider=None, cache=MemoryCache()).analyze_physical_schema(
+        db, consent=POLICY, use_cache=False
+    )
+    assert not any("character(s) differently" in w for w in result.metadata.warnings)
+
+
 def test_a_server_that_lowercases_differently_marks_those_characters_unsafe():
     # A server with older Unicode data leaves U+2C2F (Glagolitic capital) unchanged.
     block = (0x2C00, 0x2CFF)

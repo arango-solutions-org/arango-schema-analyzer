@@ -90,7 +90,14 @@ REFUSALS = frozenset(
 #: the server lower-cases as Python does. Where it does not (a server with older Unicode
 #: data), :func:`unsafe_characters` finds the characters, and a name holding one is never
 #: offered (``@consentUnsafe``).
-_AQL_FOLD = "SUBSTITUTE(LOWER(SUBSTITUTE({k}, '\"', '')), @consentFold)"
+#:
+#: Two ``LET``s after a loop over names ``{k}``, binding the folded name to ``{k}Folded``,
+#: so each name folds once. The table costs about a millisecond a name on ArangoDB 3.12,
+#: so a name ``LOWER`` leaves all ASCII skips it: no table entry is ASCII.
+_AQL_FOLD_LETS = (
+    "LET {k}Lower = LOWER(SUBSTITUTE({k}, '\"', '')) "
+    r"LET {k}Folded = REGEX_TEST({k}Lower, '^[\\x00-\\x7F]*$') ? {k}Lower : SUBSTITUTE({k}Lower, @consentFold) "
+)
 _AQL_UNSAFE = "LENGTH(FOR {u} IN @consentUnsafe FILTER CONTAINS({k}, {u}) LIMIT 1 RETURN 1) > 0"
 
 #: The loop variable a consent-aware query reads raw documents into; the offered
@@ -298,12 +305,14 @@ class ConsentPolicy:
         """
         if self.mode != "allow" or any(_table_matches(name, collection) for name in self.tables):
             return []
-        names = f"(FOR k IN ATTRIBUTES({var}) RETURN {_AQL_FOLD.format(k='k')})"
+        lets = _AQL_FOLD_LETS.format(k="k")
+        names = f"(FOR k IN ATTRIBUTES({var}) {lets}RETURN kFolded)"
+        collision = f"(LET consentNames = {names} RETURN LENGTH(consentNames) != LENGTH(UNIQUE(consentNames)))[0]"
         fold = {"consentFold": fold_table()}
-        rules: list[list[tuple[str, dict[str, Any]]]] = [[(f"LENGTH({names}) != LENGTH(UNIQUE({names}))", fold)]]
+        rules: list[list[tuple[str, dict[str, Any]]]] = [[(collision, fold)]]
         for path in sorted(p for p in self._listed(collection) if "." in p):
             segments = path.split(".")
-            literal = f"LENGTH(FOR k IN ATTRIBUTES({var}) FILTER {_AQL_FOLD.format(k='k')} == @consentLit RETURN 1) > 0"
+            literal = f"LENGTH(FOR k IN ATTRIBUTES({var}) {lets}FILTER kFolded == @consentLit RETURN 1) > 0"
             nested = _nested_exists(var, segments, 0)
             rules.append(
                 [
@@ -406,40 +415,40 @@ class ConsentPolicy:
         if depth >= CONSENT_MAX_PROJECTION_DEPTH:
             raise ConsentError(UNBUILDABLE)
         k = f"consentKey{depth}"
-        key = _AQL_FOLD.format(k=k)
+        key = f"{k}Folded"
         # A name the server cannot fold as Python does is never offered (U8).
-        safe = f" AND NOT ({_AQL_UNSAFE.format(k=k, u=f'consentU{depth}')})" if unsafe else ""
+        safe = f"FILTER NOT ({_AQL_UNSAFE.format(k=k, u=f'consentU{depth}')}) " if unsafe else ""
 
         def bind(value: Any) -> str:
             name = f"consent{len(binds)}"
             binds[name] = value
             return f"@{name}"
 
+        # One pass over the names, each folded once, giving each attribute's offered part:
+        # the first branch its folded name matches. The whole names and the children are
+        # disjoint (``_prune``), so at most one matches.
         whole = bind(sorted(node.whole))
-        children = sorted(node.children)
+        value = f"{x}[{k}]"
         if self.mode == "exclude":
-            nested = bind(children)
-            offered = f"{key} NOT IN {whole} AND {key} NOT IN {nested}{safe}"
-            keep = f"KEEP({x}, (FOR {k} IN ATTRIBUTES({x}) FILTER {offered} RETURN {k}))"
+            branches = [(f"{key} IN {whole}", "{}")]
         else:
-            keep = f"KEEP({x}, (FOR {k} IN ATTRIBUTES({x}) FILTER {key} IN {whole}{safe} RETURN {k}))"
-        parts = [f"[{keep}]"]
-        for child in children:
+            branches = [(f"{key} IN {whole}", f"{{[{k}]: {value}}}")]
+        for child in sorted(node.children):
             name = bind(child)
-            value = f"{x}[{k}]"
             inner = self._project(value, node.children[child], depth + 1, binds, unsafe)
             if self.mode == "exclude":
                 # An object is projected; a list is withheld whole (U5); a scalar or null
                 # has nothing under it to withhold.
                 kept = f"IS_OBJECT({value}) ? {{[{k}]: {inner}}} : (IS_ARRAY({value}) ? {{}} : {{[{k}]: {value}}})"
-                parts.append(f"(FOR {k} IN ATTRIBUTES({x}) FILTER {key} == {name}{safe} RETURN {kept})")
+                branches.append((f"{key} == {name}", f"({kept})"))
             else:
                 # Only an object can hold the allowed path; anything else offers nothing.
-                match = f"{key} == {name} AND IS_OBJECT({value}){safe}"
-                parts.append(f"(FOR {k} IN ATTRIBUTES({x}) FILTER {match} RETURN {{[{k}]: {inner}}})")
-        if len(parts) == 1:
-            return keep
-        return f"MERGE(UNION({', '.join(parts)}))"
+                branches.append((f"{key} == {name} AND IS_OBJECT({value})", f"{{[{k}]: {inner}}}"))
+        # Exclude offers an unlisted attribute as it is; allow offers nothing else.
+        offered = f"{{[{k}]: {value}}}" if self.mode == "exclude" else "{}"
+        for condition, part in reversed(branches):
+            offered = f"({condition} ? {part} : {offered})"
+        return f"MERGE(FOR {k} IN ATTRIBUTES({x}) {_AQL_FOLD_LETS.format(k=k)}{safe}RETURN {offered})"
 
     def _refuse_ambiguous(self, names: list[str], offered: Callable[[str], bool]) -> None:
         # Provisional (U8): only allow mode can be fooled by a collision.
@@ -506,12 +515,11 @@ def _prune(node: _PathNode) -> None:
 
 def _nested_exists(var: str, segments: list[str], depth: int) -> str:
     k = f"consentSegKey{depth}"
-    key = _AQL_FOLD.format(k=k)
-    cond = f"{key} == @consentSeg{depth}"
+    cond = f"{k}Folded == @consentSeg{depth}"
     if depth < len(segments) - 1:
         inner = _nested_exists(f"{var}[{k}]", segments, depth + 1)
         cond += f" AND IS_OBJECT({var}[{k}]) AND {inner}"
-    return f"LENGTH(FOR {k} IN ATTRIBUTES({var}) FILTER {cond} RETURN 1) > 0"
+    return f"LENGTH(FOR {k} IN ATTRIBUTES({var}) {_AQL_FOLD_LETS.format(k=k)}FILTER {cond} RETURN 1) > 0"
 
 
 def _mapping_collection(entry: Mapping[str, Any]) -> str | None:
