@@ -18,8 +18,12 @@
   - **Vectors:** `consent_policy_vectors.json` also holds matching cases (what a
     declaration offers, nested paths and case-insensitive names included) and case-collision
     cases, the latter marked pending.
-  - **Not applied yet:** the analyzer does not apply a declaration. The loader and policy
-    in `schema_analyzer.consent` are internal until it does, and are not a supported API.
+  - **Not supported yet:** the loader, the policy and the internal `consent=` parameter
+    of the analysis methods are not a supported API until consent is complete. Today a
+    policy withholds collections only; attributes are not yet withheld.
+  - **Output change:** `metadata.consent` is a new field: `{sha256, revision, mode}` for a
+    run made under a declaration, `null` otherwise. A cached or prior result is reused
+    only under the same declaration.
 - **Foreign-key inference finds a target collection whose name has a prefix (issue #82).**
   `customer_id` used to find only a `customer` or `customers` collection, so collections
   named `dim_customer`, `old_hotels`/`new_hotels` or `v2_rooms` got no inferred references.
@@ -48,6 +52,10 @@
   consumer imports them. They were `typing.Literal` aliases, so no runtime value changes.
 
 ### Fixed
+- **A stats-only refresh no longer counts collections the change check left out.**
+  `analyze_incremental(exclude_collections=...)` compared fingerprints without those
+  collections, but when only counts had changed, `refresh_statistics` still listed every
+  collection, so its statistics counted the excluded ones too. It now leaves them out.
 - **A copy of a schema no longer links to its twin in another copy (issue #84).** With
   `old_` and `new_` copies of the same collections, the key-name pass matched
   `old_payment.rental_id` to the key of both `old_rental` and `new_rental`.

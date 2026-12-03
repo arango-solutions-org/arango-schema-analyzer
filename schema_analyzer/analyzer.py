@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 from .baseline import infer_baseline_from_snapshot, type_value_caps_from_snapshot
 from .cache import AnalysisCache, cache_from_config
 from .conceptual import ConceptualSchema
+from .consent import NOT_APPLIED, ConsentError, ConsentPolicy, same_consent
 from .defaults import (
     BASELINE_NO_LLM_CONFIDENCE,
     CONFIDENCE_BASE,
@@ -168,6 +169,19 @@ def _strip_provenance_for_cache(d: dict[str, Any]) -> dict[str, Any]:
         md.pop(k, None)
     out["metadata"] = md
     return out
+
+
+def _prior_consent(prior: AnalysisResult | dict[str, Any]) -> Any:
+    """The ``consent`` a prior result records, read without validating the rest of it."""
+    if isinstance(prior, AnalysisResult):
+        return prior.metadata.consent
+    return _recorded_consent(prior) if isinstance(prior, dict) else None
+
+
+def _recorded_consent(cached: dict[str, Any]) -> Any:
+    """The ``consent`` a cached entry records, or ``None`` when its metadata is not a mapping."""
+    md = cached.get("metadata")
+    return md.get("consent") if isinstance(md, dict) else None
 
 
 def _is_cached_fallback(cached: dict[str, Any]) -> bool:
@@ -353,6 +367,9 @@ class _ProvenanceStamp:
     # (§3.13.3) and stamped onto the result metadata by _stamp_metadata.
     shape_fingerprint: str | None = None
     counts_fingerprint: str | None = None
+    # The consent policy this run applies (issue #70). Held on the per-run stamp, never
+    # on the analyzer, so concurrent runs cannot see each other's policy.
+    consent: ConsentPolicy | None = None
 
 
 @dataclass
@@ -438,6 +455,7 @@ class AgenticSchemaAnalyzer:
                 "predecessor_fingerprint": predecessor,
                 "cache_hit": cache_hit,
                 "prompt_version": self.prompt_version,
+                "consent": prov.consent.provenance() if prov.consent is not None else None,
             }
         )
 
@@ -464,6 +482,10 @@ class AgenticSchemaAnalyzer:
         """
         started = time.time()
 
+        consent = prov.consent
+        if _snapshot is not None and consent is not None and not same_consent(_snapshot.get("consent"), consent):
+            # A snapshot taken without this policy may hold what it withholds.
+            raise ConsentError(NOT_APPLIED)
         snapshot = _snapshot or snapshot_physical_schema(
             db,
             sample_limit_per_collection=sample_limit_per_collection,
@@ -472,6 +494,7 @@ class AgenticSchemaAnalyzer:
             sample_value_top_k=max_entity_types,
             min_type_value_count=min_type_value_count,
             nested_field_depth=nested_field_depth,
+            consent=consent,
         )
         snapshot["generated_at"] = now_iso()
         fingerprint = fingerprint_physical_schema(snapshot, include_samples=False)
@@ -480,8 +503,8 @@ class AgenticSchemaAnalyzer:
         # later incremental re-probe can derive the change state without a full
         # snapshot. Best-effort: degrade to None if the DB handle can't answer.
         try:
-            prov.shape_fingerprint = fingerprint_physical_shape(db)
-            prov.counts_fingerprint = fingerprint_physical_counts(db)
+            prov.shape_fingerprint = fingerprint_physical_shape(db, consent=consent)
+            prov.counts_fingerprint = fingerprint_physical_counts(db, consent=consent)
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("shape/counts fingerprint probe failed: %s", exc)
 
@@ -512,6 +535,15 @@ class AgenticSchemaAnalyzer:
                 # than replay the baseline; a successful answer then overwrites it.
                 logger.info(
                     "Ignoring cached baseline fallback for key prefix %s",
+                    cache_storage_key[:FINGERPRINT_DISPLAY_LENGTH],
+                )
+                cached = None
+            if cached and not same_consent(_recorded_consent(cached), consent):
+                # The key already carries the consent identity (it is on the snapshot); this
+                # catches an entry that does not record the same one (legacy, malformed,
+                # hand-edited) and never serves it.
+                logger.info(
+                    "Ignoring cached entry recorded under another consent for key prefix %s",
                     cache_storage_key[:FINGERPRINT_DISPLAY_LENGTH],
                 )
                 cached = None
@@ -652,8 +684,14 @@ class AgenticSchemaAnalyzer:
         min_type_value_count: int = 0,
         nested_field_depth: int = 0,
         _snapshot: dict[str, Any] | None = None,
+        consent: ConsentPolicy | None = None,
     ) -> AnalysisResult:
-        prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso())
+        """Analyze ``db``'s physical schema.
+
+        ``consent`` is internal and unsupported until source-owner consent is complete
+        (issue #70): today it withholds collections only, not attributes.
+        """
+        prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso(), consent=consent)
         self._db = db
         prep = self._prepare_analysis(
             db,
@@ -692,6 +730,7 @@ class AgenticSchemaAnalyzer:
         *,
         prior: AnalysisResult | dict[str, Any] | None = None,
         exclude_collections: Iterable[str] | None = None,
+        consent: ConsentPolicy | None = None,
         **analyze_kwargs: Any,
     ) -> AnalysisResult:
         """Analyze only as much as the schema change warrants (PRD §3.13.3).
@@ -706,10 +745,14 @@ class AgenticSchemaAnalyzer:
         * ``unchanged`` → return the prior result annotated ``incrementalRefresh
           = "unchanged"``.
 
-        With no ``prior``, this is just a full analysis.
+        With no ``prior``, this is just a full analysis. So is a ``prior`` that did not
+        run under exactly ``consent`` (another declaration, none, or a malformed
+        record): it may hold what ``consent`` withholds, so nothing of it is reused.
+        ``consent`` is internal and unsupported until source-owner consent is complete
+        (issue #70).
         """
-        if prior is None:
-            return self.analyze_physical_schema(db, **analyze_kwargs)
+        if prior is None or not same_consent(_prior_consent(prior), consent):
+            return self.analyze_physical_schema(db, consent=consent, **analyze_kwargs)
 
         pr = coerce_prior(prior)
         state = assess_change_state(
@@ -717,12 +760,13 @@ class AgenticSchemaAnalyzer:
             prior_shape=pr.metadata.shape_fingerprint,
             prior_counts=pr.metadata.counts_fingerprint,
             exclude_collections=exclude_collections,
+            consent=consent,
         )
         status = state["status"]
         logger.info("Incremental analysis change-state: %s", status)
 
         if status in (CHANGE_SHAPE_CHANGED, CHANGE_NO_CACHE):
-            result = self.analyze_physical_schema(db, **analyze_kwargs)
+            result = self.analyze_physical_schema(db, consent=consent, **analyze_kwargs)
             # Elements that survived the schema change keep the firstSeenAt of
             # the run that first discovered them (PRD §3.13.2).
             carry_forward_first_seen(
@@ -747,7 +791,7 @@ class AgenticSchemaAnalyzer:
                 ),
             )
         if status == CHANGE_STATS_CHANGED:
-            return refresh_statistics(db, pr, exclude_collections=exclude_collections)
+            return refresh_statistics(db, pr, exclude_collections=exclude_collections, consent=consent)
 
         # unchanged — the fingerprint match just revalidated every element.
         conceptual, physical, update = revalidated_copy(pr)
@@ -773,9 +817,14 @@ class AgenticSchemaAnalyzer:
         min_type_value_count: int = 0,
         nested_field_depth: int = 0,
         _snapshot: dict[str, Any] | None = None,
+        consent: ConsentPolicy | None = None,
     ) -> AnalysisResult:
-        """Async version of analyze_physical_schema. Requires provider with agenerate()."""
-        prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso())
+        """Async version of analyze_physical_schema. Requires provider with agenerate().
+
+        ``consent`` is internal and unsupported until source-owner consent is complete
+        (issue #70): today it withholds collections only, not attributes.
+        """
+        prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso(), consent=consent)
         self._db = db
         prep = self._prepare_analysis(
             db,

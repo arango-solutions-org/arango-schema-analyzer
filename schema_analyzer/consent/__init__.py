@@ -59,6 +59,7 @@ TOO_LARGE = "consent declaration exceeds the size limit"
 UNREADABLE = "consent declaration could not be read"
 SOURCE_MISMATCH = "consent declaration's sourceId does not match this source"
 AMBIGUOUS = "consent declaration is ambiguous for this source"
+NOT_APPLIED = "snapshot was not taken under this consent declaration"
 
 
 class ConsentError(SchemaAnalyzerError, ValueError):
@@ -185,6 +186,16 @@ class ConsentPolicy:
             return bool(listed)
         # Allowing ``address.street`` offers nothing else under ``address``.
         return any(_column_matches(name, path) for name in listed)
+
+
+def same_consent(recorded: Any, policy: ConsentPolicy | None) -> bool:
+    """Whether a result's recorded ``consent`` is exactly ``policy``'s identity.
+
+    No policy matches only a result recorded without one. Anything else recorded
+    (another declaration, a missing, partial or malformed record) does not match, so
+    a cached or prior result is never reused across consent.
+    """
+    return bool(recorded == (policy.provenance() if policy is not None else None))
 
 
 def load_consent(declaration: bytes | str | os.PathLike[str], *, expected_source_id: str) -> ConsentPolicy:

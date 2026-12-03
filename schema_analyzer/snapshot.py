@@ -9,6 +9,8 @@ from arango.exceptions import ArangoServerError
 if TYPE_CHECKING:
     from arango.database import StandardDatabase
 
+    from .consent import ConsentPolicy
+
 
 from ._arango import (
     aql_execute,
@@ -121,6 +123,7 @@ def _detect_type_fields_via_collect(
     top_k: int = SAMPLE_VALUE_TOP_K,
     floor: int = 0,
     hard_cap: int = FULL_LABEL_SET_HARD_CAP,
+    edge_filter: tuple[str, dict[str, Any]] = ("", {}),
 ) -> tuple[list[str], dict[str, list[dict[str, Any]]], dict[str, int], dict[str, list[dict[str, Any]]]]:
     """
     Detect type discriminator fields using AQL COLLECT for accurate counting.
@@ -138,12 +141,15 @@ def _detect_type_fields_via_collect(
     label (dropping sub-floor and free-text junk), unbounded by ``top_k`` and
     ceilinged by ``hard_cap``; ``overflow`` samples the genuine sub-floor drops.
     ``floor`` == 0 preserves the exact top-K behaviour.
+
+    ``edge_filter`` (:func:`_edge_endpoint_filter`, on ``d``) leaves out edges into
+    collections a consent declaration withholds.
     """
     try:
         cursor = aql_execute(
             db,
-            "FOR d IN @@c LIMIT 1 RETURN d",
-            bind_vars={"@c": collection_name},
+            "FOR d IN @@c " + edge_filter[0] + "LIMIT 1 RETURN d",
+            bind_vars={"@c": collection_name, **edge_filter[1]},
         )
         samples = list(cursor)
     except ArangoServerError as exc:
@@ -174,7 +180,10 @@ def _detect_type_fields_via_collect(
                     db,
                     "LET groups = ("
                     "FOR d IN @@c "
-                    "COLLECT val = " + _PRIMARY.format(x="d[@field]") + " WITH COUNT INTO cnt "
+                    + edge_filter[0]
+                    + "COLLECT val = "
+                    + _PRIMARY.format(x="d[@field]")
+                    + " WITH COUNT INTO cnt "
                     "FILTER val != null "
                     "SORT cnt DESC "
                     "RETURN {value: val, count: cnt}"
@@ -193,6 +202,7 @@ def _detect_type_fields_via_collect(
                     "(FOR g IN groups FILTER g.count < @floor RETURN g), 0, @overflowLen)}",
                     bind_vars={
                         "@c": collection_name,
+                        **edge_filter[1],
                         "field": key,
                         "floor": floor,
                         "maxLen": MAX_TYPE_VALUE_LENGTH,
@@ -207,7 +217,10 @@ def _detect_type_fields_via_collect(
                     db,
                     "LET groups = ("
                     "FOR d IN @@c "
-                    "COLLECT val = " + _PRIMARY.format(x="d[@field]") + " WITH COUNT INTO cnt "
+                    + edge_filter[0]
+                    + "COLLECT val = "
+                    + _PRIMARY.format(x="d[@field]")
+                    + " WITH COUNT INTO cnt "
                     "FILTER val != null "
                     "SORT cnt DESC "
                     "RETURN {value: val, count: cnt}"
@@ -219,6 +232,7 @@ def _detect_type_fields_via_collect(
                     '"overflow": SLICE(groups, @top, @overflowLen)}',
                     bind_vars={
                         "@c": collection_name,
+                        **edge_filter[1],
                         "field": key,
                         "top": top_k,
                         "overflowLen": SAMPLE_VALUE_OVERFLOW_K,
@@ -279,6 +293,7 @@ def _detect_observed_fields(
     type_field: str | None = None,
     type_values: list[str] | None = None,
     nested_field_depth: int = 0,
+    edge_filter: tuple[str, dict[str, Any]] = ("", {}),
 ) -> dict[str, Any]:
     """
     Detect property fields for a collection by sampling document attributes.
@@ -299,7 +314,13 @@ def _detect_observed_fields(
 
     if nested_field_depth > 0:
         return _detect_observed_fields_nested(
-            db, collection_name, exclude, type_field=type_field, type_values=type_values, depth=nested_field_depth
+            db,
+            collection_name,
+            exclude,
+            type_field=type_field,
+            type_values=type_values,
+            depth=nested_field_depth,
+            edge_filter=edge_filter,
         )
 
     # Lists are judged collection-wide, as nested conflicts are: one attribute is one
@@ -313,12 +334,15 @@ def _detect_observed_fields(
             try:
                 cursor = aql_execute(
                     db,
-                    "FOR d IN @@c FILTER "
+                    "FOR d IN @@c "
+                    + edge_filter[0]
+                    + "FILTER "
                     + _PRIMARY.format(x="d[@field]")
                     + " == @val LIMIT @lim "
                     + _ATTRIBUTES_AND_LISTS,
                     bind_vars={
                         "@c": collection_name,
+                        **edge_filter[1],
                         "field": type_field,
                         "val": tv,
                         "lim": _PROPERTY_SAMPLE_LIMIT,
@@ -335,8 +359,8 @@ def _detect_observed_fields(
         try:
             cursor = aql_execute(
                 db,
-                "FOR d IN @@c LIMIT @lim " + _ATTRIBUTES_AND_LISTS,
-                bind_vars={"@c": collection_name, "lim": _PROPERTY_SAMPLE_LIMIT},
+                "FOR d IN @@c " + edge_filter[0] + "LIMIT @lim " + _ATTRIBUTES_AND_LISTS,
+                bind_vars={"@c": collection_name, "lim": _PROPERTY_SAMPLE_LIMIT, **edge_filter[1]},
             )
             keys_all, scalars, structures = _read_attribute_rows(cursor, exclude)
             out = {"fields": sorted(keys_all)}
@@ -356,6 +380,7 @@ def _detect_observed_fields_nested(
     type_field: str | None,
     type_values: list[str] | None,
     depth: int,
+    edge_filter: tuple[str, dict[str, Any]] = ("", {}),
 ) -> dict[str, Any]:
     """:func:`_detect_observed_fields` with a look into nested objects (same sample)."""
     all_docs: list[Any] = []
@@ -367,9 +392,14 @@ def _detect_observed_fields_nested(
                 docs = list(
                     aql_execute(
                         db,
-                        "FOR d IN @@c FILTER " + _PRIMARY.format(x="d[@field]") + " == @val LIMIT @lim RETURN d",
+                        "FOR d IN @@c "
+                        + edge_filter[0]
+                        + "FILTER "
+                        + _PRIMARY.format(x="d[@field]")
+                        + " == @val LIMIT @lim RETURN d",
                         bind_vars={
                             "@c": collection_name,
+                            **edge_filter[1],
                             "field": type_field,
                             "val": tv,
                             "lim": _PROPERTY_SAMPLE_LIMIT,
@@ -394,8 +424,8 @@ def _detect_observed_fields_nested(
             all_docs = list(
                 aql_execute(
                     db,
-                    "FOR d IN @@c LIMIT @lim RETURN d",
-                    bind_vars={"@c": collection_name, "lim": _PROPERTY_SAMPLE_LIMIT},
+                    "FOR d IN @@c " + edge_filter[0] + "LIMIT @lim RETURN d",
+                    bind_vars={"@c": collection_name, "lim": _PROPERTY_SAMPLE_LIMIT, **edge_filter[1]},
                 )
             )
         except Exception:
@@ -419,6 +449,7 @@ def _detect_edge_endpoint_type_fields(
     edge_collection_name: str,
     *,
     sample: int = 50,
+    edge_filter: tuple[str, dict[str, Any]] = ("", {}),
 ) -> tuple[str, str] | None:
     """Return ``(from_field, to_field)`` when sampled edges carry endpoint types directly.
 
@@ -429,8 +460,8 @@ def _detect_edge_endpoint_type_fields(
     try:
         cursor = aql_execute(
             db,
-            "FOR e IN @@c LIMIT @n RETURN ATTRIBUTES(e, true)",
-            bind_vars={"@c": edge_collection_name, "n": int(sample)},
+            "FOR e IN @@c " + edge_filter[0] + "LIMIT @n RETURN ATTRIBUTES(e, true)",
+            bind_vars={"@c": edge_collection_name, "n": int(sample), **edge_filter[1]},
         )
         present: set[str] = set()
         for attrs in cursor:
@@ -464,17 +495,21 @@ def _fold_by_relation(rows: Iterable[Any], from_key: str, to_key: str, kind: str
     return {rt: {f"from_{kind}": sorted(f), f"to_{kind}": sorted(t)} for rt, (f, t) in sorted(folded.items())}
 
 
-def _detect_edge_endpoint_collections(db: StandardDatabase, edge_collection_name: str) -> dict[str, list[str]] | None:
+def _detect_edge_endpoint_collections(
+    db: StandardDatabase,
+    edge_collection_name: str,
+    *,
+    edge_filter: tuple[str, dict[str, Any]] = ("", {}),
+) -> dict[str, list[str]] | None:
     """The collections an edge collection's ``_from`` / ``_to`` point into, or
-    ``None`` when the query fails."""
+    ``None`` when the query fails. ``edge_filter`` is :func:`_edge_endpoint_filter`'s."""
     try:
         cursor = aql_execute(
             db,
-            "FOR e IN @@c "
-            "COLLECT fromCol = PARSE_IDENTIFIER(e._from).collection, "
+            "FOR e IN @@c " + edge_filter[0] + "COLLECT fromCol = PARSE_IDENTIFIER(e._from).collection, "
             "toCol = PARSE_IDENTIFIER(e._to).collection "
             "RETURN {fromCollection: fromCol, toCollection: toCol}",
-            bind_vars={"@c": edge_collection_name},
+            bind_vars={"@c": edge_collection_name, **edge_filter[1]},
         )
         all_from_cols: set[str] = set()
         all_to_cols: set[str] = set()
@@ -498,6 +533,7 @@ def _detect_edge_endpoints(
     rel_type_field: str | None = None,
     doc_type_info: dict[str, tuple[str, set[str]]],
     collections: dict[str, list[str]] | None = None,
+    edge_filter: tuple[str, dict[str, Any]] = ("", {}),
 ) -> dict[str, Any]:
     """
     Detect _from/_to endpoint collections and resolve entity types.
@@ -511,9 +547,12 @@ def _detect_edge_endpoints(
     2. Hybrid/PG endpoints with generic edge collection: COLLECT by relation
        type + from/to collection, then map collection → entity type.
     3. No relation type field: just report from/to collections.
+
+    ``edge_filter`` (:func:`_edge_endpoint_filter`) restricts every query to edges
+    between offered collections.
     """
     if collections is None:
-        collections = _detect_edge_endpoint_collections(db, edge_collection_name)
+        collections = _detect_edge_endpoint_collections(db, edge_collection_name, edge_filter=edge_filter)
         if collections is None:
             return {}
     all_from_cols = set(collections["from_collections"])
@@ -530,14 +569,13 @@ def _detect_edge_endpoints(
     # their endpoint types directly (``_fromType`` / ``_toType`` …) resolve per-relation
     # entity types with one COLLECT and no ``DOCUMENT()`` lookups — and they work even
     # when the vertex collections have no detectable discriminator of their own.
-    endpoint_fields = _detect_edge_endpoint_type_fields(db, edge_collection_name)
+    endpoint_fields = _detect_edge_endpoint_type_fields(db, edge_collection_name, edge_filter=edge_filter)
     if endpoint_fields is not None:
         from_field, to_field = endpoint_fields
         try:
             cursor = aql_execute(
                 db,
-                "FOR e IN @@ec "
-                "COLLECT relType = e[@relField], "
+                "FOR e IN @@ec " + edge_filter[0] + "COLLECT relType = e[@relField], "
                 "fromType = " + _PRIMARY.format(x="e[@fromField]") + ", "
                 "toType = " + _PRIMARY.format(x="e[@toField]") + " "
                 "RETURN {relType: relType, fromType: fromType, toType: toType}",
@@ -546,6 +584,7 @@ def _detect_edge_endpoints(
                     "relField": rel_type_field,
                     "fromField": from_field,
                     "toField": to_field,
+                    **edge_filter[1],
                 },
             )
             direct = _fold_by_relation(cursor, "fromType", "toType", "entity_types")
@@ -570,8 +609,7 @@ def _detect_edge_endpoints(
             try:
                 cursor = aql_execute(
                     db,
-                    "FOR e IN @@ec "
-                    "LET fromDoc = DOCUMENT(e._from) "
+                    "FOR e IN @@ec " + edge_filter[0] + "LET fromDoc = DOCUMENT(e._from) "
                     "LET toDoc = DOCUMENT(e._to) "
                     "COLLECT relType = e[@relField], "
                     "fromType = " + _PRIMARY.format(x="fromDoc[@nodeTypeField]") + ", "
@@ -581,6 +619,7 @@ def _detect_edge_endpoints(
                         "@ec": edge_collection_name,
                         "relField": rel_type_field,
                         "nodeTypeField": node_type_field,
+                        **edge_filter[1],
                     },
                 )
                 result["entity_types_by_relation"] = _fold_by_relation(cursor, "fromType", "toType", "entity_types")
@@ -593,14 +632,14 @@ def _detect_edge_endpoints(
     try:
         cursor = aql_execute(
             db,
-            "FOR e IN @@ec "
-            "COLLECT relType = e[@relField], "
+            "FOR e IN @@ec " + edge_filter[0] + "COLLECT relType = e[@relField], "
             "fromCol = PARSE_IDENTIFIER(e._from).collection, "
             "toCol = PARSE_IDENTIFIER(e._to).collection "
             "RETURN {relType: relType, fromCol: fromCol, toCol: toCol}",
             bind_vars={
                 "@ec": edge_collection_name,
                 "relField": rel_type_field,
+                **edge_filter[1],
             },
         )
         result["collections_by_relation"] = _fold_by_relation(cursor, "fromCol", "toCol", "collections")
@@ -676,13 +715,15 @@ def _iter_user_collections(
     db: StandardDatabase,
     *,
     exclude_collections: Iterable[str] | None = None,
+    consent: ConsentPolicy | None = None,
 ) -> list[dict[str, Any]]:
     """Return user (non-system) collection descriptors sorted by name.
 
     Tolerates a ``db.collections()`` call that raises or returns a non-list.
     Each entry is the raw descriptor dict from python-arango (keys such as
     ``name``, ``type``, ``status``); callers should only rely on ``name`` and
-    ``type``.
+    ``type``. A collection ``consent`` does not offer is left out like one in
+    ``exclude_collections``.
     """
     exclude = set(exclude_collections or ())
     try:
@@ -691,6 +732,8 @@ def _iter_user_collections(
         return []
     if not isinstance(raw, list):
         return []
+    if consent is not None:
+        exclude |= consent_excluded_names(raw, consent)
     out: list[dict[str, Any]] = []
     for c in raw:
         if not isinstance(c, dict):
@@ -705,10 +748,45 @@ def _iter_user_collections(
     return out
 
 
+def consent_excluded_names(listing: Any, consent: ConsentPolicy) -> set[str]:
+    """The names in a ``db.collections()`` listing that ``consent`` does not offer.
+
+    Raises ``ConsentError`` when the listing makes the declaration ambiguous (two
+    collections differing only in case, in ``allow`` mode; provisional U8).
+    """
+    names = [n for n in (_listed_name(c) for c in (listing if isinstance(listing, list) else listing or ())) if n]
+    return set(names) - set(consent.allowed_collections(names))
+
+
+def _listed_name(item: Any) -> str | None:
+    name = item.get("name") if isinstance(item, dict) else item
+    return name if isinstance(name, str) and name else None
+
+
+def _edge_endpoint_filter(
+    var: str, consent: ConsentPolicy | None, offered: Iterable[str]
+) -> tuple[str, dict[str, Any]]:
+    """An AQL ``FILTER`` keeping only edges whose both endpoints are offered collections.
+
+    Empty without ``consent``. With it, an edge into a collection the owner withheld (or
+    into one that no longer exists) is dropped inside the database, so neither its
+    ``_from``/``_to`` (which carry the collection's name) nor a ``DOCUMENT()`` lookup
+    behind it ever reaches the analyzer (provisional U3).
+    """
+    if consent is None:
+        return "", {}
+    return (
+        f" FILTER PARSE_IDENTIFIER({var}._from).collection IN @consentEndpoints"
+        f" AND PARSE_IDENTIFIER({var}._to).collection IN @consentEndpoints ",
+        {"consentEndpoints": sorted(offered)},
+    )
+
+
 def fingerprint_physical_shape(
     db: StandardDatabase,
     *,
     exclude_collections: Iterable[str] | None = None,
+    consent: ConsentPolicy | None = None,
 ) -> str:
     """Cheap shape-only fingerprint of the physical schema.
 
@@ -731,7 +809,7 @@ def fingerprint_physical_shape(
     two fingerprints against each other still get a useful boolean.
     """
     parts: list[str] = []
-    for c in _iter_user_collections(db, exclude_collections=exclude_collections):
+    for c in _iter_user_collections(db, exclude_collections=exclude_collections, consent=consent):
         name = str(c.get("name", ""))
         col_type = "edge" if c.get("type") in (3, "edge") else "doc"
         try:
@@ -748,6 +826,7 @@ def fingerprint_physical_counts(
     db: StandardDatabase,
     *,
     exclude_collections: Iterable[str] | None = None,
+    consent: ConsentPolicy | None = None,
 ) -> str:
     """Shape fingerprint combined with per-collection row counts.
 
@@ -760,9 +839,9 @@ def fingerprint_physical_counts(
     A ``count()`` failure on any individual collection contributes ``-1`` so
     the fingerprint stays well-defined under transient errors.
     """
-    shape = fingerprint_physical_shape(db, exclude_collections=exclude_collections)
+    shape = fingerprint_physical_shape(db, exclude_collections=exclude_collections, consent=consent)
     parts: list[str] = []
-    for c in _iter_user_collections(db, exclude_collections=exclude_collections):
+    for c in _iter_user_collections(db, exclude_collections=exclude_collections, consent=consent):
         name = str(c.get("name", ""))
         try:
             count = collection_count(db.collection(name))
@@ -918,6 +997,7 @@ def snapshot_physical_schema(
     sample_value_top_k: int | None = None,
     min_type_value_count: int = 0,
     nested_field_depth: int = 0,
+    consent: ConsentPolicy | None = None,
 ) -> dict[str, Any]:
     """
     Deterministic physical schema snapshot using python-arango Database.
@@ -944,26 +1024,46 @@ def snapshot_physical_schema(
     nested paths, the dotted names held in two shapes, and the lists of objects not
     walked. The depth is recorded on the snapshot, so it is part of the fingerprint
     and a cached analysis made without it is never reused.
+
+    ``consent`` (issue #70) withholds collections, document and edge alike, before
+    anything touches them: a withheld collection is dropped from the listing before
+    its handle is taken, so it is never counted, sampled or described. It narrows
+    ``graph_scope`` and never widens it (provisional U11). Edges into a withheld
+    collection are filtered out inside every edge query, and named graphs lose the
+    withheld collections from their definitions. The policy's identity is recorded on
+    the snapshot (``consent``), so it is part of the fingerprint.
     """
     depth = nested_depth(nested_field_depth)
     top_k = sample_value_top_k if isinstance(sample_value_top_k, int) and sample_value_top_k > 0 else SAMPLE_VALUE_TOP_K
     floor = min_type_value_count if isinstance(min_type_value_count, int) and min_type_value_count > 0 else 0
     max_distinct = type_field_max_distinct(top_k, floor)
     collections_info = db.collections()
+    # Collections the owner withheld are dropped here, before any handle or query.
+    withheld = consent_excluded_names(collections_info, consent) if consent is not None else set()
     if isinstance(collections_info, dict):
-        collections = collections_info
+        collections = {n: c for n, c in collections_info.items() if n not in withheld}
     elif isinstance(collections_info, list):
         collections = {}
         for item in collections_info:
             if isinstance(item, dict):
                 name = item.get("name")
-                if isinstance(name, str) and name:
+                if isinstance(name, str) and name and name not in withheld:
                     try:
                         collections[name] = db.collection(name)
                     except Exception:
                         continue
     else:
         collections = {}
+
+    # Every listed collection the owner did not withhold, in or out of graph scope: an
+    # edge may point at any of them, but at nothing else.
+    offered = {n for n in (_listed_name(c) for c in _as_list(collections_info)) if n and n not in withheld}
+    edge_filter = _edge_endpoint_filter("e", consent, offered)
+    edge_doc_filter = _edge_endpoint_filter("d", consent, offered)
+
+    def doc_filter(entry: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        # Queries that read an edge collection's documents use ``d``.
+        return edge_doc_filter if entry["type"] == "edge" else ("", {})
 
     if graph_scope:
         scope_cols = _graph_scope_collections(db, graph_scope)
@@ -980,6 +1080,8 @@ def snapshot_physical_schema(
         snapshot["min_type_value_count"] = floor
     if depth:
         snapshot["nested_field_depth"] = depth
+    if consent is not None:
+        snapshot["consent"] = consent.provenance()
 
     # ── Phase 1: Collect metadata for every collection ──────────────────
     entries: list[dict[str, Any]] = []
@@ -1023,7 +1125,7 @@ def snapshot_physical_schema(
     # ── Phase 2: Detect type discriminators for ALL collections (COLLECT) ──
     for entry in entries:
         candidates, value_counts, distinct_counts, overflow = _detect_type_fields_via_collect(
-            db, entry["name"], top_k=top_k, floor=floor
+            db, entry["name"], top_k=top_k, floor=floor, edge_filter=doc_filter(entry)
         )
         entry["candidate_type_fields"] = candidates
         entry["sample_field_value_counts"] = value_counts
@@ -1052,7 +1154,7 @@ def snapshot_physical_schema(
         if is_edge:
             # The endpoint collections come first: the picker drops a field that only
             # repeats them (``ENDPOINT_MIRROR_FRACTION``), as the baseline's pick does.
-            endpoint_collections = _detect_edge_endpoint_collections(db, entry["name"])
+            endpoint_collections = _detect_edge_endpoint_collections(db, entry["name"], edge_filter=edge_filter)
             entry["edge_endpoints"] = dict(endpoint_collections or {})
             best_field = _pick_best_type_field(entry, is_edge=True, max_distinct_values=max_distinct)
         else:
@@ -1071,6 +1173,7 @@ def snapshot_physical_schema(
                 rel_type_field=best_field,
                 doc_type_info=doc_type_info,
                 collections=endpoint_collections,
+                edge_filter=edge_filter,
             )
 
         entry["observed_fields"] = _detect_observed_fields(
@@ -1079,6 +1182,7 @@ def snapshot_physical_schema(
             type_field=best_field,
             type_values=type_values,
             nested_field_depth=depth,
+            edge_filter=doc_filter(entry),
         )
 
     # ── Phase 5: Full document sampling (optional) ──────────────────────
@@ -1086,11 +1190,12 @@ def snapshot_physical_schema(
     if include_samples_in_snapshot and sample_limit_per_collection and sample_limit_per_collection > 0:
         for entry in entries:
             cname = entry["name"]
+            sample_filter = doc_filter(entry)
             try:
                 cursor = aql_execute(
                     db,
-                    "FOR d IN @@c LIMIT @limit RETURN d",
-                    bind_vars={"@c": cname, "limit": int(sample_limit_per_collection)},
+                    "FOR d IN @@c " + sample_filter[0] + "LIMIT @limit RETURN d",
+                    bind_vars={"@c": cname, "limit": int(sample_limit_per_collection), **sample_filter[1]},
                 )
                 entry["sample_edges" if entry["type"] == "edge" else "sample_documents"] = list(cursor)
             except Exception as e:
@@ -1118,7 +1223,51 @@ def snapshot_physical_schema(
                 except Exception as e:
                     detailed.append({"name": name, "error": str(e)})
         snapshot["graphs_detailed"] = sorted(detailed, key=lambda x: str(x.get("name") or ""))
+        if consent is not None:
+            _withhold_from_graphs(snapshot, withheld)
     except Exception as e:
         snapshot["graphs_error"] = str(e)
 
     return snapshot
+
+
+def _as_list(collections_info: Any) -> list[Any]:
+    if isinstance(collections_info, dict):
+        return list(collections_info)
+    return collections_info if isinstance(collections_info, list) else []
+
+
+def _withhold_from_graphs(snapshot: dict[str, Any], withheld: set[str]) -> None:
+    """Remove withheld collections from the snapshot's named graphs (issue #70).
+
+    Edge definitions over a withheld edge collection are dropped, withheld vertex
+    collections leave ``from`` / ``to`` and the orphans, and a definition left with no
+    endpoint on either side is dropped. A graph whose collections were all withheld is
+    dropped, rather than left as an empty shell that shows something was removed
+    (provisional U9). The raw ``graphs`` listing keeps only the surviving names: it
+    carries edge definitions too, and its only readers want the names.
+    """
+    kept: list[dict[str, Any]] = []
+    for g in snapshot.get("graphs_detailed") or []:
+        if not isinstance(g, dict) or "edge_definitions" not in g and "orphan_collections" not in g:
+            kept.append(g)
+            continue
+        defs = []
+        for d in g.get("edge_definitions") or []:
+            frm = [c for c in d.get("from") or [] if c not in withheld]
+            to = [c for c in d.get("to") or [] if c not in withheld]
+            if d.get("collection") not in withheld and frm and to:
+                defs.append({**d, "from": frm, "to": to})
+        orphans = [c for c in g.get("orphan_collections") or [] if c not in withheld]
+        had_any = bool(g.get("edge_definitions") or g.get("orphan_collections"))
+        if had_any and not defs and not orphans:
+            continue
+        out = dict(g)
+        if "edge_definitions" in g:
+            out["edge_definitions"] = defs
+        if "orphan_collections" in g:
+            out["orphan_collections"] = orphans
+        kept.append(out)
+    snapshot["graphs_detailed"] = kept
+    names = {g.get("name") for g in kept if isinstance(g, dict)}
+    snapshot["graphs"] = [{"name": n} for n in sorted(n for n in names if isinstance(n, str))]

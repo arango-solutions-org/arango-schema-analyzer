@@ -50,6 +50,10 @@ class AnalysisMetadata(BaseModel):
     # (returned prior as-is), "stats_only" (recomputed only statistics), or
     # absent for a full analysis.
     incremental_refresh: str | None = Field(default=None, alias="incrementalRefresh")
+    # The source-owner consent declaration the analysis ran under (issue #70):
+    # {"sha256", "revision", "mode"}, or None when there was none. A cached or prior
+    # result is reused only under the same declaration.
+    consent: dict[str, Any] | None = None
     cache_hit: bool = Field(default=False, alias="cacheHit")
     prompt_version: str | None = Field(default=None, alias="promptVersion")
     detected_domain: str | None = Field(default=None, alias="detectedDomain")

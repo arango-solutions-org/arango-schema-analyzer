@@ -54,8 +54,15 @@ def strip_unknown_collection_names(
     consumers (transpilers, NL→Cypher prompt builders, etc.). Stripped
     entries become eligible for backfill by
     :func:`reconcile_physical_mapping`.
+
+    Under a consent declaration (the snapshot records ``consent``; issue #70) an
+    unknown name may be a collection the owner withheld, guessed by the model. The
+    whole element is removed instead (see :func:`_remove_unknown_elements`), and the
+    one warning names nothing.
     """
     allowed = snapshot_collection_names(snapshot)
+    if "consent" in snapshot:
+        return _remove_unknown_elements(data, allowed)
     if not allowed:
         return []
     pm = data.get("physicalMapping")
@@ -85,6 +92,55 @@ def strip_unknown_collection_names(
                     entry.pop(field, None)
 
     return warnings
+
+
+def _remove_unknown_elements(data: dict[str, Any], allowed: set[str]) -> list[str]:
+    """Remove every element mapped to a collection outside ``allowed``, with no trace.
+
+    An entity or relationship whose ``collectionName`` / ``edgeCollectionName`` is not
+    an analyzed collection leaves both the physical mapping and the conceptual schema,
+    as does every relationship from or to a removed entity. Its name is the model's
+    guess at a withheld collection, so neither it nor the collection is repeated: the
+    warning gives a count only.
+    """
+    pm = data.get("physicalMapping")
+    if not isinstance(pm, dict):
+        return []
+    raw_entities, raw_relationships = pm.get("entities"), pm.get("relationships")
+    entities: dict[str, Any] = raw_entities if isinstance(raw_entities, dict) else {}
+    relationships: dict[str, Any] = raw_relationships if isinstance(raw_relationships, dict) else {}
+
+    def unknown(entry: Any, fields: tuple[str, ...]) -> bool:
+        return isinstance(entry, dict) and any(
+            isinstance(entry.get(f), str) and entry.get(f) and entry.get(f) not in allowed for f in fields
+        )
+
+    gone_entities = {n for n, e in entities.items() if unknown(e, ("collectionName",))}
+    gone_relationships = {n for n, e in relationships.items() if unknown(e, ("edgeCollectionName", "collectionName"))}
+    cs = data.get("conceptualSchema")
+    conceptual_rels = cs.get("relationships") if isinstance(cs, dict) else None
+    for rel in conceptual_rels if isinstance(conceptual_rels, list) else []:
+        touches_gone = isinstance(rel, dict) and (
+            rel.get("fromEntity") in gone_entities or rel.get("toEntity") in gone_entities
+        )
+        if touches_gone and isinstance(rel.get("type"), str):
+            gone_relationships.add(rel["type"])
+    if not gone_entities and not gone_relationships:
+        return []
+    for name in gone_entities:
+        entities.pop(name, None)
+    for name in gone_relationships:
+        relationships.pop(name, None)
+    if isinstance(cs, dict):
+        if isinstance(cs.get("entities"), list):
+            cs["entities"] = [e for e in cs["entities"] if not (isinstance(e, dict) and e.get("name") in gone_entities)]
+        if isinstance(conceptual_rels, list):
+            cs["relationships"] = [
+                r for r in conceptual_rels if not (isinstance(r, dict) and r.get("type") in gone_relationships)
+            ]
+    removed = len(gone_entities) + len(gone_relationships)
+    plural = "s" if removed != 1 else ""
+    return [f"Removed {removed} LLM-proposed element{plural} mapped outside the analyzed collections"]
 
 
 def collections_referenced_by_mapping(physical_mapping: dict[str, Any]) -> set[str]:

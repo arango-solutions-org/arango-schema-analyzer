@@ -682,14 +682,25 @@ versioned declaration (D1). For an ArangoDB source, `tables` lists collections, 
 edge alike, and `columns` lists attributes under their collection, dotted for a nested
 attribute. This library publishes the declaration's JSON Schema, and contextual-data-fabric
 and r2g-arango pin byte-identical copies. _Shipped so far:_ the schema, the shared
-policy vectors, and an internal policy. The policy reads a declaration once, fingerprints its
-bytes, validates it, checks its `sourceId`, and answers which collections and attributes it
-offers. It matches names the way contextual-data-fabric admission does. Applying a
-declaration during analysis (D2: excluded items are never queried, sampled or emitted) and
-recording `provenance.consent` on the CSI are not built yet. **Implementation**:
+policy vectors, an internal policy, and collection withholding. The policy reads a declaration
+once, fingerprints its bytes, validates it, checks its `sourceId`, and answers which collections
+and attributes it offers. It matches names the way contextual-data-fabric admission does.
+Under a policy (internal `consent=` on the analysis methods), a withheld collection,
+document or edge, is dropped from the listing before anything touches it. That applies to
+full, incremental and stats-only analysis and the change fingerprints. Every query over an
+edge collection keeps only edges between offered collections, filtered in the database.
+Named graphs lose withheld collections, and `graphScope` is narrowed, never widened. A model
+guessing a withheld collection has the whole element removed, with a name-free warning.
+`metadata.consent` records the declaration's identity, which is part of the snapshot
+fingerprint and the cache key. A cached or prior result recorded under another declaration,
+none, or a malformed record, is never reused. Withholding attributes in the sampling queries,
+and recording `provenance.consent` on the CSI, are not built yet. **Implementation**:
 `consent/v1/consent_v1.schema.json`, `consent/__init__.py` (`load_consent_schema_v1`,
 `load_consent`, `ConsentPolicy`), `docs/consent/v1/` (the published copy and
-`consent_policy_vectors.json`), `defaults.py` (`CONSENT_MAX_*`).
+`consent_policy_vectors.json`), `defaults.py` (`CONSENT_MAX_*`), `snapshot.py`
+(`consent_excluded_names`, `_edge_endpoint_filter`, `_withhold_from_graphs`),
+`incremental.py`, `analyzer.py` (`same_consent` at the cache read and the incremental
+prior), `reconcile.py` (`_remove_unknown_elements`).
 
 #### **6.1. Additional Mapping Styles**
 - `TRIPLE` — _Shipped in 0.7.0_ as an additive annotation
