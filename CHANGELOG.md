@@ -74,6 +74,10 @@
   - **Now:** `apply_owl_naming` (and so `to_csi` with the default `owl_naming=True`)
     raises `INVALID_REQUEST` naming the raw names that clash, for entities, properties of
     one entity, and relationships. `entity_overrides` / `property_overrides` resolve it.
+  - **Tool contract:** the `csi` operation takes the same choices as
+    `outputOptions.csiOwlNaming`, `csiEntityOverrides` and `csiPropertyOverrides`, and its
+    clash error names those fields, so a contract or MCP caller can resolve a clash
+    without renaming fields in the database.
   - Shard-family members (`physicalMapping.shardFamilies[].members[].entity`),
     `subClassOfProposals` and `conceptualModel.abstractClasses` now follow the entity
     renames, so the OWL export of a CSI round trip no longer names classes no entity

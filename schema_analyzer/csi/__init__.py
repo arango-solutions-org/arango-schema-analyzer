@@ -188,11 +188,13 @@ def _to_csi(
     property_overrides: dict[str, str] | None = None,
     publisher_uri: str | None = None,
     publisher_field: str = "publisher_uri",
+    option_names: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """:func:`to_csi`, naming the publisher URI as ``publisher_field`` in its errors.
 
     The tool passes ``outputOptions.csiPublisherUri`` so a caller is pointed at the
-    field they set.
+    field they set, and ``option_names`` (see :func:`.naming.apply_owl_naming`) so a
+    naming clash names the request fields that resolve it.
     """
     data = normalize_analysis_dict(analysis)
     conceptual = data.get("conceptualSchema")
@@ -239,7 +241,12 @@ def _to_csi(
     if owl_naming:
         from .naming import apply_owl_naming
 
-        doc = apply_owl_naming(doc, entity_overrides=entity_overrides, property_overrides=property_overrides)
+        doc = apply_owl_naming(
+            doc,
+            entity_overrides=entity_overrides,
+            property_overrides=property_overrides,
+            option_names=option_names,
+        )
     doc = _lift_attribute_references(doc)
     doc = _settle_property_mappings(doc, metadata if isinstance(metadata, dict) else {})
     if publisher_uri:

@@ -223,6 +223,23 @@
           "type": "string",
           "pattern": "^https?://[^\\s?#]+$",
           "description": "For the csi operation: the namespace of this one published CSI document (e.g. https://example.com/csi/postgresql-crm). Every mapping entry gets a mapping id under it and the mapping is also written as physicalMapping. Use a distinct URI per published document; two documents under one URI mint the same ids. Omitted: the document carries no ids, as before."
+        },
+        "csiOwlNaming": {
+          "type": "boolean",
+          "default": true,
+          "description": "For the csi operation: rename conceptual names to OWL form (entities PascalCase singular, properties and relationships lowerCamel). When two different names would become one, the request fails with INVALID_REQUEST naming them; set csiEntityOverrides / csiPropertyOverrides, or false here to keep the raw names."
+        },
+        "csiEntityOverrides": {
+          "type": "object",
+          "maxProperties": 50000,
+          "additionalProperties": { "type": "string", "minLength": 1 },
+          "description": "For the csi operation with OWL naming: raw entity name -> the conceptual name to use instead of the derived one (e.g. {\"users\": \"UserAccount\"}). Resolves an entity naming clash."
+        },
+        "csiPropertyOverrides": {
+          "type": "object",
+          "maxProperties": 50000,
+          "additionalProperties": { "type": "string", "minLength": 1 },
+          "description": "For the csi operation with OWL naming: raw property or relationship name -> the conceptual name to use instead of the derived one (e.g. {\"account_id\": \"legacyAccountId\"}). Applies to every entity's properties and to relationship types. Resolves a property or relationship naming clash."
         }
       }
     },

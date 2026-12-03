@@ -202,3 +202,84 @@ def test_to_csi_renames_abstract_classes_with_their_entities():
     assert abstract["conceptualClass"] in names
     assert set(abstract["subClasses"]) <= names
     assert set(abstract["members"]) <= names
+
+
+# --- The csi tool operation: the clash's way out is reachable through the contract ---
+
+_PROPERTY_CLASH = _analysis(
+    [{"name": "Account", "properties": [{"name": "account_id"}, {"name": "accountId"}]}],
+    {"Account": {"style": "COLLECTION", "collectionName": "accounts"}},
+)
+_ENTITY_CLASH = _analysis(
+    [{"name": "user"}, {"name": "users"}],
+    {
+        "user": {"style": "LABEL", "collectionName": "nodes", "typeField": "kind", "typeValue": "user"},
+        "users": {"style": "COLLECTION", "collectionName": "users"},
+    },
+)
+
+
+# The analysis metadata the tool contract requires (same fields as tests/test_csi.py).
+_CONTRACT_METADATA = {
+    "confidence": 0.9,
+    "timestamp": "2026-11-18T00:00:00Z",
+    "analyzedCollectionCounts": {"documentCollections": 1, "edgeCollections": 0},
+    "detectedPatterns": [],
+}
+
+
+def _run_csi(analysis: dict, output_options: dict | None = None) -> dict:
+    from schema_analyzer.tool import run_tool
+    from schema_analyzer.tool_contract_v1 import validate_response_v1
+
+    analysis = {
+        **analysis,
+        "conceptualSchema": {**analysis["conceptualSchema"], "properties": []},
+        "metadata": _CONTRACT_METADATA,
+    }
+    req: dict = {"contractVersion": "1", "requestId": "csi-naming", "operation": "csi", "input": {"analysis": analysis}}
+    if output_options is not None:
+        req["outputOptions"] = output_options
+    resp = run_tool(req)
+    assert validate_response_v1(resp) == []
+    return resp
+
+
+def test_tool_csi_clash_error_names_the_request_fields_not_to_csi_arguments():
+    for analysis, override_field in (
+        (_PROPERTY_CLASH, "outputOptions.csiPropertyOverrides"),
+        (_ENTITY_CLASH, "outputOptions.csiEntityOverrides"),
+    ):
+        resp = _run_csi(analysis)
+        assert resp["ok"] is False
+        assert resp["error"]["code"] == "INVALID_REQUEST"
+        message = resp["error"]["message"]
+        assert override_field in message and "outputOptions.csiOwlNaming=false" in message
+        assert "to_csi" not in message and "owl_naming=False" not in message
+
+
+def test_tool_csi_property_override_resolves_a_clash():
+    resp = _run_csi(_PROPERTY_CLASH, {"csiPropertyOverrides": {"accountId": "legacyAccountId"}})
+    assert resp["ok"] is True, resp
+    props = resp["result"]["csi"]["arangoPhysicalMapping"]["entities"]["Account"]["properties"]
+    assert sorted(props) == ["accountId", "legacyAccountId"]
+
+
+def test_tool_csi_entity_override_resolves_a_clash():
+    resp = _run_csi(_ENTITY_CLASH, {"csiEntityOverrides": {"user": "UserLabel"}})
+    assert resp["ok"] is True, resp
+    assert sorted(resp["result"]["csi"]["arangoPhysicalMapping"]["entities"]) == ["User", "UserLabel"]
+
+
+def test_tool_csi_owl_naming_false_keeps_raw_names():
+    resp = _run_csi(_PROPERTY_CLASH, {"csiOwlNaming": False})
+    assert resp["ok"] is True, resp
+    (account,) = resp["result"]["csi"]["conceptualModel"]["entities"]
+    assert sorted(p["name"] for p in account["properties"]) == ["accountId", "account_id"]
+
+
+def test_tool_csi_rejects_a_non_string_override():
+    resp = _run_csi(_PROPERTY_CLASH, {"csiPropertyOverrides": {"accountId": 7}})
+    assert resp["ok"] is False
+    assert resp["error"]["code"] == "INVALID_REQUEST"
+    assert "7 is not of type 'string'" in resp["error"]["message"]

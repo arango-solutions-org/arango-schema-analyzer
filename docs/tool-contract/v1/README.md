@@ -55,7 +55,11 @@ The tool is designed to be callable via:
   round trip, and not across a fresh analysis that renames an entity or property
   (carrying ids across a rename is issue #52). To move a document to a new
   publisher on purpose, remove its mapping ids and `metadata.publisherUri`, then
-  supply the new `csiPublisherUri`
+  supply the new `csiPublisherUri`. Conceptual names are put in OWL form by
+  default; when two names would become one (`user` and `users`, or `account_id`
+  and `accountId`) the request fails with `INVALID_REQUEST` naming them. Resolve it
+  with `outputOptions.csiEntityOverrides` / `csiPropertyOverrides` (raw name →
+  name to use), or keep the raw names with `outputOptions.csiOwlNaming: false`
 
 ## Request / Response
 

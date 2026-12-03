@@ -289,6 +289,7 @@ def apply_owl_naming(
     *,
     entity_overrides: dict[str, str] | None = None,
     property_overrides: dict[str, str] | None = None,
+    option_names: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Return a copy of a CSI document with OWL-conforming conceptual names.
 
@@ -301,6 +302,8 @@ def apply_owl_naming(
     Raises :class:`SchemaAnalyzerError` (``INVALID_REQUEST``) when two different names
     would become one (``user`` and ``users`` both ``User``): the mapping is keyed by
     name, so one of them would be dropped. The overrides resolve a clash.
+    ``option_names`` rewords the way out the error names, keyed like
+    :data:`_PYTHON_OPTION_NAMES`, so the tool can point at its own request fields.
     """
     import copy
 
@@ -329,7 +332,7 @@ def apply_owl_naming(
             p_new = lower_camel(p_old, property_overrides)
             prop_renames[p_old] = p_new
             prop["name"] = p_new
-        _refuse_clashes(f"property names on {new!r}", prop_renames, "property_overrides")
+        _refuse_clashes(f"property names on {new!r}", prop_renames, "property_overrides", option_names)
 
         # Mirror into the physical mapping: key rename + property map.
         spec = phys_entities.get(old)
@@ -358,7 +361,7 @@ def apply_owl_naming(
             if isinstance(prop_ids, dict):
                 spec["propertyIds"] = {prop_renames.get(k, k): v for k, v in prop_ids.items()}
 
-    _refuse_clashes("entity names", entity_renames, "entity_overrides")
+    _refuse_clashes("entity names", entity_renames, "entity_overrides", option_names)
     # Physical-mapping entity keys follow the conceptual rename; the physical
     # collection name stays what it is.
     if isinstance(phys_entities, dict) and entity_renames:
@@ -378,7 +381,7 @@ def apply_owl_naming(
             val = rel.get(endpoint)
             if isinstance(val, str) and val in entity_renames:
                 rel[endpoint] = entity_renames[val]
-    _refuse_clashes("relationship names", rel_renames, "property_overrides")
+    _refuse_clashes("relationship names", rel_renames, "property_overrides", option_names)
     phys_rels = physical.get("relationships")
     if isinstance(phys_rels, dict) and rel_renames:
         physical["relationships"] = {rel_renames.get(name, name): spec for name, spec in phys_rels.items()}
@@ -402,7 +405,16 @@ def apply_owl_naming(
     return doc
 
 
-def _refuse_clashes(what: str, renames: dict[str, str], override_arg: str) -> None:
+_PYTHON_OPTION_NAMES = {
+    "entity_overrides": "call to_csi with entity_overrides",
+    "property_overrides": "call to_csi with property_overrides",
+    "owl_naming": "owl_naming=False",
+}
+
+
+def _refuse_clashes(
+    what: str, renames: dict[str, str], override_arg: str, option_names: dict[str, str] | None = None
+) -> None:
     """Raise when two different raw names in *renames* map to one new name."""
     by_new: dict[str, list[str]] = {}
     for old, new in renames.items():
@@ -411,10 +423,10 @@ def _refuse_clashes(what: str, renames: dict[str, str], override_arg: str) -> No
         f"{', '.join(map(repr, sorted(olds)))} all become {new!r}" for new, olds in by_new.items() if len(olds) > 1
     ]
     if clashes:
+        names = {**_PYTHON_OPTION_NAMES, **(option_names or {})}
         raise SchemaAnalyzerError(
             f"OWL naming would merge {what}: {'; '.join(clashes)}. "
-            f"Rename one of each at the source, or call to_csi with {override_arg} "
-            "or owl_naming=False",
+            f"Rename one of each at the source, or {names[override_arg]} or {names['owl_naming']}",
             code="INVALID_REQUEST",
         )
 
