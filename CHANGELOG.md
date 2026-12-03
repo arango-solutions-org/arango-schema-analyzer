@@ -14,6 +14,24 @@
     relational-schema-analyzer's (0.17.0), so one reader handles both exports.
   - **Output change:** OWL exports of analyses with foreign-key relationships gain these
     triples. Nothing is removed, and the analysis JSON is unchanged.
+- **A relational column can name the property it feeds** (issue #42 follow-up). A
+  `columns[]` entry may carry an optional `property`: the key in the sibling `properties`
+  under its final conceptual name. `name` stays the physical SQL column, so a renamed
+  column can be followed to its property without matching names.
+  - **Ids:** with a publisher, the property's mapping id is `propertyIds[property]`;
+    there is no separate column id. Without a publisher the reference works the same.
+  - **Naming:** OWL naming renames `property` together with the property key and its
+    `propertyIds` entry. Column names, SQL types and ids are kept. Two properties that
+    would rename to one name are refused with `INVALID_REQUEST` before any rename
+    reaches the mapping or its columns (see the Fixed entry on names that merge).
+  - **Refused:** `validate_csi` reports, and `to_csi` raises `INVALID_REQUEST` for, a
+    `property` that names no key in `properties`, or one another column of the same
+    mapping already names, on entity and relationship mappings.
+  - **One column per property.** A value several columns feed is multi-source: producers
+    omit `property` for it, as for computed or ambiguous values, and never infer it from
+    `field` equal to the column name.
+  - **Compatibility:** optional and additive on `csiVersion` `"1"`. Documents without it
+    are unchanged, and output carrying it is valid for 0.20.0, 0.21.0 and 0.22.0 readers.
 - **Foreign-key inference finds a target collection whose name has a prefix (issue #82).**
   `customer_id` used to find only a `customer` or `customers` collection, so collections
   named `dim_customer`, `old_hotels`/`new_hotels` or `v2_rooms` got no inferred references.
@@ -31,6 +49,16 @@
   - Port of relational-schema-analyzer#79 (PR relational-schema-analyzer#82), so the two
     engines propose the same targets.
 
+### Deprecated
+- `ConceptualSchema.get_entity_by_label`, `has_relationship_type` and `validate_pattern`
+  emit a `DeprecationWarning`. Only the library's own tests call them; they will be
+  removed in the next minor release. Results are unchanged.
+
+### Removed
+- The type aliases `multitenancy.MultitenancyStyle`, `sharding_profile.ShardingStatus` and
+  `tenant_scope.TenantScopeSource`. Nothing in the library annotates with them, and no
+  consumer imports them. They were `typing.Literal` aliases, so no runtime value changes.
+
 ### Fixed
 - **A copy of a schema no longer links to its twin in another copy (issue #84).** With
   `old_` and `new_` copies of the same collections, the key-name pass matched
@@ -46,6 +74,54 @@
   - **Output change:** only schemas holding copies lose suggestions. None of the bundled
     eval domains has one.
   - Port of relational-schema-analyzer#81 (PR relational-schema-analyzer#84).
+- **The LLM path keeps the class-hierarchy proposals.** `conceptualSchema.abstractClasses`
+  and `subClassOfProposals` were carried across only on the no-LLM path. With an LLM
+  provider, `discover_taxonomy=True` reported `taxonomyStatus.abstractClasses: N` and
+  returned none, and a failed model call that fell back to the baseline dropped the
+  subtype proposals the baseline makes from secondary node labels (issue #28).
+  - **Now:** all three paths (no LLM, LLM, LLM failed → baseline) build the conceptual
+    schema, physical mapping and the snapshot-pass metadata through the same helpers in
+    `analyzer.py`, so a block added for one path reaches the others.
+  - **Output change:** on the LLM path and its baseline fallback only, those two blocks
+    now appear when there are proposals. Nothing else in any result changes.
+- **Quality grounding reads a mapping's collection names the way reconciliation does.**
+  `compute_grounding_metrics` looked only at a relationship's `edgeCollectionName`, so a
+  relationship mapped by the pre-#6 `collectionName` was never checked against the
+  snapshot, while `reconcile` counted it as covered.
+  - **Now:** both read names through one helper, `utils.mapping_collection_names`.
+    `collections_referenced_by_mapping` returns the same set as before.
+  - **Output change** (`metadata.qualityMetrics.grounding`): a relationship mapped by
+    `collectionName` is now counted, and an empty `collectionName` or
+    `edgeCollectionName` is no longer counted as a mapped, ungrounded collection named
+    `""`. A collection shared by several mapping entries still counts once per entry.
+  - `quality` and `reconcile` read snapshot collection names through
+    `utils.collections_by_name`, and entity names through `utils.conceptual_entities`.
+- **`to_csi` no longer drops a mapping when two names rename to one.** OWL naming turns
+  `user` and `users` into `User`, and `account_id` and `accountId` into `accountId`. The
+  physical mapping is keyed by name, so one of the two entries was lost, and
+  `validate_csi` passed the result.
+  - **Now:** `apply_owl_naming` (and so `to_csi` with the default `owl_naming=True`)
+    raises `INVALID_REQUEST` naming the raw names that clash, for entities, properties of
+    one entity, and relationships. A rename onto a name that only the physical mapping
+    has (a mapped entity, property or relationship with no conceptual counterpart) is
+    refused the same way. `entity_overrides` / `property_overrides` resolve it.
+  - An override value that is not itself a CC-12 name (`"bad name"`, `user_label` for an
+    entity, a trailing newline) is refused; a property override may keep a system field's
+    leading underscores. An override map that is not a dict, and overrides together with
+    `owl_naming=False`, are refused instead of silently ignored. `validate_csi` now also
+    flags a name with a trailing newline.
+  - **Tool contract:** the `csi` operation takes the same choices as the request fields
+    `outputOptions.csiOwlNaming`, `csiEntityOverrides` and `csiPropertyOverrides`, and its
+    clash error names those fields, so a contract or MCP caller can resolve a clash
+    without renaming fields in the database.
+  - Shard-family members (`physicalMapping.shardFamilies[].members[].entity`),
+    `subClassOfProposals` and `conceptualModel.abstractClasses` now follow the entity
+    renames, so the OWL export of a CSI round trip no longer names classes no entity
+    defines.
+  - **Output change:** an analysis with such a clash gets an error instead of a document
+    missing an entry. A Python caller passing a non-CC-12 override value, a non-dict
+    override map, or overrides with `owl_naming=False` now gets `INVALID_REQUEST`. A document whose shard families, subclass proposals or abstract
+    classes name entities that OWL naming renames now carries the renamed names there too.
 
 ## 0.22.0 — 2026-11-23
 

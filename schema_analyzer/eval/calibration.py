@@ -90,12 +90,7 @@ def _confidence(entry: dict[str, Any]) -> float | None:
 
 def _bin_index(conf: float, n_bins: int) -> int:
     # Equal-width bins over [0, 1]; clamp so conf == 1.0 lands in the last bin.
-    idx = int(conf * n_bins)
-    if idx >= n_bins:
-        idx = n_bins - 1
-    if idx < 0:
-        idx = 0
-    return idx
+    return min(max(int(conf * n_bins), 0), n_bins - 1)
 
 
 def _recommend_threshold(

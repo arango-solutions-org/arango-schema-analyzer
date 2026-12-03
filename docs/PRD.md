@@ -605,6 +605,13 @@ property records its stored realization at
 value inside a nested object), so a transpiler can
 resolve conceptual → physical names. `validate_csi` enforces the naming contract
 unless `naming=False`, and `to_csi` accepts override maps for irregular singulars.
+When two different names would become one (entities `user` and `users` → `User`,
+properties `account_id` and `accountId` → `accountId`, likewise relationships and
+mapping-only keys), `to_csi` raises `INVALID_REQUEST` naming them and the options that
+resolve it (`entity_overrides` / `property_overrides`, or `owl_naming=False`; through
+the tool, `outputOptions.csiEntityOverrides` / `csiPropertyOverrides` /
+`csiOwlNaming`), rather than drop one. Override values must themselves be CC-12 names,
+and overrides cannot be combined with `owl_naming=False`.
 **Implementation**: `csi/naming.py` (`apply_owl_naming`), `csi/__init__.py`
 (`to_csi` / `validate_csi`).
 
@@ -679,6 +686,34 @@ r2g `export-csi`) emit these keys in their own repositories. **Implementation**:
 `RelationalColumn`, `physicalMapping`), `csi/__init__.py` (`to_csi`, `_mint_mapping_ids`,
 `_identity_issues`, `from_csi`), `csi/naming.py` (`propertyIds` follow renames),
 `tool.py` (`csiPublisherUri`).
+
+**CSI column-to-property reference (issue #42 follow-up) — _confirmed_.** Additive on
+every CSI version; `csiVersion` is unchanged. A `columns[]` entry on an entity or
+relationship mapping may carry `property`: the key in the sibling `properties` that the
+column feeds, under its final conceptual name. `name` stays the physical SQL column, so
+a reader follows a renamed column (`cust_full_name` → `fullName`) without matching names.
+The reference needs no publisher; with one, the property's mapping id is
+`propertyIds[property]`, so a column carries no id of its own. OWL naming renames the
+reference together with the property key and its `propertyIds` entry; the column name,
+`sqlType` and every id are kept. One column per property: at most one column of a
+mapping may name a given property, because several columns feeding one property are a
+multi-source value, which this reference does not represent. A producer sets `property` only when the column alone feeds that one
+property, and omits it for a computed, multi-source or otherwise ambiguous value; it
+never infers the link from `field` equal to the column name. `to_csi` passes `property`
+through and never fills it in. `validate_csi` refuses, and `to_csi` raises
+`INVALID_REQUEST` for, a `property` naming no key in `properties` or one another column
+of the mapping already names. OWL naming that would give two properties of one entity
+the same name (`full_name`, `FullName` → `fullName`) is refused by the CC-12 name-clash
+rule above, before any rename reaches the mapping or its columns, so two columns are never
+pointed at one surviving property. This is the shared
+contract for RSA and r2g `export-csi`, which emit it in their own repositories and never
+infer it from names; r2g's schema copy follows a release. Confirmed by the maintainer on
+PR #81: the field is `property`, it names a key of the sibling `properties`, its identity
+is `propertyIds[property]` with no second id, and one column per property. The link from
+a column to an ontology-term IRI is a separate contract, not this field. **Implementation**: `csi/v1/csi.schema.json` (`RelationalColumn.property`),
+`csi/__init__.py` (`_relational_reference_issues`, `to_csi`, `validate_csi`),
+`csi/naming.py` (references follow renames; name collisions refused),
+`tests/test_csi_column_property.py`.
 
 #### **6.1. Additional Mapping Styles**
 - `TRIPLE` — _Shipped in 0.7.0_ as an additive annotation

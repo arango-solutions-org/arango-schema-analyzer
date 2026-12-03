@@ -58,7 +58,7 @@ from .defaults import (
     MIN_SHARD_FAMILY_SUFFIX_LEN,
     SHARD_FAMILY_DISCRIMINATOR_FIELDS,
 )
-from .utils import entity_property_names, sha256_hex
+from .utils import entity_property_names
 
 logger = logging.getLogger(__name__)
 
@@ -142,16 +142,6 @@ def _common_suffix(names: list[str], min_len: int) -> str | None:
     return None
 
 
-def _bucket_hash(prop_names: list[str]) -> str:
-    """sha256 of the sorted property-name list (joined by ``\\u0000``).
-
-    Using a 1-byte separator that cannot legally appear in an entity
-    property name makes the hash collision-free across pathological
-    cases like ``["ab", "c"]`` vs ``["a", "bc"]``.
-    """
-    return sha256_hex("\u0000".join(prop_names))
-
-
 def _resolve_discriminator(
     members: list[dict[str, Any]],
     candidate_fields: tuple[str, ...],
@@ -194,16 +184,15 @@ def detect_shard_families(
     if not isinstance(entities, dict) or not entities:
         return None
 
-    buckets: dict[str, list[dict[str, Any]]] = {}
+    buckets: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for ent_name, ent_data in entities.items():
         if not isinstance(ent_data, dict):
             continue
-        # Sorted: the bucket key is a hash of the sorted property names.
+        # Sorted: the bucket key is the sorted property names.
         prop_names = sorted(entity_property_names(ent_data))
         if not prop_names:
             continue
-        bucket_key = _bucket_hash(prop_names)
-        buckets.setdefault(bucket_key, []).append(
+        buckets.setdefault(tuple(prop_names), []).append(
             {
                 "entity": ent_name,
                 "entity_data": ent_data,
