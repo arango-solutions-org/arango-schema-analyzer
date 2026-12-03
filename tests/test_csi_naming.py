@@ -380,8 +380,10 @@ def test_to_csi_refuses_an_override_that_is_not_a_cc12_name(kwargs, message):
 
 
 def test_to_csi_refuses_overrides_with_owl_naming_off():
-    with pytest.raises(SchemaAnalyzerError, match=r"entity_overrides and property_overrides only apply with OWL"):
+    with pytest.raises(SchemaAnalyzerError, match=r"is off \(owl_naming=False\), so property_overrides would"):
         to_csi(_PROPERTY_CLASH, owl_naming=False, property_overrides={"accountId": "legacyAccountId"})
+    with pytest.raises(SchemaAnalyzerError, match=r"so entity_overrides and property_overrides would be ignored"):
+        to_csi(_PROPERTY_CLASH, owl_naming=False, entity_overrides={"x": "X"}, property_overrides={"a": "b"})
     assert to_csi(_PROPERTY_CLASH, owl_naming=False, property_overrides={})  # an empty map is no override
 
 
@@ -395,15 +397,43 @@ def test_tool_csi_bad_override_and_owl_off_errors_name_the_request_fields():
     assert "outputOptions.csiPropertyOverrides" in message and "outputOptions.csiOwlNaming=false" in message
 
 
-def test_tool_csi_entity_override_onto_a_mapping_only_key_is_refused():
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"entity_overrides": {"user": "UserLabel\n"}}, {"property_overrides": {"accountId": "legacyId\n"}}],
+)
+def test_to_csi_refuses_an_override_with_a_trailing_newline(kwargs):
+    # `$` matches before a final newline; the whole value must be the name.
+    with pytest.raises(SchemaAnalyzerError, match=r"maps .* which is not a"):
+        to_csi(_ENTITY_CLASH, **kwargs)
+
+
+def test_validate_csi_flags_a_name_with_a_trailing_newline():
+    doc = to_csi(_ENTITY_CLASH, entity_overrides={"user": "UserLabel"})
+    doc["conceptualModel"]["entities"][0]["name"] = "UserLabel\n"
+    assert any("UserLabel\\n" in issue for issue in validate_csi(doc))
+
+
+def test_to_csi_accepts_a_property_override_that_keeps_a_system_field_underscore():
     analysis = _analysis(
-        [{"name": "users"}],
-        {
-            "users": {"style": "COLLECTION", "collectionName": "users"},
-            "Member": {"style": "COLLECTION", "collectionName": "members"},
-        },
+        [{"name": "Account", "properties": [{"name": "_account_id"}, {"name": "_accountId"}]}],
+        {"Account": {"style": "COLLECTION", "collectionName": "accounts"}},
     )
-    resp = _run_csi(analysis, {"csiEntityOverrides": {"users": "Member"}})
-    assert resp["ok"] is False
-    assert "mapped entity names" in resp["error"]["message"]
-    assert "outputOptions.csiEntityOverrides" in resp["error"]["message"]
+    with pytest.raises(SchemaAnalyzerError, match=r"'_accountId', '_account_id' all become '_accountId'"):
+        to_csi(analysis)
+    doc = to_csi(analysis, property_overrides={"_account_id": "_legacyAccountId"})
+    assert validate_csi(doc) == []
+    assert sorted(doc["arangoPhysicalMapping"]["entities"]["Account"]["properties"]) == [
+        "_accountId",
+        "_legacyAccountId",
+    ]
+
+
+def test_to_csi_refuses_an_override_map_that_is_not_a_dict():
+    with pytest.raises(SchemaAnalyzerError, match=r"entity_overrides must be a dict of raw name to name, not list"):
+        to_csi(_ENTITY_CLASH, entity_overrides=[("user", "UserLabel")])  # type: ignore[arg-type]
+
+
+def test_apply_owl_naming_partial_option_names_fall_back_to_python_names():
+    doc = to_csi(_ENTITY_CLASH, owl_naming=False)
+    with pytest.raises(SchemaAnalyzerError, match=r"or set X or owl_naming=False"):
+        apply_owl_naming(doc, option_names={"how": "set", "entity_overrides": "X"})

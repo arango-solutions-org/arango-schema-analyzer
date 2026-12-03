@@ -241,10 +241,12 @@ def _to_csi(
     if not owl_naming and (entity_overrides or property_overrides):
         from .naming import PYTHON_OPTION_NAMES
 
-        names = option_names or PYTHON_OPTION_NAMES
+        names = {**PYTHON_OPTION_NAMES, **(option_names or {})}
+        set_overrides = {"entity_overrides": entity_overrides, "property_overrides": property_overrides}
+        given = " and ".join(names[k] for k, v in set_overrides.items() if v)
         raise SchemaAnalyzerError(
-            f"{names['entity_overrides']} and {names['property_overrides']} only apply with OWL naming, "
-            f"which {names['owl_naming']} turns off; remove the overrides or the switch",
+            f"OWL naming is off ({names['owl_naming']}), so {given} would be ignored; "
+            "remove the overrides or the switch",
             code="INVALID_REQUEST",
         )
     if owl_naming:

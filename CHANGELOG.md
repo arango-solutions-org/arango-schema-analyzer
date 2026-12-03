@@ -74,12 +74,14 @@
   - **Now:** `apply_owl_naming` (and so `to_csi` with the default `owl_naming=True`)
     raises `INVALID_REQUEST` naming the raw names that clash, for entities, properties of
     one entity, and relationships. A rename onto a name that only the physical mapping
-    has (a mapped property or entity with no conceptual counterpart) is refused the same
-    way. `entity_overrides` / `property_overrides` resolve it.
+    has (a mapped entity, property or relationship with no conceptual counterpart) is
+    refused the same way. `entity_overrides` / `property_overrides` resolve it.
   - An override value that is not itself a CC-12 name (`"bad name"`, `user_label` for an
-    entity) is refused, since the document would fail `validate_csi`. Overrides together
-    with `owl_naming=False` are refused instead of silently ignored.
-  - **Tool contract:** the `csi` operation takes the same choices as
+    entity, a trailing newline) is refused; a property override may keep a system field's
+    leading underscores. An override map that is not a dict, and overrides together with
+    `owl_naming=False`, are refused instead of silently ignored. `validate_csi` now also
+    flags a name with a trailing newline.
+  - **Tool contract:** the `csi` operation takes the same choices as the request fields
     `outputOptions.csiOwlNaming`, `csiEntityOverrides` and `csiPropertyOverrides`, and its
     clash error names those fields, so a contract or MCP caller can resolve a clash
     without renaming fields in the database.
@@ -88,7 +90,8 @@
     renames, so the OWL export of a CSI round trip no longer names classes no entity
     defines.
   - **Output change:** an analysis with such a clash gets an error instead of a document
-    missing an entry. A document whose shard families, subclass proposals or abstract
+    missing an entry. A Python caller passing a non-CC-12 override value, a non-dict
+    override map, or overrides with `owl_naming=False` now gets `INVALID_REQUEST`. A document whose shard families, subclass proposals or abstract
     classes name entities that OWL naming renames now carries the renamed names there too.
 
 ## 0.22.0 — 2026-11-23

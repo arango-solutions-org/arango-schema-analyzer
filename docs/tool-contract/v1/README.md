@@ -61,7 +61,8 @@ The tool is designed to be callable via:
   with `outputOptions.csiEntityOverrides` / `csiPropertyOverrides` (raw name →
   name to use, itself a PascalCase entity or lowerCamel property name), or keep the
   raw names with `outputOptions.csiOwlNaming: false`, which cannot be combined with
-  overrides
+  overrides; the document then fails CC-12 validation wherever a raw name does not
+  conform
 
 ## Request / Response
 
