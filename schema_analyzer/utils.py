@@ -77,7 +77,11 @@ def conceptual_relationships(conceptual: Any) -> list[dict[str, Any]]:
 
 
 def sha256_hex(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return sha256_bytes_hex(text.encode("utf-8"))
+
+
+def sha256_bytes_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def split_domain_tokens(name: str) -> list[str]:

@@ -681,12 +681,15 @@ ADR-0008 lets a data-source owner withhold collections and attributes from the f
 versioned declaration (D1). For an ArangoDB source, `tables` lists collections, document and
 edge alike, and `columns` lists attributes under their collection, dotted for a nested
 attribute. This library publishes the declaration's JSON Schema, and contextual-data-fabric
-and r2g-arango pin byte-identical copies. _Shipped so far:_ the schema and the shared
-policy vectors. Applying a declaration during analysis (D2: excluded items are never
-queried, sampled or emitted) and recording `provenance.consent` on the CSI are not built
-yet. **Implementation**: `consent/v1/consent_v1.schema.json`, `consent/__init__.py`
-(`load_consent_schema_v1`), `docs/consent/v1/` (the published copy and
-`consent_policy_vectors.json`).
+and r2g-arango pin byte-identical copies. _Shipped so far:_ the schema, the shared
+policy vectors, and an internal policy. The policy reads a declaration once, fingerprints its
+bytes, validates it, checks its `sourceId`, and answers which collections and attributes it
+offers. It matches names the way contextual-data-fabric admission does. Applying a
+declaration during analysis (D2: excluded items are never queried, sampled or emitted) and
+recording `provenance.consent` on the CSI are not built yet. **Implementation**:
+`consent/v1/consent_v1.schema.json`, `consent/__init__.py` (`load_consent_schema_v1`,
+`load_consent`, `ConsentPolicy`), `docs/consent/v1/` (the published copy and
+`consent_policy_vectors.json`), `defaults.py` (`CONSENT_MAX_*`).
 
 #### **6.1. Additional Mapping Styles**
 - `TRIPLE` — _Shipped in 0.7.0_ as an additive annotation

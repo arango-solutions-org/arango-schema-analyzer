@@ -15,7 +15,11 @@
   - **Content:** the same as contextual-data-fabric's interim copy, except `$id`
     (`https://arangodb.com/schema-analyzer/consent/v1/consent_v1.schema.json`, as CSI's)
     and `$comment`.
-  - **Schema only:** the analyzer does not apply a declaration yet.
+  - **Vectors:** `consent_policy_vectors.json` also holds matching cases (what a
+    declaration offers, nested paths and case-insensitive names included) and case-collision
+    cases, the latter marked pending.
+  - **Not applied yet:** the analyzer does not apply a declaration. The loader and policy
+    in `schema_analyzer.consent` are internal until it does, and are not a supported API.
 - **Foreign-key inference finds a target collection whose name has a prefix (issue #82).**
   `customer_id` used to find only a `customer` or `customers` collection, so collections
   named `dim_customer`, `old_hotels`/`new_hotels` or `v2_rooms` got no inferred references.
