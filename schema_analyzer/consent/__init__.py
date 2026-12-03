@@ -45,6 +45,7 @@ from ..defaults import (
     CONSENT_MAX_NAMES,
     CONSENT_MAX_PATH_LENGTH,
     CONSENT_MAX_PATH_SEGMENTS,
+    CONSENT_MAX_PROJECTION_DEPTH,
 )
 from ..errors import SchemaAnalyzerError
 from ..utils import SYSTEM_FIELDS, sha256_bytes_hex
@@ -60,6 +61,24 @@ UNREADABLE = "consent declaration could not be read"
 SOURCE_MISMATCH = "consent declaration's sourceId does not match this source"
 AMBIGUOUS = "consent declaration is ambiguous for this source"
 NOT_APPLIED = "snapshot was not taken under this consent declaration"
+UNBUILDABLE = "consent declaration names a path the analysis cannot withhold"
+OUTPUT_REFUSED = "analysis output failed the consent check"
+REFERENCE_REFUSED = "a declared reference names something the consent declaration does not offer"
+
+#: AQL normalizing an attribute name the way :func:`_fold` does. AQL has no Unicode case
+#: folding; ``LOWER`` equals it for ASCII and most scripts. Names whose folding differs
+#: from lower-casing (``ß``, ligatures) match only as written (provisional U8).
+_AQL_FOLD = "LOWER(SUBSTITUTE({k}, '\"', ''))"
+
+#: The loop variable a consent-aware query reads raw documents into; the offered
+#: (projected) document is then bound to the variable the rest of the query uses.
+RAW_DOC = "consentDoc"
+
+
+def safe_error(exc: BaseException, policy: ConsentPolicy | None) -> str:
+    """How an error is described in output and logs: in full without a policy, by its
+    type only under one, since a database or parser message can repeat a withheld name."""
+    return str(exc) if policy is None else type(exc).__name__
 
 
 class ConsentError(SchemaAnalyzerError, ValueError):
@@ -159,6 +178,187 @@ class ConsentPolicy:
         self._refuse_ambiguous(paths, lambda p: self.allows_attribute(collection, p))
         return [p for p in paths if self.allows_attribute(collection, p)]
 
+    def projection(self, collection: str, root: str = RAW_DOC) -> tuple[str, dict[str, Any]] | None:
+        """An AQL expression over ``root`` giving the part of a document of ``collection``
+        this policy offers, with its bind variables; ``None`` when nothing is withheld.
+
+        Withheld attributes are removed inside the database, so their values never reach
+        the analyzer. Names are matched as :meth:`allows_attribute` matches them and are
+        passed only as bind variables. A withheld path through a list of objects removes
+        the whole list (provisional U5): one field cannot be taken out of every element.
+        Under ``allow``, the system attributes are always kept (provisional U4), and an
+        allowed nested path keeps its parents as objects holding only that path. A
+        dotted path also matches an attribute literally named with the dots (provisional
+        T2.4).
+
+        Raises :class:`ConsentError` (:data:`UNBUILDABLE`) when the paths nest deeper than
+        the projection supports (provisional T9.2: refuse rather than read the rest).
+        """
+        if any(_table_matches(name, collection) for name in self.tables):
+            # Exclude: the collection is withheld and never read. Allow: offered whole.
+            return None
+        listed = self._listed(collection)
+        if self.mode == "exclude" and not listed:
+            return None
+        tree = _path_tree(listed)
+        if self.mode == "allow":
+            tree.whole |= SYSTEM_FIELDS
+        binds: dict[str, Any] = {}
+        return self._project(root, tree, 0, binds), binds
+
+    def ambiguity_rules(self, collection: str, var: str = "d") -> list[list[tuple[str, dict[str, Any]]]]:
+        """When ``allow`` mode cannot say what the owner meant for ``collection``.
+
+        Each rule is a list of AQL conditions on an offered document ``var``; the
+        analysis refuses (:data:`AMBIGUOUS`) when every condition of a rule holds for
+        some document. Each condition is checked by its own yes/no query, so no name or
+        value returns. The rules (provisional U8, T2.4): two top-level attributes that
+        differ only in case; an allowed dotted path present both as one attribute
+        literally named with the dots and as a nested one. Empty outside ``allow`` mode,
+        and for a collection allowed whole.
+        """
+        if self.mode != "allow" or any(_table_matches(name, collection) for name in self.tables):
+            return []
+        names = f"(FOR k IN ATTRIBUTES({var}) RETURN {_AQL_FOLD.format(k='k')})"
+        rules: list[list[tuple[str, dict[str, Any]]]] = [[(f"LENGTH({names}) != LENGTH(UNIQUE({names}))", {})]]
+        for path in sorted(p for p in self._listed(collection) if "." in p):
+            segments = path.split(".")
+            literal = f"LENGTH(FOR k IN ATTRIBUTES({var}) FILTER {_AQL_FOLD.format(k='k')} == @consentLit RETURN 1) > 0"
+            nested = _nested_exists(var, segments, 0)
+            rules.append(
+                [
+                    (literal, {"consentLit": path}),
+                    (nested, {f"consentSeg{j}": s for j, s in enumerate(segments)}),
+                ]
+            )
+        return rules
+
+    def withhold_from_analysis(self, data: dict[str, Any]) -> int:
+        """Remove from an analysis every property mapping this policy does not offer.
+
+        The snapshot never held withheld attributes, but a model can still guess one, and
+        an allowed nested path keeps its parent object in the sample, which the parent's
+        own mapping must not claim. Foreign-key relationships over a withheld field go
+        too. Returns how many elements were removed; the caller reports only the count.
+        """
+        pm = data.get("physicalMapping")
+        if not isinstance(pm, dict):
+            return 0
+        raw_cs = data.get("conceptualSchema")
+        cs: dict[str, Any] = raw_cs if isinstance(raw_cs, dict) else {}
+        removed = 0
+        for section, conceptual_key, name_key in (
+            ("entities", "entities", "name"),
+            ("relationships", "relationships", "type"),
+        ):
+            entries = pm.get(section)
+            if not isinstance(entries, dict):
+                continue
+            for element, entry in list(entries.items()):
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("style") == "FOREIGN_KEY" and not self._foreign_key_offered(entry):
+                    del entries[element]
+                    _drop_conceptual(cs, conceptual_key, name_key, element)
+                    removed += 1
+                    continue
+                collection = _mapping_collection(entry)
+                props = entry.get("properties")
+                if collection is None or not isinstance(props, dict):
+                    continue
+                for prop, mapping in list(props.items()):
+                    if not self.allows_attribute(collection, _property_path(prop, mapping)):
+                        del props[prop]
+                        _drop_conceptual_property(cs, conceptual_key, name_key, element, prop)
+                        removed += 1
+        return removed
+
+    def output_violations(self, data: dict[str, Any]) -> int:
+        """How many places in an analysis name something this policy does not offer.
+
+        The backstop after :meth:`withhold_from_analysis`, never the enforcement: the
+        same names contextual-data-fabric admission reads (collections, property
+        locations) plus type fields and foreign-key fields.
+        """
+        pm = data.get("physicalMapping")
+        if not isinstance(pm, dict):
+            return 0
+        count = 0
+        for section in ("entities", "relationships"):
+            entries = pm.get(section)
+            for entry in entries.values() if isinstance(entries, dict) else []:
+                if not isinstance(entry, dict):
+                    continue
+                for key in ("collectionName", "edgeCollectionName", "fromCollection", "toCollection"):
+                    if isinstance(entry.get(key), str) and not self.allows_collection(entry[key]):
+                        count += 1
+                if entry.get("style") == "FOREIGN_KEY" and not self._foreign_key_offered(entry):
+                    count += 1
+                collection = _mapping_collection(entry)
+                if collection is None:
+                    continue
+                if isinstance(entry.get("typeField"), str) and not self.allows_attribute(
+                    collection, entry["typeField"]
+                ):
+                    count += 1
+                props = entry.get("properties")
+                for prop, mapping in props.items() if isinstance(props, dict) else []:
+                    if not self.allows_attribute(collection, _property_path(prop, mapping)):
+                        count += 1
+        return count
+
+    def _foreign_key_offered(self, entry: Mapping[str, Any]) -> bool:
+        def side(collection: Any, fields: Any) -> bool:
+            return (
+                isinstance(collection, str)
+                and self.allows_collection(collection)
+                and all(
+                    isinstance(f, str) and (f in SYSTEM_FIELDS or self.allows_attribute(collection, f))
+                    for f in (fields if isinstance(fields, list) else [])
+                )
+            )
+
+        return side(entry.get("fromCollection"), entry.get("fromFields")) and side(
+            entry.get("toCollection"), entry.get("toKeyFields")
+        )
+
+    def _project(self, x: str, node: _PathNode, depth: int, binds: dict[str, Any]) -> str:
+        if depth >= CONSENT_MAX_PROJECTION_DEPTH:
+            raise ConsentError(UNBUILDABLE)
+        k = f"consentKey{depth}"
+        key = _AQL_FOLD.format(k=k)
+
+        def bind(value: Any) -> str:
+            name = f"consent{len(binds)}"
+            binds[name] = value
+            return f"@{name}"
+
+        whole = bind(sorted(node.whole))
+        children = sorted(node.children)
+        if self.mode == "exclude":
+            nested = bind(children)
+            offered = f"{key} NOT IN {whole} AND {key} NOT IN {nested}"
+            keep = f"KEEP({x}, (FOR {k} IN ATTRIBUTES({x}) FILTER {offered} RETURN {k}))"
+        else:
+            keep = f"KEEP({x}, (FOR {k} IN ATTRIBUTES({x}) FILTER {key} IN {whole} RETURN {k}))"
+        parts = [f"[{keep}]"]
+        for child in children:
+            name = bind(child)
+            value = f"{x}[{k}]"
+            inner = self._project(value, node.children[child], depth + 1, binds)
+            if self.mode == "exclude":
+                # An object is projected; a list is withheld whole (U5); a scalar or null
+                # has nothing under it to withhold.
+                kept = f"IS_OBJECT({value}) ? {{[{k}]: {inner}}} : (IS_ARRAY({value}) ? {{}} : {{[{k}]: {value}}})"
+                parts.append(f"(FOR {k} IN ATTRIBUTES({x}) FILTER {key} == {name} RETURN {kept})")
+            else:
+                # Only an object can hold the allowed path; anything else offers nothing.
+                match = f"{key} == {name} AND IS_OBJECT({value})"
+                parts.append(f"(FOR {k} IN ATTRIBUTES({x}) FILTER {match} RETURN {{[{k}]: {inner}}})")
+        if len(parts) == 1:
+            return keep
+        return f"MERGE(UNION({', '.join(parts)}))"
+
     def _refuse_ambiguous(self, names: list[str], offered: Callable[[str], bool]) -> None:
         # Provisional (U8): only allow mode can be fooled by a collision.
         if self.mode != "allow":
@@ -186,6 +386,83 @@ class ConsentPolicy:
             return bool(listed)
         # Allowing ``address.street`` offers nothing else under ``address``.
         return any(_column_matches(name, path) for name in listed)
+
+
+@dataclass
+class _PathNode:
+    """One level of a collection's listed attribute paths: the names listed whole here,
+    and the names listed only through a nested path."""
+
+    whole: set[str] = field(default_factory=set)
+    children: dict[str, _PathNode] = field(default_factory=dict)
+
+
+def _path_tree(paths: Iterable[str]) -> _PathNode:
+    root = _PathNode()
+    for path in paths:
+        segments = path.split(".")
+        node = root
+        for i, segment in enumerate(segments[:-1]):
+            if segment in node.whole:
+                break  # a listed parent already covers the rest
+            # The remainder may also be one attribute literally named with its dots (T2.4).
+            node.whole.add(".".join(segments[i:]))
+            node = node.children.setdefault(segment, _PathNode())
+        else:
+            node.whole.add(segments[-1])
+    _prune(root)
+    return root
+
+
+def _prune(node: _PathNode) -> None:
+    for name in list(node.children):
+        if name in node.whole:
+            del node.children[name]
+        else:
+            _prune(node.children[name])
+
+
+def _nested_exists(var: str, segments: list[str], depth: int) -> str:
+    k = f"consentSegKey{depth}"
+    key = _AQL_FOLD.format(k=k)
+    cond = f"{key} == @consentSeg{depth}"
+    if depth < len(segments) - 1:
+        inner = _nested_exists(f"{var}[{k}]", segments, depth + 1)
+        cond += f" AND IS_OBJECT({var}[{k}]) AND {inner}"
+    return f"LENGTH(FOR {k} IN ATTRIBUTES({var}) FILTER {cond} RETURN 1) > 0"
+
+
+def _mapping_collection(entry: Mapping[str, Any]) -> str | None:
+    for key in ("collectionName", "edgeCollectionName"):
+        if isinstance(entry.get(key), str) and entry[key]:
+            return str(entry[key])
+    return None
+
+
+def _property_path(prop: str, mapping: Any) -> str:
+    # A property mapping names its attribute by ``field`` (one name, dots included) or
+    # ``path`` (one name per level); with neither, the property name is the attribute.
+    if isinstance(mapping, dict):
+        if isinstance(mapping.get("field"), str):
+            return str(mapping["field"])
+        if isinstance(mapping.get("path"), list):
+            return ".".join(str(s) for s in mapping["path"])
+    return prop
+
+
+def _drop_conceptual(cs: Mapping[str, Any], key: str, name_key: str, element: str) -> None:
+    items = cs.get(key)
+    if isinstance(items, list):
+        items[:] = [i for i in items if not (isinstance(i, dict) and i.get(name_key) == element)]
+
+
+def _drop_conceptual_property(cs: Mapping[str, Any], key: str, name_key: str, element: str, prop: str) -> None:
+    items = cs.get(key)
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict) and item.get(name_key) == element and isinstance(item.get("properties"), list):
+            item["properties"][:] = [
+                p for p in item["properties"] if (p.get("name") if isinstance(p, dict) else p) != prop
+            ]
 
 
 def same_consent(recorded: Any, policy: ConsentPolicy | None) -> bool:

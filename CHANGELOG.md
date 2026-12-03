@@ -19,8 +19,10 @@
     declaration offers, nested paths and case-insensitive names included) and case-collision
     cases, the latter marked pending.
   - **Not supported yet:** the loader, the policy and the internal `consent=` parameter
-    of the analysis methods are not a supported API until consent is complete. Today a
-    policy withholds collections only; attributes are not yet withheld.
+    of the analysis methods are not a supported API until consent is complete (the CSI
+    does not yet record `provenance.consent`, and the tool, CLI and MCP do not take a
+    declaration). A policy withholds collections and attributes inside the database
+    queries.
   - **Output change:** `metadata.consent` is a new field: `{sha256, revision, mode}` for a
     run made under a declaration, `null` otherwise. A cached or prior result is reused
     only under the same declaration.

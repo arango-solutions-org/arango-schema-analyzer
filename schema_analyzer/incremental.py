@@ -172,7 +172,7 @@ def refresh_statistics(
     pr = coerce_prior(prior)
     snapshot = _minimal_snapshot(db, exclude_collections=exclude_collections, consent=consent)
     try:
-        stats = compute_statistics(db, snapshot, pr.physical_mapping, pr.conceptual_schema)
+        stats = compute_statistics(db, snapshot, pr.physical_mapping, pr.conceptual_schema, consent=consent)
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("stats-only refresh failed to compute statistics: %s", exc)
         stats = None

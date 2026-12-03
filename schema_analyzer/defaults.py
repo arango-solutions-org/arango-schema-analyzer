@@ -331,3 +331,5 @@ CONSENT_MAX_NAMES = 10_000
 # Dotted attribute paths: segments per path and characters per path.
 CONSENT_MAX_PATH_SEGMENTS = 32
 CONSENT_MAX_PATH_LENGTH = 1_024
+# Nesting levels the in-query attribute projection builds; a deeper listed path is refused.
+CONSENT_MAX_PROJECTION_DEPTH = 16

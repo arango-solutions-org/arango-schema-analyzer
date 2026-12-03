@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 from .baseline import infer_baseline_from_snapshot, type_value_caps_from_snapshot
 from .cache import AnalysisCache, cache_from_config
 from .conceptual import ConceptualSchema
-from .consent import NOT_APPLIED, ConsentError, ConsentPolicy, same_consent
+from .consent import NOT_APPLIED, OUTPUT_REFUSED, ConsentError, ConsentPolicy, safe_error, same_consent
 from .defaults import (
     BASELINE_NO_LLM_CONFIDENCE,
     CONFIDENCE_BASE,
@@ -85,7 +85,9 @@ from .workflow import WorkflowResult, async_generate_validate_repair, run_genera
 logger = logging.getLogger(__name__)
 
 
-def _apply_snapshot_passes(db: Any, data: dict[str, Any], snapshot: dict[str, Any]) -> None:
+def _apply_snapshot_passes(
+    db: Any, data: dict[str, Any], snapshot: dict[str, Any], consent: ConsentPolicy | None = None
+) -> None:
     """Run every snapshot-based enrichment pass on ``data``, in order.
 
     The one list for all three analysis paths (no LLM, LLM, LLM failed → baseline),
@@ -102,7 +104,7 @@ def _apply_snapshot_passes(db: Any, data: dict[str, Any], snapshot: dict[str, An
     _apply_graphrag(data, snapshot)
     _apply_graph_membership(data, snapshot)
     _apply_tenant_scope(data)
-    _apply_statistics(db, data, snapshot)
+    _apply_statistics(db, data, snapshot, consent)
 
 
 # AnalysisMetadata field -> the ``data["metadata"]`` key the snapshot passes (and, on the
@@ -169,6 +171,26 @@ def _strip_provenance_for_cache(d: dict[str, Any]) -> dict[str, Any]:
         md.pop(k, None)
     out["metadata"] = md
     return out
+
+
+def _withhold_unoffered(data: dict[str, Any], consent: ConsentPolicy | None) -> list[str]:
+    """Last step before a result is built under a consent policy (issue #70).
+
+    Removes the property mappings the policy does not offer (a model's guess, or a
+    parent object of an allowed nested path), with a warning that gives only a count.
+    Then the output check runs: any withheld collection or attribute still named refuses
+    the analysis, so nothing is returned or cached. That check is the backstop, never
+    the enforcement, which happened in the queries.
+    """
+    if consent is None:
+        return []
+    removed = consent.withhold_from_analysis(data)
+    if consent.output_violations(data):
+        raise ConsentError(OUTPUT_REFUSED)
+    if not removed:
+        return []
+    plural = "s" if removed != 1 else ""
+    return [f"Removed {removed} mapping{plural} the consent declaration does not offer"]
 
 
 def _prior_consent(prior: AnalysisResult | dict[str, Any]) -> Any:
@@ -575,13 +597,14 @@ class AgenticSchemaAnalyzer:
                 "conceptualSchema": baseline.get("conceptualSchema", {}),
                 "metadata": {"detectedPatterns": list(baseline.get("detectedPatterns", []))},
             }
-            _apply_snapshot_passes(db, stats_holder, snapshot)
+            _apply_snapshot_passes(db, stats_holder, snapshot, consent)
             # Enrichment must run on this path too. It is the *default* path — no LLM
             # provider configured — so hooking only the LLM path in `_build_result` would
             # leave the capability unreachable for most callers.
-            baseline_fk_status = self._detect_attribute_relationships(stats_holder, snapshot)
-            baseline_declared_status = self._apply_declared_references(stats_holder)
+            baseline_fk_status = self._detect_attribute_relationships(stats_holder, snapshot, consent)
+            baseline_declared_status = self._apply_declared_references(stats_holder, consent)
             baseline_taxonomy_status = self._discover_taxonomy(stats_holder)
+            consent_warnings = _withhold_unoffered(stats_holder, consent)
 
             baseline_conceptual, baseline_physical = _schema_json(stats_holder)
             baseline_payload = {
@@ -602,7 +625,7 @@ class AgenticSchemaAnalyzer:
                 detected_patterns=list(stats_holder["metadata"].get("detectedPatterns", [])),
                 entity_type_caps=baseline.get("entityTypeCaps") or None,
                 relationship_type_caps=baseline.get("relationshipTypeCaps") or None,
-                warnings=["LLM provider not configured; returning deterministic baseline inference"],
+                warnings=["LLM provider not configured; returning deterministic baseline inference", *consent_warnings],
                 foreign_key_status=baseline_fk_status,
                 declared_reference_status=baseline_declared_status,
                 taxonomy_status=baseline_taxonomy_status,
@@ -898,7 +921,7 @@ class AgenticSchemaAnalyzer:
             errors.append(str(e))
             repair_attempts = 0
 
-        _apply_snapshot_passes(db, data, prep.snapshot)
+        _apply_snapshot_passes(db, data, prep.snapshot, prov.consent)
 
         return self._build_result(
             snapshot=prep.snapshot,
@@ -915,7 +938,9 @@ class AgenticSchemaAnalyzer:
             entity_strategy=prep.entity_strategy,
         )
 
-    def _detect_attribute_relationships(self, data: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any] | None:
+    def _detect_attribute_relationships(
+        self, data: dict[str, Any], snapshot: dict[str, Any], consent: ConsentPolicy | None = None
+    ) -> dict[str, Any] | None:
         """Relationships carried by a scalar attribute rather than an edge collection.
 
         Off unless asked for: candidate generation is snapshot-only and cheap, but value
@@ -929,13 +954,15 @@ class AgenticSchemaAnalyzer:
         from .fk_sampler import ArangoValueSampler
 
         # Passing a sampler is what turns probing on, so this is the opt-in.
-        sampler = ArangoValueSampler(self._db) if self._db is not None and self.sample_fk_overlap else None
+        sampler = (
+            ArangoValueSampler(self._db, consent=consent) if self._db is not None and self.sample_fk_overlap else None
+        )
 
         try:
             status = apply_to_analysis(data, snapshot, sampler=sampler)
         except Exception as err:  # noqa: BLE001 - enrichment must never fail an analysis
-            logger.warning("foreign-key detection failed: %s", err)
-            return {"status": "degraded", "reason": str(err)}
+            logger.warning("foreign-key detection failed: %s", safe_error(err, consent))
+            return {"status": "degraded", "reason": safe_error(err, consent)}
 
         if sampler is not None:
             probe = sampler.status()
@@ -943,7 +970,9 @@ class AgenticSchemaAnalyzer:
                 status.update(probe)
         return status
 
-    def _apply_declared_references(self, data: dict[str, Any]) -> dict[str, Any] | None:
+    def _apply_declared_references(
+        self, data: dict[str, Any], consent: ConsentPolicy | None = None
+    ) -> dict[str, Any] | None:
         """Verify and merge curator-declared attribute references (issue #27).
 
         Runs after attribute-reference inference so a declaration can outrank an inferred
@@ -959,7 +988,9 @@ class AgenticSchemaAnalyzer:
             raise DeclaredReferenceError(
                 "declared references are verified against the database, and no database handle is available"
             )
-        return apply_reference_overlay(data, self.declared_references, containment=aql_containment(self._db))
+        return apply_reference_overlay(
+            data, self.declared_references, containment=aql_containment(self._db), consent=consent
+        )
 
     def _discover_taxonomy(self, data: dict[str, Any]) -> dict[str, Any] | None:
         """Class abstractions, via the shared ``conceptual-taxonomy`` library (PRD §6.3)."""
@@ -1025,9 +1056,10 @@ class AgenticSchemaAnalyzer:
         # Relational-pattern and taxonomy enrichment run here because this is where the
         # baseline and LLM paths converge: both produce `data`, and both should gain the
         # same relationships and class hierarchy. Running earlier would mean doing it twice.
-        fk_status = self._detect_attribute_relationships(data, snapshot)
-        declared_status = self._apply_declared_references(data)
+        fk_status = self._detect_attribute_relationships(data, snapshot, prov.consent)
+        declared_status = self._apply_declared_references(data, prov.consent)
         taxonomy_status = self._discover_taxonomy(data)
+        warnings.extend(_withhold_unoffered(data, prov.consent))
 
         annotate_provenance(data, used_baseline=bool(errors))
         stamp_temporal_provenance(data, now=now_iso())

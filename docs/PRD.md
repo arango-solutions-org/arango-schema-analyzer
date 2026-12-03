@@ -693,12 +693,31 @@ Named graphs lose withheld collections, and `graphScope` is narrowed, never wide
 guessing a withheld collection has the whole element removed, with a name-free warning.
 `metadata.consent` records the declaration's identity, which is part of the snapshot
 fingerprint and the cache key. A cached or prior result recorded under another declaration,
-none, or a malformed record, is never reused. Withholding attributes in the sampling queries,
-and recording `provenance.consent` on the CSI, are not built yet. **Implementation**:
+none, or a malformed record, is never reused.
+
+Withheld attributes are removed **inside every query** that reads documents (`FOR
+consentDoc IN @@c ... LET d = <projection>`), so their values never leave ArangoDB. That
+covers discriminators, observed and nested fields, samples, edge queries, statistics, the
+FK overlap probe and declared references. Names travel only as bind variables. A withheld
+parent covers its descendants. `allow` mode keeps only the listed paths and the system
+attributes; an allowed nested path keeps its parents as objects holding only that path. A
+withheld path through a list of objects removes the whole list. Indexes, shard keys, smart
+attributes, validation rules, computed values and a graph's smart attribute lose withheld
+names. An edge collection counts only edges between offered collections. Before anything
+is sampled, `allow` mode refuses a collection whose attributes differ only in case, or
+whose allowed dotted path exists both literally and nested. The FK sampler and declared
+references refuse a withheld collection or attribute without querying, and without naming
+it. Errors are described by type only. Before a result is built, property mappings the
+declaration does not offer are removed (count-only warning), and a final check refuses
+any output that still names a withheld item. Recording `provenance.consent` on the CSI,
+and the tool, CLI and MCP option, are not built yet. **Implementation**:
 `consent/v1/consent_v1.schema.json`, `consent/__init__.py` (`load_consent_schema_v1`,
 `load_consent`, `ConsentPolicy`), `docs/consent/v1/` (the published copy and
 `consent_policy_vectors.json`), `defaults.py` (`CONSENT_MAX_*`), `snapshot.py`
-(`consent_excluded_names`, `_edge_endpoint_filter`, `_withhold_from_graphs`),
+(`consent_excluded_names`, `_Reads`, `_withhold_from_metadata`, `_withhold_from_graphs`,
+`_refuse_if_ambiguous`, `_offered_edge_count`), `consent/__init__.py` (`projection`,
+`ambiguity_rules`, `withhold_from_analysis`, `output_violations`), `statistics.py`,
+`fk_sampler.py`, `declared_references.py`,
 `incremental.py`, `analyzer.py` (`same_consent` at the cache read and the incremental
 prior), `reconcile.py` (`_remove_unknown_elements`).
 

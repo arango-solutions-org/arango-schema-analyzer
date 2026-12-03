@@ -35,9 +35,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .errors import SchemaAnalyzerError
+
+if TYPE_CHECKING:
+    from .consent import ConsentPolicy
 from .fk_inference import _relationship_type
 
 #: Physical relationship style shared with inferred attribute references (PRD §3.3).
@@ -159,6 +162,7 @@ def apply_reference_overlay(
     overlay: Mapping[str, Any],
     *,
     containment: Containment,
+    consent: ConsentPolicy | None = None,
 ) -> dict[str, Any]:
     """Verify each declaration and merge it into an analysis, in place.
 
@@ -168,6 +172,8 @@ def apply_reference_overlay(
     Returns a status block for ``metadata.declaredReferenceStatus``.
     """
     refs = parse_overlay(overlay)
+    if consent is not None:
+        _refuse_unoffered(refs, consent)
     conceptual = data.setdefault("conceptualSchema", {})
     physical = data.setdefault("physicalMapping", {})
     pm_entities = physical.get("entities") if isinstance(physical.get("entities"), dict) else {}
@@ -249,6 +255,24 @@ def apply_reference_overlay(
         if "declared_reference" not in patterns:
             patterns.append("declared_reference")
     return {"status": "ok", "declared": len(refs), "admitted": admitted, "replacedInferred": replaced}
+
+
+def _refuse_unoffered(refs: list[DeclaredReference], consent: ConsentPolicy) -> None:
+    """Refuse, naming nothing, a declaration that reaches past the consent declaration.
+
+    Issue #70: such a reference is never verified (verifying it would query a withheld
+    collection or attribute), and the refusal does not repeat the curator's names, which
+    may be withheld ones.
+    """
+    from .consent import REFERENCE_REFUSED
+    from .utils import SYSTEM_FIELDS
+
+    for ref in refs:
+        sides = ((ref.from_collection, ref.attribute), (ref.to_collection, ref.to_attribute))
+        if not all(
+            consent.allows_collection(c) and (a in SYSTEM_FIELDS or consent.allows_attribute(c, a)) for c, a in sides
+        ):
+            raise DeclaredReferenceError(REFERENCE_REFUSED)
 
 
 def _matching_attribute_reference(pm_rels: Mapping[str, Any], ref: DeclaredReference) -> str | None:

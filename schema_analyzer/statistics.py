@@ -39,9 +39,12 @@ from .defaults import (
 )
 from .errors import SchemaAnalyzerError
 from .mapping import PhysicalMapping
+from .snapshot import _NO_READS, _Reads, _reads_for, consent_excluded_names
 
 if TYPE_CHECKING:
     from arango.database import StandardDatabase
+
+    from .consent import ConsentPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -61,9 +64,14 @@ def compute_statistics(
     snapshot: dict[str, Any],
     physical_mapping: dict[str, Any],
     conceptual_schema: dict[str, Any] | None = None,
+    *,
+    consent: ConsentPolicy | None = None,
 ) -> dict[str, Any] | None:
     """
     Compute the ``statistics`` block for the analyzer's export.
+
+    Under ``consent`` (issue #70) an edge collection's counts include only its edges
+    between offered collections, the rule every snapshot query follows (provisional U3).
 
     Parameters
     ----------
@@ -92,6 +100,20 @@ def compute_statistics(
     if db is None:
         return None
 
+    edge_reads: dict[str, _Reads] = {}
+    if consent is not None:
+        listing: Any = db.collections()
+        offered = {
+            n
+            for n in (c.get("name") if isinstance(c, dict) else c for c in (listing or []))
+            if isinstance(n, str) and n
+        } - consent_excluded_names(listing, consent)
+        edge_reads = {
+            str(c.get("name")): _reads_for(consent, str(c.get("name")), True, offered)
+            for c in (snapshot.get("collections") or [])
+            if isinstance(c, dict) and c.get("type") == "edge" and c.get("name") in offered
+        }
+
     collections_snapshot = {
         name: c
         for c in (snapshot.get("collections") or [])
@@ -107,7 +129,7 @@ def compute_statistics(
     # ── Collections: one LENGTH per collection ─────────────────────────
     counts: dict[str, int] = {}
     for name, snap_entry in collections_snapshot.items():
-        total = _safe_collection_length(db, name)
+        total = _safe_collection_length(db, name, edge_reads.get(name, _NO_READS))
         if total is None:
             any_failure = True
             continue
@@ -130,7 +152,7 @@ def compute_statistics(
             # A subset of a shared collection: count the documents
             # PhysicalMapping.aql_entity_match matches for it, by its type value or,
             # for LABELS / MULTI_LABEL (a node may carry several labels), its label.
-            est = _safe_entity_count(db, entity_mapping, ent_name)
+            est = _safe_entity_count(db, entity_mapping, ent_name, quiet=consent is not None)
         elif style == "UNION":
             continue  # its members' counts, summed below
         else:
@@ -164,7 +186,7 @@ def compute_statistics(
         if style == "GENERIC_WITH_TYPE":
             type_field = rel_mapping.get("typeField")
             type_value = rel_mapping.get("typeValue")
-            edge_count = _safe_filtered_count(db, col, type_field, type_value)
+            edge_count = _safe_filtered_count(db, col, type_field, type_value, edge_reads.get(col, _NO_READS))
         else:
             edge_count = counts.get(col)
         if edge_count is None:
@@ -279,16 +301,23 @@ def _endpoint_map_from_conceptual(
     return out
 
 
-def _safe_count(db: StandardDatabase, query: str, bind_vars: dict[str, Any], what: str) -> int | None:
-    row = aql_first(db, query, bind_vars, log=logger, what=what)
+def _safe_count(
+    db: StandardDatabase, query: str, bind_vars: dict[str, Any], what: str, *, quiet: bool = False
+) -> int | None:
+    row = aql_first(db, query, bind_vars, log=logger, what=what, quiet=quiet)
     return None if row is None else int(row)
 
 
-def _safe_collection_length(db: StandardDatabase, name: str) -> int | None:
+def _safe_collection_length(db: StandardDatabase, name: str, reads: _Reads = _NO_READS) -> int | None:
+    if reads.endpoints is not None:
+        query = "RETURN LENGTH(" + reads.head("e") + "RETURN 1)"
+        return _safe_count(db, query, {"@c": name, **reads.binds}, f"LENGTH({name})", quiet=True)
     return _safe_count(db, "RETURN LENGTH(@@c)", {"@c": name}, f"LENGTH({name})")
 
 
-def _safe_entity_count(db: StandardDatabase, mapping: PhysicalMapping, entity_type: str) -> int | None:
+def _safe_entity_count(
+    db: StandardDatabase, mapping: PhysicalMapping, entity_type: str, *, quiet: bool = False
+) -> int | None:
     """COLLECT WITH COUNT over the documents ``aql_entity_match`` matches for an entity.
 
     Returns ``None`` on any AQL failure or when the entity's mapping is incomplete
@@ -305,6 +334,7 @@ def _safe_entity_count(db: StandardDatabase, mapping: PhysicalMapping, entity_ty
         f"{match['query']} COLLECT WITH COUNT INTO c RETURN c",
         match["bind_vars"],
         f"entity count for {entity_type}",
+        quiet=quiet,
     )
 
 
@@ -313,6 +343,7 @@ def _safe_filtered_count(
     collection: str,
     type_field: Any,
     type_value: Any,
+    reads: _Reads = _NO_READS,
 ) -> int | None:
     """COLLECT WITH COUNT where ``d[type_field] == type_value`` (a ``GENERIC_WITH_TYPE``
     relationship's edges).
@@ -327,9 +358,10 @@ def _safe_filtered_count(
         return None
     return _safe_count(
         db,
-        "FOR d IN @@c FILTER d[@field] == @val COLLECT WITH COUNT INTO c RETURN c",
-        {"@c": collection, "field": type_field, "val": type_value},
+        reads.head("d") + "FILTER d[@field] == @val COLLECT WITH COUNT INTO c RETURN c",
+        {"@c": collection, "field": type_field, "val": type_value, **reads.binds},
         f"filtered COLLECT({collection}, {type_field}={type_value})",
+        quiet=reads.consent is not None,
     )
 
 

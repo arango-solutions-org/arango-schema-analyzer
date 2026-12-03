@@ -12,10 +12,13 @@ tested without one.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ._arango import aql_first
 from .defaults import FK_MAX_PROBES, FK_PROBE_SAMPLE_SIZE
+
+if TYPE_CHECKING:
+    from .consent import ConsentPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -117,8 +120,11 @@ class ArangoValueSampler:
         *,
         sample_size: int = FK_PROBE_SAMPLE_SIZE,
         max_probes: int = FK_MAX_PROBES,
+        consent: ConsentPolicy | None = None,
     ) -> None:
         self._db = db
+        # Issue #70: a probe never names a withheld collection or attribute.
+        self._consent = consent
         self._sample_size = sample_size
         self._max_probes = max_probes
         self.probes = 0
@@ -137,6 +143,11 @@ class ArangoValueSampler:
     ) -> float | None:
         if self.budget_exhausted:
             self.skipped += 1
+            return None
+        if self._consent is not None and not self._offered(
+            local_collection, local_field, foreign_collection, foreign_field
+        ):
+            # Not measured, at no budget: the engine keeps the name evidence alone.
             return None
 
         bind_vars = {
@@ -160,6 +171,7 @@ class ArangoValueSampler:
                 log=logger,
                 what=what,
                 level=logging.WARNING,
+                quiet=self._consent is not None,
             )
             if row is None:
                 return None
@@ -185,6 +197,16 @@ class ArangoValueSampler:
         if norm is not None and norm > exact:
             return Overlap(norm, normalized=True)
         return Overlap(exact, normalized=False)
+
+    def _offered(self, local: str, local_field: str, foreign: str, foreign_field: str) -> bool:
+        consent = self._consent
+        assert consent is not None
+        return (
+            consent.allows_collection(local)
+            and consent.allows_attribute(local, local_field)
+            and consent.allows_collection(foreign)
+            and (foreign_field in _IDENTITY_FIELDS or consent.allows_attribute(foreign, foreign_field))
+        )
 
     def status(self) -> dict[str, Any]:
         """Probe accounting for ``metadata.foreignKeyStatus``."""

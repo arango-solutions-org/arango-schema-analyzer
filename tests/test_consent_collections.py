@@ -22,7 +22,7 @@ from schema_analyzer.analyzer import AgenticSchemaAnalyzer
 from schema_analyzer.cache import AnalysisCache, FilesystemCache
 from schema_analyzer.consent import AMBIGUOUS, NOT_APPLIED, ConsentError, ConsentPolicy, load_consent
 from schema_analyzer.incremental import refresh_statistics
-from schema_analyzer.snapshot import _detect_edge_endpoints, _edge_endpoint_filter, snapshot_physical_schema
+from schema_analyzer.snapshot import _detect_edge_endpoints, _reads_for, snapshot_physical_schema
 from schema_analyzer.types import AnalysisResult
 
 DOCUMENT, EDGE = 2, 3
@@ -293,7 +293,7 @@ def test_document_lookups_behind_edges_are_filtered():
         "pays",
         rel_type_field="kind",
         doc_type_info={"accounts": ("type", {"Account"})},
-        edge_filter=_edge_endpoint_filter("e", EXCLUDE, OFFERED),
+        reads=_reads_for(EXCLUDE, "pays", True, OFFERED),
     )
     assert any("DOCUMENT(" in q for q, _ in db.queries)
     assert_never_named(db)
