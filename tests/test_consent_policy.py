@@ -185,6 +185,28 @@ def test_a_repeated_key_anywhere_is_refused():
     refused(raw)
 
 
+@pytest.mark.parametrize(
+    "scope",
+    [
+        # The same collection twice under columns: a reader keeping the last would drop secret_tax_id.
+        '{"columns": {"secret_accounts": ["secret_tax_id"], "secret_accounts": ["email"]}}',
+        '{"tables": ["secret_payroll"], "tables": []}',
+        '{"columns": {"secret_accounts": ["secret_tax_id"]}, "columns": {}}',
+    ],
+    ids=["collection-in-columns", "tables", "columns"],
+)
+def test_a_repeated_key_inside_a_scope_is_refused_before_a_policy_exists(scope, monkeypatch):
+    # Repeated keys are refused (deliberately stricter than CDF's json.loads; see the module
+    # docstring), at any depth, before any policy is built, naming nothing.
+    built = []
+    monkeypatch.setattr(consent, "ConsentPolicy", lambda **kw: built.append(kw))
+    raw = text(declaration()).replace('{"tables": ["secret_payroll"]}', scope)
+    assert scope in raw
+    error = refused(raw)
+    assert built == []
+    assert "secret" not in str(error)
+
+
 def test_an_unsupported_input_type_is_refused():
     refused(42)  # type: ignore[arg-type]
 
@@ -352,6 +374,16 @@ def test_duplicates_and_children_of_listed_parents_add_nothing():
         )
     )
     assert (noisy.tables, noisy.columns) == (plain.tables, plain.columns)
+
+
+def test_an_unknown_name_in_a_declaration_loads(monkeypatch):
+    # Provisional (U10): a declaration naming a collection or attribute the source does not
+    # have is not refused; reporting the name would itself be a trace. Loading touches no
+    # database, so the name is never queried either.
+    policy = load(declaration({"tables": ["no_such_collection"], "columns": {"no_such": ["no.such"]}}))
+    assert policy.allows_collection("accounts")
+    assert policy.allowed_collections(["accounts", "orders"]) == ["accounts", "orders"]
+    assert "no_such" not in repr(policy)
 
 
 def test_an_empty_scope_offers_everything():

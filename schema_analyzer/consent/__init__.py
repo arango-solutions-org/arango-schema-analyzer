@@ -19,6 +19,14 @@ touch. Names match the way contextual-data-fabric's admission matches them (case
 quotes stripped, a collection by its whole or last dotted part), so the analyzer never
 offers what admission would refuse. Refusals use fixed messages and never repeat a value
 from the declaration or the source.
+
+A known difference from contextual-data-fabric: this loader refuses a declaration that
+repeats a key in any JSON object (``"exclude"`` twice, or one collection twice under
+``"columns"``). contextual-data-fabric reads declarations with ``json.loads``, which keeps
+the last occurrence, so the same file can be refused here and admitted there. The refusal
+is deliberate and provisional: with a repeated key, the owner's intent is ambiguous, and
+which occurrence counts depends on the reader. Aligning the two repositories is still an
+open question for the declaration's owners (U12).
 """
 
 from __future__ import annotations
