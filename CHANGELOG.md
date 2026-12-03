@@ -3,6 +3,19 @@
 ## Unreleased
 
 ### Added
+- **The source-owner consent declaration schema is published here (issue #70).**
+  `consent_v1.schema.json` is the JSON Schema of the declaration contextual-data-fabric
+  ADR-0008 D1 defines: the collections and attributes a data-source owner does not offer
+  to the fabric. This library is its canonical publisher: contextual-data-fabric and
+  r2g-arango pin byte-identical copies from a release.
+  - **Where:** bundled at `schema_analyzer/consent/v1/consent_v1.schema.json`
+    (`schema_analyzer.consent.load_consent_schema_v1()`), and in the sdist at
+    `docs/consent/v1/`, beside `consent_policy_vectors.json`, the shared cases each
+    repository runs against its copy.
+  - **Content:** the same as contextual-data-fabric's interim copy, except `$id`
+    (`https://arangodb.com/schema-analyzer/consent/v1/consent_v1.schema.json`, as CSI's)
+    and `$comment`.
+  - **Schema only:** the analyzer does not apply a declaration yet.
 - **Foreign-key inference finds a target collection whose name has a prefix (issue #82).**
   `customer_id` used to find only a `customer` or `customers` collection, so collections
   named `dim_customer`, `old_hotels`/`new_hotels` or `v2_rooms` got no inferred references.

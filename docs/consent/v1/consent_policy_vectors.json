@@ -1,0 +1,216 @@
+{
+  "schemaVersion": "1",
+  "source": "contextual-data-fabric ADR-0008 D1 (amended by contextual-data-fabric#426) and the consent admission semantics of contextual-data-fabric#414",
+  "declarations": [
+    {
+      "name": "ADR-0008 D1 relational example",
+      "valid": true,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "postgresql:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-10-06",
+        "revision": 3,
+        "mode": "exclude",
+        "exclude": {"tables": ["payroll", "hr_reviews"], "columns": {"accounts": ["tax_id", "credit_limit"]}}
+      }
+    },
+    {
+      "name": "ArangoDB collections and dotted nested attributes",
+      "valid": true,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "mode": "exclude",
+        "exclude": {"tables": ["payroll", "reports_to"], "columns": {"accounts": ["tax_id", "address.street"]}}
+      }
+    },
+    {
+      "name": "mode defaults to exclude",
+      "valid": true,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "allow mode",
+      "valid": true,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 2,
+        "mode": "allow",
+        "allow": {"tables": ["products"], "columns": {"accounts": ["address.street"]}}
+      }
+    },
+    {
+      "name": "an empty scope excludes nothing",
+      "valid": true,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {}
+      }
+    },
+    {
+      "name": "missing owner",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "unknown consentVersion",
+      "valid": false,
+      "document": {
+        "consentVersion": "2",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "allow mode without an allow scope",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "mode": "allow",
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "exclude mode carrying an allow scope",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]},
+        "allow": {"tables": ["products"]}
+      }
+    },
+    {
+      "name": "unknown mode",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "mode": "hidden",
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "revision below 1",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 0,
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "decidedAt is not a date",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "23 November 2026",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "empty sourceId",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]}
+      }
+    },
+    {
+      "name": "empty collection name",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": [""]}
+      }
+    },
+    {
+      "name": "attributes not given as a list",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"columns": {"accounts": "tax_id"}}
+      }
+    },
+    {
+      "name": "unknown key in a scope",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"collections": ["payroll"]}
+      }
+    },
+    {
+      "name": "unknown top-level key",
+      "valid": false,
+      "document": {
+        "consentVersion": "1",
+        "sourceId": "arango:crm",
+        "owner": "crm data owners",
+        "decidedAt": "2026-11-23",
+        "revision": 1,
+        "exclude": {"tables": ["payroll"]},
+        "sealed": true
+      }
+    }
+  ]
+}

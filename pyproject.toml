@@ -136,6 +136,7 @@ only-include = [
   "schema_analyzer",
   "docs/tool-contract",
   "docs/csi",
+  "docs/consent",
   "README.md",
   "CHANGELOG.md",
   "CONTRIBUTING.md",
