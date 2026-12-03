@@ -59,7 +59,9 @@ The tool is designed to be callable via:
   default; when two names would become one (`user` and `users`, or `account_id`
   and `accountId`) the request fails with `INVALID_REQUEST` naming them. Resolve it
   with `outputOptions.csiEntityOverrides` / `csiPropertyOverrides` (raw name →
-  name to use), or keep the raw names with `outputOptions.csiOwlNaming: false`
+  name to use, itself a PascalCase entity or lowerCamel property name), or keep the
+  raw names with `outputOptions.csiOwlNaming: false`, which cannot be combined with
+  overrides
 
 ## Request / Response
 

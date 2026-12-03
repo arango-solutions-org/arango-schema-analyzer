@@ -233,13 +233,13 @@
           "type": "object",
           "maxProperties": 50000,
           "additionalProperties": { "type": "string", "minLength": 1 },
-          "description": "For the csi operation with OWL naming: raw entity name -> the conceptual name to use instead of the derived one (e.g. {\"users\": \"UserAccount\"}). Resolves an entity naming clash."
+          "description": "For the csi operation with OWL naming: raw entity name -> the conceptual name to use instead of the derived one (e.g. {\"users\": \"UserAccount\"}). Each value must be PascalCase (^[A-Z][A-Za-z0-9]*$). Resolves an entity naming clash. Not allowed with csiOwlNaming false."
         },
         "csiPropertyOverrides": {
           "type": "object",
           "maxProperties": 50000,
           "additionalProperties": { "type": "string", "minLength": 1 },
-          "description": "For the csi operation with OWL naming: raw property or relationship name -> the conceptual name to use instead of the derived one (e.g. {\"account_id\": \"legacyAccountId\"}). Applies to every entity's properties and to relationship types. Resolves a property or relationship naming clash."
+          "description": "For the csi operation with OWL naming: raw property or relationship name -> the conceptual name to use instead of the derived one (e.g. {\"account_id\": \"legacyAccountId\"}). Applies to every entity's properties and to relationship types. Each value must be lowerCamel (^[a-z][A-Za-z0-9]*$). Resolves a property or relationship naming clash. Not allowed with csiOwlNaming false."
         }
       }
     },

@@ -39,8 +39,9 @@ Operation = Literal["analyze", "snapshot", "export", "docs", "owl", "diff", "res
 
 # A naming clash names the request fields a contract caller can set, not to_csi's arguments.
 _CSI_OPTION_NAMES = {
-    "entity_overrides": "set outputOptions.csiEntityOverrides",
-    "property_overrides": "set outputOptions.csiPropertyOverrides",
+    "how": "set",
+    "entity_overrides": "outputOptions.csiEntityOverrides",
+    "property_overrides": "outputOptions.csiPropertyOverrides",
     "owl_naming": "outputOptions.csiOwlNaming=false",
 }
 

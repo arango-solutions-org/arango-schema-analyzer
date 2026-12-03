@@ -73,7 +73,12 @@
   `validate_csi` passed the result.
   - **Now:** `apply_owl_naming` (and so `to_csi` with the default `owl_naming=True`)
     raises `INVALID_REQUEST` naming the raw names that clash, for entities, properties of
-    one entity, and relationships. `entity_overrides` / `property_overrides` resolve it.
+    one entity, and relationships. A rename onto a name that only the physical mapping
+    has (a mapped property or entity with no conceptual counterpart) is refused the same
+    way. `entity_overrides` / `property_overrides` resolve it.
+  - An override value that is not itself a CC-12 name (`"bad name"`, `user_label` for an
+    entity) is refused, since the document would fail `validate_csi`. Overrides together
+    with `owl_naming=False` are refused instead of silently ignored.
   - **Tool contract:** the `csi` operation takes the same choices as
     `outputOptions.csiOwlNaming`, `csiEntityOverrides` and `csiPropertyOverrides`, and its
     clash error names those fields, so a contract or MCP caller can resolve a clash
