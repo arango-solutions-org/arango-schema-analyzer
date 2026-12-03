@@ -223,6 +223,23 @@
           "type": "string",
           "pattern": "^https?://[^\\s?#]+$",
           "description": "For the csi operation: the namespace of this one published CSI document (e.g. https://example.com/csi/postgresql-crm). Every mapping entry gets a mapping id under it and the mapping is also written as physicalMapping. Use a distinct URI per published document; two documents under one URI mint the same ids. Omitted: the document carries no ids, as before."
+        },
+        "csiOwlNaming": {
+          "type": "boolean",
+          "default": true,
+          "description": "For the csi operation: rename conceptual names to OWL form (entities PascalCase singular, properties and relationships lowerCamel). When two different names would become one, the request fails with INVALID_REQUEST naming them; set csiEntityOverrides / csiPropertyOverrides, or false here to keep the raw names (the document then fails CC-12 validation wherever a raw name does not conform)."
+        },
+        "csiEntityOverrides": {
+          "type": "object",
+          "maxProperties": 50000,
+          "additionalProperties": { "type": "string", "minLength": 1 },
+          "description": "For the csi operation with OWL naming: raw entity name -> the conceptual name to use instead of the derived one (e.g. {\"users\": \"UserAccount\"}). Each value must be PascalCase (^[A-Z][A-Za-z0-9]*$). Resolves an entity naming clash. Not allowed with csiOwlNaming false."
+        },
+        "csiPropertyOverrides": {
+          "type": "object",
+          "maxProperties": 50000,
+          "additionalProperties": { "type": "string", "minLength": 1 },
+          "description": "For the csi operation with OWL naming: raw property or relationship name -> the conceptual name to use instead of the derived one (e.g. {\"account_id\": \"legacyAccountId\"}). Applies to every entity's properties and to relationship types. Each value must be lowerCamel (^_*[a-z][A-Za-z0-9]*$; leading underscores keep a system field's). Resolves a property or relationship naming clash. Not allowed with csiOwlNaming false."
         }
       }
     },

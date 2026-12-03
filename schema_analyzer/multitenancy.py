@@ -52,23 +52,11 @@ from .utils import entity_property_names
 
 logger = logging.getLogger(__name__)
 
-# Pre-compile the default tenant-collection naming patterns once at import
-# time so ``_detect_collection_per_tenant`` does not pay re.compile() cost
-# on every call. Callers passing a custom ``patterns`` tuple still get
-# per-call compilation (rare path).
+# Compiled once at import time so ``_detect_collection_per_tenant`` does not
+# recompile on every call.
 _DEFAULT_TENANT_COLLECTION_PATTERNS_COMPILED: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p) for p in TENANT_COLLECTION_NAMING_PATTERNS
 )
-
-MultitenancyStyle = Literal[
-    "none",
-    "disjoint_smartgraph",
-    "shard_key",
-    "discriminator_field",
-    "collection_per_tenant",
-    "database_per_tenant",
-    "unknown_single_db",
-]
 
 MultitenancyStatus = Literal["ok", "degraded"]
 
@@ -203,10 +191,7 @@ def _detect_disjoint_smartgraph(
     }
 
 
-def _detect_shard_key(
-    snapshot: dict[str, Any],
-    user_cols: list[dict[str, Any]],
-) -> dict[str, Any] | None:
+def _detect_shard_key(user_cols: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Style 2: a tenant-like field is the shard key on multiple collections.
 
     Triggers when at least two user collections share a shard-key list
@@ -368,11 +353,7 @@ def _detect_discriminator_field(
     }
 
 
-def _detect_collection_per_tenant(
-    user_cols: list[dict[str, Any]],
-    *,
-    patterns: tuple[str, ...] = TENANT_COLLECTION_NAMING_PATTERNS,
-) -> dict[str, Any] | None:
+def _detect_collection_per_tenant(user_cols: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Style 4: ``<base>__<tenant>`` (or ``<tenant>_<base>``) naming.
 
     Triggers when at least two distinct tenant values cluster against
@@ -383,10 +364,7 @@ def _detect_collection_per_tenant(
     """
     if len(user_cols) < 2:
         return None
-    if patterns is TENANT_COLLECTION_NAMING_PATTERNS:
-        compiled: list[re.Pattern[str]] = list(_DEFAULT_TENANT_COLLECTION_PATTERNS_COMPILED)
-    else:
-        compiled = [re.compile(p) for p in patterns]
+    compiled = _DEFAULT_TENANT_COLLECTION_PATTERNS_COMPILED
 
     by_tenant: dict[str, set[str]] = {}
     by_base: dict[str, set[str]] = {}
@@ -423,11 +401,7 @@ def _detect_collection_per_tenant(
     }
 
 
-def _detect_database_per_tenant_hint(
-    snapshot: dict[str, Any],
-    *,
-    patterns: tuple[str, ...] = TENANT_DATABASE_NAMING_PATTERNS,
-) -> dict[str, Any] | None:
+def _detect_database_per_tenant_hint(snapshot: dict[str, Any]) -> dict[str, Any] | None:
     """Style 5: lone-snapshot hint that THIS database is one tenant.
 
     A single-database snapshot cannot prove ``database_per_tenant``
@@ -442,7 +416,7 @@ def _detect_database_per_tenant_hint(
     name = db.get("name")
     if not isinstance(name, str) or not name:
         return None
-    for rx in patterns:
+    for rx in TENANT_DATABASE_NAMING_PATTERNS:
         if re.match(rx, name):
             return {
                 "style": "unknown_single_db",
@@ -512,7 +486,7 @@ def classify_multitenancy(
 
     detectors: list[dict[str, Any] | None] = [
         _detect_disjoint_smartgraph(sharding_profile),
-        _detect_shard_key(snapshot, user_cols),
+        _detect_shard_key(user_cols),
         _detect_discriminator_field(
             data,
             user_cols,
@@ -554,6 +528,5 @@ def classify_multitenancy(
 
 __all__ = [
     "MultitenancyStatus",
-    "MultitenancyStyle",
     "classify_multitenancy",
 ]

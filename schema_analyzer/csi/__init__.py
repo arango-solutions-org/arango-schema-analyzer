@@ -188,11 +188,13 @@ def _to_csi(
     property_overrides: dict[str, str] | None = None,
     publisher_uri: str | None = None,
     publisher_field: str = "publisher_uri",
+    option_names: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """:func:`to_csi`, naming the publisher URI as ``publisher_field`` in its errors.
 
     The tool passes ``outputOptions.csiPublisherUri`` so a caller is pointed at the
-    field they set.
+    field they set, and ``option_names`` (see :func:`.naming.apply_owl_naming`) so a
+    naming clash names the request fields that resolve it.
     """
     data = normalize_analysis_dict(analysis)
     conceptual = data.get("conceptualSchema")
@@ -236,10 +238,26 @@ def _to_csi(
             publisher_uri=publisher_uri,
         ),
     }
+    if not owl_naming and (entity_overrides or property_overrides):
+        from .naming import PYTHON_OPTION_NAMES
+
+        names = {**PYTHON_OPTION_NAMES, **(option_names or {})}
+        set_overrides = {"entity_overrides": entity_overrides, "property_overrides": property_overrides}
+        given = " and ".join(names[k] for k, v in set_overrides.items() if v)
+        raise SchemaAnalyzerError(
+            f"OWL naming is off ({names['owl_naming']}), so {given} would be ignored; "
+            "remove the overrides or the switch",
+            code="INVALID_REQUEST",
+        )
     if owl_naming:
         from .naming import apply_owl_naming
 
-        doc = apply_owl_naming(doc, entity_overrides=entity_overrides, property_overrides=property_overrides)
+        doc = apply_owl_naming(
+            doc,
+            entity_overrides=entity_overrides,
+            property_overrides=property_overrides,
+            option_names=option_names,
+        )
     doc = _lift_attribute_references(doc)
     doc = _settle_property_mappings(doc, metadata if isinstance(metadata, dict) else {})
     if publisher_uri:
