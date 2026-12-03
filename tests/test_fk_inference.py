@@ -102,6 +102,285 @@ def test_no_self_reference():
     assert not any(r.collection == "Album" and r.foreign_collection == "Album" for r in infer_foreign_keys(shapes))
 
 
+# ── collection-name prefixes (RSA #79, ported) ───────────────────────────────
+
+
+def _shapes(**fields_by_collection: dict[str, str]) -> dict[str, CollectionShape]:
+    return {
+        name: CollectionShape(name=name, fields={"_key": "string", **fields})
+        for name, fields in fields_by_collection.items()
+    }
+
+
+def test_star_schema_dimension_is_found():
+    results = infer_foreign_keys(_shapes(dim_customer={}, fact_sales={"customer_id": "string"}))
+    assert _pairs(results) == {("fact_sales", "customer_id", "dim_customer")}
+    assert "collection-name prefix 'dim'" in results[0].evidence[0]
+
+
+def test_prefix_match_scores_below_the_same_exact_match():
+    exact = infer_foreign_keys(_shapes(customers={}, orders={"customer_id": "string"}))
+    prefixed = infer_foreign_keys(_shapes(dim_customers={}, orders={"customer_id": "string"}))
+    assert prefixed[0].confidence == pytest.approx(exact[0].confidence - 0.1)
+
+
+def test_a_copy_refers_within_itself():
+    shapes = _shapes(OLD_HOTELS={}, NEW_HOTELS={}, OLD_ROOMS={"hotel_id": "string"}, NEW_ROOMS={"hotel_id": "string"})
+    assert _pairs(infer_foreign_keys(shapes)) == {
+        ("OLD_ROOMS", "hotel_id", "OLD_HOTELS"),
+        ("NEW_ROOMS", "hotel_id", "NEW_HOTELS"),
+    }
+
+
+def test_numbered_copies_are_prefixes_too():
+    shapes = _shapes(v1_hotels={}, v2_hotels={}, v2_rooms={"hotel_id": "string"})
+    assert _pairs(infer_foreign_keys(shapes)) == {("v2_rooms", "hotel_id", "v2_hotels")}
+
+
+def test_an_unprefixed_source_gets_every_copy_since_nothing_says_which():
+    shapes = _shapes(old_hotels={}, new_hotels={}, bookings={"hotel_id": "string"})
+    assert _pairs(infer_foreign_keys(shapes)) == {
+        ("bookings", "hotel_id", "old_hotels"),
+        ("bookings", "hotel_id", "new_hotels"),
+    }
+
+
+def test_a_fact_collection_means_the_dimension_not_the_staging_copy():
+    shapes = _shapes(
+        dim_customer={},
+        stg_customer={},
+        fact_sales={"customer_id": "string"},
+        stg_orders={"customer_id": "string"},
+    )
+    assert _pairs(infer_foreign_keys(shapes)) == {
+        ("fact_sales", "customer_id", "dim_customer"),
+        ("stg_orders", "customer_id", "stg_customer"),
+    }
+
+
+def test_a_copy_without_its_own_twin_uses_the_one_there_is():
+    shapes = _shapes(new_hotels={}, old_rooms={"hotel_id": "string"})
+    assert _pairs(infer_foreign_keys(shapes)) == {("old_rooms", "hotel_id", "new_hotels")}
+
+
+def test_an_exact_name_still_wins_over_a_prefixed_one():
+    shapes = _shapes(customers={}, stg_customers={}, orders={"customer_id": "string"})
+    assert _pairs(infer_foreign_keys(shapes)) == {("orders", "customer_id", "customers")}
+
+
+def test_an_ordinary_first_word_is_not_a_prefix():
+    # `order_products` is not an `order_` copy of `products`.
+    shapes = _shapes(order_products={}, order_items={"product_id": "string"})
+    assert infer_foreign_keys(shapes) == []
+
+
+def test_type_check_still_applies_to_a_prefixed_target():
+    # ARANGO: `_key` targets skip the type check (keys are always strings), so this needs a
+    # typed natural key. `customer_code` → `dim_customer.code` through the {prefix}_{key}
+    # pattern; the integer control proves the boolean is rejected by type, not by name.
+    def shapes(local_type: str) -> dict[str, CollectionShape]:
+        return {
+            "dim_customer": CollectionShape(
+                name="dim_customer", fields={"_key": "string", "code": "integer"}, key_fields=["code"]
+            ),
+            "fact_sales": CollectionShape(name="fact_sales", fields={"_key": "string", "customer_code": local_type}),
+        }
+
+    assert _pairs(infer_foreign_keys(shapes("integer"))) == {("fact_sales", "customer_code", "dim_customer")}
+    assert infer_foreign_keys(shapes("boolean")) == []
+
+
+# ARANGO: camelCase / PascalCase collection names carry the prefix without an underscore.
+
+
+@pytest.mark.parametrize(
+    "target, source",
+    [
+        ("dimCustomer", "factSales"),
+        ("DimCustomer", "FactSales"),
+        ("tblCustomer", "tblOrders"),
+        ("dimCustomerAccount", "factSales"),  # split after `dim`, not at the last capital
+    ],
+)
+def test_camel_case_prefixes_are_recognised(target, source):
+    field_name = "customerAccountId" if target.endswith("Account") else "customerId"
+    shapes = _shapes(**{target: {}, source: {field_name: "string"}})
+    assert _pairs(infer_foreign_keys(shapes)) == {(source, field_name, target)}
+
+
+@pytest.mark.parametrize("target", ["newsItems", "NEWSLETTERS", "dimension", "Newcomers", "OLDHotels"])
+def test_names_that_only_start_like_a_prefix_are_not_split(target):
+    from schema_analyzer.fk_inference import _collection_name_prefix
+
+    assert _collection_name_prefix(target) is None
+
+
+def test_a_pascal_case_version_prefix_splits_at_its_digit():
+    # `V2` holds no lower-case letter, but the digit already ends it — unlike `OLDHotels`,
+    # where nothing in the capitals says where the prefix stops (PR #83 review).
+    shapes = _shapes(V1Hotels={}, V2Hotels={}, V2Rooms={"hotelId": "string"})
+    assert _pairs(infer_foreign_keys(shapes)) == {("V2Rooms", "hotelId", "V2Hotels")}
+
+
+# ── copies of one schema (RSA #81, ported) ───────────────────────────────────
+
+
+def _keyed(name: str, key: str, **extra: str) -> CollectionShape:
+    """A collection identified by a natural key, as one landed from a relational source."""
+    return CollectionShape(name=name, fields={"_key": "string", key: "integer", **extra}, key_fields=[key])
+
+
+def _with_fields(name: str, **fields: str) -> CollectionShape:
+    return CollectionShape(name=name, fields={"_key": "string", **fields})
+
+
+def _shape_map(*shapes: CollectionShape) -> dict[str, CollectionShape]:
+    return {s.name: s for s in shapes}
+
+
+def test_a_key_name_match_stays_in_its_own_copy():
+    # `old_payment.rental_id` matches the key of both rental collections by name.
+    shapes = _shape_map(
+        _keyed("old_rental", "rental_id"),
+        _keyed("new_rental", "rental_id"),
+        _with_fields("old_payment", rental_id="integer"),
+    )
+    assert _pairs(infer_foreign_keys(shapes)) == {("old_payment", "rental_id", "old_rental")}
+
+
+def test_camel_case_copies_stay_in_their_own_copy():
+    shapes = _shape_map(
+        _keyed("oldRental", "rentalId"),
+        _keyed("newRental", "rentalId"),
+        _with_fields("oldPayment", rentalId="integer"),
+    )
+    assert _pairs(infer_foreign_keys(shapes)) == {("oldPayment", "rentalId", "oldRental")}
+
+
+def test_pipeline_layers_are_copies():
+    shapes = _shape_map(
+        _keyed("raw_rental", "rental_id"),
+        _keyed("stg_rental", "rental_id"),
+        _with_fields("stg_payment", rental_id="integer"),
+    )
+    assert _pairs(infer_foreign_keys(shapes)) == {("stg_payment", "rental_id", "stg_rental")}
+
+
+def test_a_shared_collection_stays_open_to_every_copy():
+    shapes = _shape_map(
+        _keyed("store", "store_id"),
+        _with_fields("old_staff", store_id="integer"),
+        _with_fields("new_staff", store_id="integer"),
+    )
+    assert _pairs(infer_foreign_keys(shapes)) == {
+        ("old_staff", "store_id", "store"),
+        ("new_staff", "store_id", "store"),
+    }
+
+
+def test_the_other_copys_collection_is_used_when_this_copy_has_none():
+    shapes = _shape_map(_keyed("new_rental", "rental_id"), _with_fields("old_payment", rental_id="integer"))
+    assert _pairs(infer_foreign_keys(shapes)) == {("old_payment", "rental_id", "new_rental")}
+
+
+def test_a_role_prefix_is_not_a_copy():
+    shapes = _shape_map(_keyed("dim_order", "order_key"), _with_fields("fact_order", order_key="integer"))
+    assert _pairs(infer_foreign_keys(shapes)) == {("fact_order", "order_key", "dim_order")}
+
+
+def test_role_prefixes_never_filter_each_other():
+    # Were `fact_` a copy, `fact_customer` holding the key would push out `dim_customer`.
+    shapes = _shape_map(
+        _keyed("dim_customer", "customer_code"),
+        _keyed("fact_customer", "customer_code"),
+        _with_fields("fact_sales", customer_code="integer"),
+    )
+    assert ("fact_sales", "customer_code", "dim_customer") in _pairs(infer_foreign_keys(shapes))
+
+
+def test_a_shared_collection_survives_beside_the_own_copy_match():
+    # Only the *other copy's* match is dropped; a collection outside every copy stays.
+    shapes = _shape_map(
+        _keyed("old_rental", "rental_id"),
+        _keyed("new_rental", "rental_id"),
+        _keyed("rental_archive", "rental_id"),
+        _with_fields("old_payment", rental_id="integer"),
+    )
+    found = {foreign for _, _, foreign in _pairs(infer_foreign_keys(shapes))}
+    assert "rental_archive" in found and "old_rental" in found
+    assert "new_rental" not in found
+
+
+# A migration mapping collection names the other copy on purpose (RSA PR #84 review).
+
+
+def test_a_field_naming_the_other_copys_collection_keeps_its_link():
+    shapes = _shape_map(
+        _with_fields("old_hotels"),
+        _with_fields("new_hotels"),
+        _with_fields("new_hotel_xref", old_hotel_id="string", new_hotel_id="string"),
+    )
+    assert _pairs(infer_foreign_keys(shapes)) == {
+        ("new_hotel_xref", "old_hotel_id", "old_hotels"),
+        ("new_hotel_xref", "new_hotel_id", "new_hotels"),
+    }
+
+
+def test_a_key_only_the_other_copy_has_keeps_its_link():
+    shapes = _shape_map(
+        _keyed("old_hotels", "old_hotel_code"),
+        _keyed("new_hotels", "new_hotel_code"),
+        _with_fields("new_hotel_xref", old_hotel_code="integer", new_hotel_code="integer"),
+    )
+    assert _pairs(infer_foreign_keys(shapes)) == {
+        ("new_hotel_xref", "old_hotel_code", "old_hotels"),
+        ("new_hotel_xref", "new_hotel_code", "new_hotels"),
+    }
+
+
+def test_a_composite_stays_within_its_own_copy():
+    # ARANGO: composites fold single-field candidates, so they inherit the rule.
+    shapes = _shape_map(
+        _with_fields("old_artist"),
+        _with_fields("new_artist"),
+        _with_fields("old_album", ArtistId="string", artist_id="string"),
+    )
+    composite = {(r.collection, r.foreign_collection) for r in infer_foreign_keys(shapes) if r.method == "composite"}
+    assert composite == {("old_album", "old_artist")}
+
+
+def test_a_composite_mapping_to_the_other_copy_keeps_its_link():
+    # Both fields name `old_artist` outright, so their composite crosses copies on purpose,
+    # as a migration mapping does (PR #85 review). RSA's two composite-twin tests have no
+    # port: a twin needs a multi-column key target, and this engine targets single keys.
+    shapes = _shape_map(
+        _with_fields("old_artist"),
+        _with_fields("new_artist"),
+        _with_fields("new_album_map", old_artist_id="string", oldArtistId="string"),
+    )
+    composite = {(r.collection, r.foreign_collection) for r in infer_foreign_keys(shapes) if r.method == "composite"}
+    assert composite == {("new_album_map", "old_artist")}
+
+
+def test_an_id_shaped_value_naming_the_other_copy_is_followed():
+    # ARANGO: `new_rental/1` states the target; the copy rule is about names, not data.
+    shapes = _shape_map(
+        _with_fields("old_rental"),
+        _with_fields("new_rental"),
+        _with_fields("old_payment", migrated_from="string"),
+    )
+    shapes["old_payment"].sample_values["migrated_from"] = ["new_rental/1", "new_rental/2", "new_rental/3"]
+    match = next(r for r in infer_foreign_keys(shapes) if r.fields == ["migrated_from"])
+    assert (match.method, match.foreign_collection) == ("id_shape", "new_rental")
+
+
+def test_every_collection_name_prefix_is_either_a_copy_or_a_role():
+    from schema_analyzer import fk_inference as fk
+
+    assert fk._COPY_PREFIXES | fk._ROLE_PREFIXES == fk._COLLECTION_NAME_PREFIXES
+    assert not fk._COPY_PREFIXES & fk._ROLE_PREFIXES
+
+
 def test_incompatible_types_are_rejected():
     """Only against a real target field — `_key` is exempt (see the B3 regressions below)."""
     shapes = chinook()

@@ -37,6 +37,14 @@ logger = logging.getLogger(__name__)
 
 Operation = Literal["analyze", "snapshot", "export", "docs", "owl", "diff", "resolve", "csi"]
 
+# A naming clash names the request fields a contract caller can set, not to_csi's arguments.
+_CSI_OPTION_NAMES = {
+    "how": "set",
+    "entity_overrides": "outputOptions.csiEntityOverrides",
+    "property_overrides": "outputOptions.csiPropertyOverrides",
+    "owl_naming": "outputOptions.csiOwlNaming=false",
+}
+
 
 def _library_version() -> str:
     try:
@@ -386,6 +394,10 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
                         analysis_in,
                         publisher_uri=output_options.get("csiPublisherUri"),
                         publisher_field="outputOptions.csiPublisherUri",
+                        owl_naming=output_options.get("csiOwlNaming", True),
+                        entity_overrides=output_options.get("csiEntityOverrides"),
+                        property_overrides=output_options.get("csiPropertyOverrides"),
+                        option_names=_CSI_OPTION_NAMES,
                     )
                 },
                 tooling=_tooling_block(analysis=analysis_in, snapshot=None),

@@ -55,12 +55,18 @@ The tool is designed to be callable via:
   round trip, and not across a fresh analysis that renames an entity or property
   (carrying ids across a rename is issue #52). To move a document to a new
   publisher on purpose, remove its mapping ids and `metadata.publisherUri`, then
-  supply the new `csiPublisherUri`. A relational `columns[]` entry may carry
-  `property`, the key in the sibling `properties` the column feeds (see the PRD);
-  it is passed through as given, never inferred, and the request fails with
-  `INVALID_REQUEST` when it is not a non-empty string naming such a key, when a
-  second column of the mapping names the same key, or when OWL naming would give
-  two properties of one entity the same name
+  supply the new `csiPublisherUri`. Conceptual names are put in OWL form by
+  default; when two names would become one (`user` and `users`, or `account_id`
+  and `accountId`) the request fails with `INVALID_REQUEST` naming them. Resolve it
+  with `outputOptions.csiEntityOverrides` / `csiPropertyOverrides` (raw name →
+  name to use, itself a PascalCase entity or lowerCamel property name), or keep the
+  raw names with `outputOptions.csiOwlNaming: false`, which cannot be combined with
+  overrides; the document then fails CC-12 validation wherever a raw name does not
+  conform. A relational `columns[]` entry may carry `property`, the key in the
+  sibling `properties` the column feeds (see the PRD); it is passed through as
+  given, never inferred, follows that key through OWL renames, and the request
+  fails with `INVALID_REQUEST` when it is not a non-empty string naming such a key
+  or when a second column of the mapping names the same key
 
 ## Request / Response
 

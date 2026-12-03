@@ -120,7 +120,7 @@ def test_to_csi_refuses_to_write_a_malformed_reference(kind, name, bad):
     assert err.value.code == "INVALID_REQUEST"
 
 
-def _tool_csi(analysis: dict[str, Any]) -> dict[str, Any]:
+def _tool_csi(analysis: dict[str, Any], output_options: dict[str, Any] | None = None) -> dict[str, Any]:
     # The tool's request schema requires analysis metadata, unlike to_csi.
     analysis["metadata"] = {
         "confidence": 0.9,
@@ -129,7 +129,10 @@ def _tool_csi(analysis: dict[str, Any]) -> dict[str, Any]:
         "detectedPatterns": [],
         "analysisCompletedAt": "2026-11-18T00:00:00Z",
     }
-    return run_tool({"contractVersion": "1", "operation": "csi", "input": {"analysis": analysis}})
+    request: dict[str, Any] = {"contractVersion": "1", "operation": "csi", "input": {"analysis": analysis}}
+    if output_options:
+        request["outputOptions"] = output_options
+    return run_tool(request)
 
 
 def test_the_tool_passes_a_valid_reference_through():
@@ -282,14 +285,24 @@ def test_owl_naming_refuses_two_properties_merging_into_one_name(publisher):
     with pytest.raises(SchemaAnalyzerError) as err:
         to_csi(_colliding_analysis(), publisher_uri=publisher)
     assert err.value.code == "INVALID_REQUEST"
-    assert "'full_name' and 'FullName'" in str(err.value) and "'fullName'" in str(err.value)
+    assert "property names on 'Customer': 'FullName', 'full_name' all become 'fullName'" in str(err.value)
 
 
 def test_the_tool_refuses_a_naming_collision():
     resp = _tool_csi(_colliding_analysis())
     assert validate_response_v1(resp) == []
     assert resp["error"]["code"] == "INVALID_REQUEST"
-    assert "same name 'fullName'" in resp["error"]["message"]
+    message = resp["error"]["message"]
+    assert "'FullName', 'full_name' all become 'fullName'" in message
+    assert "outputOptions.csiPropertyOverrides" in message and "outputOptions.csiOwlNaming=false" in message
+    assert "property_overrides" not in message and "owl_naming=False" not in message
+
+
+def test_a_tool_override_resolves_a_naming_collision():
+    resp = _tool_csi(_colliding_analysis(), {"csiPropertyOverrides": {"FullName": "fullNameAlt"}})
+    assert resp["ok"] is True, resp
+    spec = resp["result"]["csi"]["arangoPhysicalMapping"]["entities"]["Customer"]
+    assert [c.get("property") for c in spec["columns"]] == ["fullName", "email", None, "fullNameAlt"]
 
 
 def test_an_override_resolves_a_naming_collision():
@@ -301,9 +314,40 @@ def test_an_override_resolves_a_naming_collision():
     assert validate_csi(doc) == []
 
 
+def test_an_override_keeps_property_ids_and_references_in_step():
+    doc = to_csi(_colliding_analysis(), property_overrides={"FullName": "fullNameAlt"}, publisher_uri=BASE)
+    spec = doc["arangoPhysicalMapping"]["entities"]["Customer"]
+    refs = [c["property"] for c in spec["columns"] if "property" in c]
+    assert set(refs) <= set(spec["propertyIds"]) == set(spec["properties"])
+    assert validate_csi(doc) == []
+
+
+def test_a_rename_onto_a_mapping_only_property_with_a_reference_is_refused():
+    # "fullName" is mapped (and referenced) but not conceptual; full_name renaming onto it would drop it.
+    analysis = _analysis()
+    spec = analysis["physicalMapping"]["entities"]["Customer"]
+    spec["properties"]["fullName"] = {"field": "fn2"}
+    spec["columns"].append({"name": "fn2_col", "sqlType": "text", "property": "fullName"})
+    with pytest.raises(SchemaAnalyzerError, match=r"mapped property names on 'Customer'") as err:
+        to_csi(analysis)
+    assert err.value.code == "INVALID_REQUEST"
+
+
 def test_raw_naming_keeps_distinct_properties_apart():
     doc = to_csi(_colliding_analysis(), owl_naming=False)
+    assert [c.get("property") for c in _columns(doc, "entities", "Customer")] == [
+        "full_name",
+        "email",
+        None,
+        "FullName",
+    ]
     assert validate_csi(doc, naming=False) == []
+
+
+def test_raw_naming_refuses_overrides_as_main_does():
+    with pytest.raises(SchemaAnalyzerError, match=r"is off \(owl_naming=False\)") as err:
+        to_csi(_colliding_analysis(), owl_naming=False, property_overrides={"FullName": "fullNameAlt"})
+    assert err.value.code == "INVALID_REQUEST"
 
 
 def test_a_document_without_references_is_unchanged_and_valid():

@@ -601,6 +601,13 @@ property records its stored realization at
 value inside a nested object), so a transpiler can
 resolve conceptual → physical names. `validate_csi` enforces the naming contract
 unless `naming=False`, and `to_csi` accepts override maps for irregular singulars.
+When two different names would become one (entities `user` and `users` → `User`,
+properties `account_id` and `accountId` → `accountId`, likewise relationships and
+mapping-only keys), `to_csi` raises `INVALID_REQUEST` naming them and the options that
+resolve it (`entity_overrides` / `property_overrides`, or `owl_naming=False`; through
+the tool, `outputOptions.csiEntityOverrides` / `csiPropertyOverrides` /
+`csiOwlNaming`), rather than drop one. Override values must themselves be CC-12 names,
+and overrides cannot be combined with `owl_naming=False`.
 **Implementation**: `csi/naming.py` (`apply_owl_naming`), `csi/__init__.py`
 (`to_csi` / `validate_csi`).
 
@@ -691,9 +698,10 @@ property, and omits it for a computed, multi-source or otherwise ambiguous value
 never infers the link from `field` equal to the column name. `to_csi` passes `property`
 through and never fills it in. `validate_csi` refuses, and `to_csi` raises
 `INVALID_REQUEST` for, a `property` naming no key in `properties` or one another column
-of the mapping already names; `to_csi` also refuses, with `INVALID_REQUEST`, OWL naming
-that would give two properties of one entity the same name (`full_name`, `FullName` →
-`fullName`) rather than keep one and point both columns at it. This is the shared
+of the mapping already names. OWL naming that would give two properties of one entity
+the same name (`full_name`, `FullName` → `fullName`) is refused by the CC-12 name-clash
+rule above, before any rename reaches the mapping or its columns, so two columns are never
+pointed at one surviving property. This is the shared
 contract for RSA and r2g `export-csi`, which emit it in their own repositories and never
 infer it from names; r2g's schema copy follows a release. Confirmed by the maintainer on
 PR #81: the field is `property`, it names a key of the sibling `properties`, its identity

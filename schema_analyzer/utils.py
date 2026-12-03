@@ -181,6 +181,28 @@ def collections_by_name(snapshot: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
+def mapping_collection_names(physical_mapping: Any) -> list[str]:
+    """Every non-empty collection name a physical mapping references, one per entry, in order.
+
+    Entities give ``collectionName``; relationships give ``edgeCollectionName``, else the
+    pre-#6 ``collectionName``. A collection shared by several entries appears once per entry.
+    """
+    if not isinstance(physical_mapping, dict):
+        return []
+    names: list[str] = []
+    sections = (("entities", ("collectionName",)), ("relationships", ("edgeCollectionName", "collectionName")))
+    for section, keys in sections:
+        entries = physical_mapping.get(section)
+        if not isinstance(entries, dict):
+            continue
+        for entry in entries.values():
+            if isinstance(entry, dict):
+                col = next((entry[k] for k in keys if entry.get(k)), None)
+                if isinstance(col, str):
+                    names.append(col)
+    return names
+
+
 def meta_get(meta: Any, *keys: str) -> Any:
     """The first non-``None`` value of ``keys`` in ``meta``, else ``None``.
 

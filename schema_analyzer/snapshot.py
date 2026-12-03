@@ -612,10 +612,6 @@ def _detect_edge_endpoints(
 
 def _omit_samples(snapshot: dict[str, Any]) -> dict[str, Any]:
     clone = {**snapshot}
-    # generated_at is intentionally excluded from fingerprints/caching because it is time-varying
-    # and does not represent the underlying physical schema.
-    if "generated_at" in clone:
-        clone["generated_at"] = None
     cols = []
     for c in clone.get("collections", []) or []:
         if not isinstance(c, dict):
@@ -629,7 +625,8 @@ def _omit_samples(snapshot: dict[str, Any]) -> dict[str, Any]:
 
 
 def fingerprint_physical_schema(snapshot: dict[str, Any], *, include_samples: bool = False) -> str:
-    # Even when including samples, normalize away generated_at to keep fingerprints stable.
+    # generated_at is time-varying, not part of the physical schema: keep it out of the
+    # fingerprint (and so the cache key), with or without samples.
     data = dict(snapshot) if isinstance(snapshot, dict) else {"raw": snapshot}
     if "generated_at" in data:
         data["generated_at"] = None
