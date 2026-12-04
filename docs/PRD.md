@@ -740,7 +740,16 @@ a column to an ontology-term IRI is a separate contract, not this field. **Imple
   the latter ranked one notch lower; uniqueness supplies the many-to-one direction, so
   a non-unique field is never a target, and composite unique constraints stay out of the
   single-column path. (Converged with `relational-schema-analyzer`, which targets PK or
-  UNIQUE the same way.) Value-containment sampling is
+  UNIQUE the same way.)
+  Name matching tries the exact collection name first. Only when no collection has it
+  does it accept one behind a known role or copy prefix (`dim`, `fact`, `stg`, `ref`,
+  `lkp`, `old`, `new`, `legacy`, `v1`, `v2`, …; camelCase too). It prefers the source's
+  own copy, then a `dim` / `ref` / `lkp` collection. A prefixed match scores 0.1 lower,
+  and its evidence names the prefix. A copy of a schema (`old` / `new`, `legacy`, `vN`,
+  `stg` / `raw` / `src`) refers within itself: when a collection in the source's own
+  copy holds the key, the other copies' collections are dropped. A key only another copy
+  holds keeps its link. (Ports of relational-schema-analyzer #79 / #81.)
+  Value-containment sampling is
   **off by default**; when enabled it delegates to `ArangoValueSampler`
   (`schema_analyzer/fk_sampler.py`) — one bounded AQL containment probe per candidate
   under a hard `FK_MAX_PROBES` budget, surfacing `metadata.foreignKeyStatus =
