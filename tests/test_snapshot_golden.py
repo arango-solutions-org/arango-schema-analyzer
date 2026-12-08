@@ -31,6 +31,29 @@ class FakeGraph:
         return dict(self._props)
 
 
+def _primary(value):
+    """``_PRIMARY``: a label array groups by its first label (issue #28)."""
+    if isinstance(value, list):
+        return value[0] if value else None
+    return value
+
+
+def _count_attributes_like_aql(docs: list[dict], field: str | None) -> list[dict]:
+    """What ``snapshot._COUNT_ATTRIBUTES`` returns for *docs* (rows sorted as COLLECT sorts)."""
+    agg: dict[tuple, dict] = {}
+    for d in docs:
+        t = _primary(d.get(field)) if field else None
+        for k in [*d.keys(), None]:
+            v = None if k is None else d[k]
+            row = agg.setdefault((t, k), {"tv": t, "name": k, "n": 0, "lists": 0, "nested": 0})
+            row["n"] += 1
+            if isinstance(v, list):
+                row["lists"] += 1
+                if any(isinstance(x, (dict, list)) for x in v):
+                    row["nested"] += 1
+    return sorted(agg.values(), key=lambda r: (str(r["tv"]), r["name"] is not None, str(r["name"])))
+
+
 class FakeDB:
     def __init__(
         self, *, collections: dict, graphs: list[dict], graph_props: dict[str, dict], samples: dict[str, list[dict]]
@@ -49,8 +72,19 @@ class FakeDB:
                 name = bind_vars.get("@c") or bind_vars.get("@ec")
                 samples = self._outer._samples.get(name) or []
 
-                if "LIMIT 1 RETURN d" in query:
-                    return iter(samples[:1])
+                if "FOR k IN ATTRIBUTES(d) RETURN [k," in query:
+                    # Type-field probe: each document's names, short strings kept.
+                    max_len = bind_vars.get("maxLen", 64)
+                    return iter(
+                        [
+                            [[k, v if isinstance(v, str) and len(v) <= max_len else None] for k, v in s.items()]
+                            for s in samples[: bind_vars.get("n", 1000)]
+                        ]
+                    )
+
+                if "PUSH(ATTRIBUTES(d), null)" in query:
+                    docs = samples[: bind_vars.get("lim", 10000)]
+                    return iter(_count_attributes_like_aql(docs, bind_vars.get("field")))
 
                 if "COLLECT val = " in query and "WITH COUNT INTO cnt" in query:
                     field = bind_vars.get("field", "")
@@ -72,6 +106,7 @@ class FakeDB:
                         [
                             {
                                 "distinct": len(items),
+                                "present": sum(i["count"] for i in items),
                                 "top": items[:top],
                                 "overflow": items[top : top + overflow_len],
                             }

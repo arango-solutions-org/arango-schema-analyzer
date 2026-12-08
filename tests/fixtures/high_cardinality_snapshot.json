@@ -1,7 +1,8 @@
 {
-  "version": 2,
+  "version": 3,
   "generated_at": null,
   "sample_value_top_k": 20,
+  "property_sample_limit": 10000,
   "collections": [
     {
       "name": "entities",
@@ -71,12 +72,23 @@
         "kind": 1,
         "entityType": 1
       },
+      "sample_field_present_counts": {
+        "type": 1,
+        "kind": 1,
+        "entityType": 1
+      },
       "observed_fields": {
         "fields": [
           "entityType",
           "kind",
           "type"
-        ]
+        ],
+        "field_counts": {
+          "entityType": 1,
+          "kind": 1,
+          "type": 1
+        },
+        "sampled": 1
       }
     },
     {
@@ -146,6 +158,11 @@
         "relation": 1,
         "relType": 1
       },
+      "sample_field_present_counts": {
+        "type": 1,
+        "relation": 1,
+        "relType": 1
+      },
       "edge_endpoints": {
         "from_collections": [],
         "to_collections": [],
@@ -157,6 +174,15 @@
             "relType",
             "type"
           ]
+        },
+        "field_counts_by_type": {
+          "owns": {
+            "relType": 1,
+            "type": 1
+          }
+        },
+        "sampled_by_type": {
+          "owns": 1
         }
       }
     }

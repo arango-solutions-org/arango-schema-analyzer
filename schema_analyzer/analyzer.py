@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
     from arango.database import StandardDatabase
 
-from .baseline import infer_baseline_from_snapshot, type_value_caps_from_snapshot
+from .baseline import infer_baseline_from_snapshot, type_value_caps_from_snapshot, untyped_documents_from_snapshot
 from .cache import AnalysisCache, cache_from_config
 from .conceptual import ConceptualSchema
 from .defaults import (
@@ -455,6 +455,7 @@ class AgenticSchemaAnalyzer:
         max_entity_types: int | None = None,
         min_type_value_count: int = 0,
         nested_field_depth: int = 0,
+        property_sample_limit: int | None = None,
         _snapshot: dict[str, Any] | None = None,
     ) -> AnalysisResult | _AnalysisContext:
         """Shared setup for sync and async analysis paths.
@@ -472,6 +473,7 @@ class AgenticSchemaAnalyzer:
             sample_value_top_k=max_entity_types,
             min_type_value_count=min_type_value_count,
             nested_field_depth=nested_field_depth,
+            property_sample_limit=property_sample_limit,
         )
         snapshot["generated_at"] = now_iso()
         fingerprint = fingerprint_physical_schema(snapshot, include_samples=False)
@@ -570,6 +572,7 @@ class AgenticSchemaAnalyzer:
                 detected_patterns=list(stats_holder["metadata"].get("detectedPatterns", [])),
                 entity_type_caps=baseline.get("entityTypeCaps") or None,
                 relationship_type_caps=baseline.get("relationshipTypeCaps") or None,
+                untyped_documents=baseline.get("untypedDocuments") or None,
                 warnings=["LLM provider not configured; returning deterministic baseline inference"],
                 foreign_key_status=baseline_fk_status,
                 declared_reference_status=baseline_declared_status,
@@ -651,6 +654,7 @@ class AgenticSchemaAnalyzer:
         max_entity_types: int | None = None,
         min_type_value_count: int = 0,
         nested_field_depth: int = 0,
+        property_sample_limit: int | None = None,
         _snapshot: dict[str, Any] | None = None,
     ) -> AnalysisResult:
         prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso())
@@ -667,6 +671,7 @@ class AgenticSchemaAnalyzer:
             max_entity_types=max_entity_types,
             min_type_value_count=min_type_value_count,
             nested_field_depth=nested_field_depth,
+            property_sample_limit=property_sample_limit,
             _snapshot=_snapshot,
         )
         if isinstance(prep, AnalysisResult):
@@ -772,6 +777,7 @@ class AgenticSchemaAnalyzer:
         max_entity_types: int | None = None,
         min_type_value_count: int = 0,
         nested_field_depth: int = 0,
+        property_sample_limit: int | None = None,
         _snapshot: dict[str, Any] | None = None,
     ) -> AnalysisResult:
         """Async version of analyze_physical_schema. Requires provider with agenerate()."""
@@ -789,6 +795,7 @@ class AgenticSchemaAnalyzer:
             max_entity_types=max_entity_types,
             min_type_value_count=min_type_value_count,
             nested_field_depth=nested_field_depth,
+            property_sample_limit=property_sample_limit,
             _snapshot=_snapshot,
         )
         if isinstance(prep, AnalysisResult):
@@ -962,8 +969,10 @@ class AgenticSchemaAnalyzer:
         # (discriminators are not used at all).
         entity_type_caps: list[dict[str, Any]] = []
         relationship_type_caps: list[dict[str, Any]] = []
+        untyped_documents: list[dict[str, Any]] = []
         if entity_strategy != "collection":
             entity_type_caps, relationship_type_caps = type_value_caps_from_snapshot(snapshot)
+            untyped_documents = untyped_documents_from_snapshot(snapshot)
 
         if errors:
             confidence = 0.0
@@ -1004,6 +1013,7 @@ class AgenticSchemaAnalyzer:
             detected_domain_confidence=domain_hint.confidence if domain_hint else None,
             entity_type_caps=entity_type_caps or None,
             relationship_type_caps=relationship_type_caps or None,
+            untyped_documents=untyped_documents or None,
             **_pass_metadata(md),
             arango_product=arango_product,
             arango_product_status=arango_product_status,

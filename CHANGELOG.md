@@ -60,6 +60,28 @@
   consumer imports them. They were `typing.Literal` aliases, so no runtime value changes.
 
 ### Fixed
+- **Collections that hold several record types are read from more than a handful of
+  documents (issues #92, #46).**
+  - **Before:** the type field was looked for in one document, and fields were listed
+    from the first 10 documents (per type). One document without `type` stored first made
+    a Person/Company collection a single entity, with `type` as an ordinary property. A
+    field held only by later documents (LDBC's `IS_LOCATED_IN.creationDate`) was never
+    reported.
+  - **Now:** the type field is looked for across the first 1,000 documents. Fields are
+    counted in one pass over up to 10,000 documents, per type value. A type value that
+    pass does not reach is read on its own.
+  - **New output:** each conceptual property carries `presence: {"count", "sampled"}`.
+    `metadata.untypedDocuments` lists, per collection, how many documents have no value in
+    the chosen type field (they are in no entity). The snapshot gains
+    `observed_fields.field_counts` / `field_counts_by_type`, `sampled` / `sampled_by_type`,
+    `sample_field_present_counts` and `property_sample_limit`. Redaction masks the new
+    keys.
+  - **New option:** `analysisOptions.propertySampleLimit` (1 to 1,000,000; default
+    10,000), or `property_sample_limit=` on `snapshot_physical_schema` and
+    `analyze_physical_schema`.
+  - **Output change:** the snapshot format is now 3, so cached analyses recompute. Field
+    lists can grow, and a collection with an untyped first document now splits into its
+    types.
 - **A copy of a schema no longer links to its twin in another copy (issue #84).** With
   `old_` and `new_` copies of the same collections, the key-name pass matched
   `old_payment.rental_id` to the key of both `old_rental` and `new_rental`.

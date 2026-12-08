@@ -68,7 +68,7 @@ def test_snapshot_records_list_fields(depth):
 def test_a_collection_without_lists_snapshots_as_before():
     snap = snapshot_physical_schema(NestedFakeDB({"people": [{"_key": "1", "name": "a"}]}))
     (col,) = snap["collections"]
-    assert col["observed_fields"] == {"fields": ["name"]}
+    assert col["observed_fields"] == {"fields": ["name"], "field_counts": {"name": 1}, "sampled": 1}
 
 
 def test_a_geo_or_vector_index_field_holds_one_value():
@@ -121,7 +121,12 @@ def test_analyze_marks_the_list_attribute_and_nothing_else(monkeypatch):
     (concept,) = analysis["conceptualSchema"]["entities"]
     by_name = {p["name"]: p for p in concept["properties"]}
     # `type` names one element; the marker says there are several.
-    assert by_name["questionsServed"] == {"name": "questionsServed", "type": "string", "multiValued": True}
+    assert by_name["questionsServed"] == {
+        "name": "questionsServed",
+        "type": "string",
+        "presence": {"count": 3, "sampled": 3},
+        "multiValued": True,
+    }
     assert "multiValued" not in by_name["name"]
 
 

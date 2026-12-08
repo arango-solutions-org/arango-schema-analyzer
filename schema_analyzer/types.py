@@ -66,6 +66,10 @@ class AnalysisMetadata(BaseModel):
     # Raise the cap via ``analyze_physical_schema(max_entity_types=...)``.
     entity_type_caps: list[dict[str, Any]] | None = Field(default=None, alias="entityTypeCaps")
     relationship_type_caps: list[dict[str, Any]] | None = Field(default=None, alias="relationshipTypeCaps")
+    # Documents whose collection's chosen type field holds no value, so they are in no
+    # entity or relationship (PRD §3.4, issue #92): ``{collectionName, typeField,
+    # count}`` per collection. ``None``/absent when every document has a type.
+    untyped_documents: list[dict[str, Any]] | None = Field(default=None, alias="untypedDocuments")
     # Populated by the per-relationship cost statistics pass (issue #3) when
     # a live DB handle is available. ``statistics_status`` reports the
     # computation outcome (``"ok"``, ``"partial"``, ``"skipped_no_db"``)
