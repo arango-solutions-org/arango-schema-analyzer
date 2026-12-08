@@ -48,6 +48,7 @@ The system must connect to an ArangoDB database and produce a deterministic **ph
 - Named graph definitions (edge definitions, orphan collections)
 - Candidate type fields detected from sample documents
 - Sample field value distributions for type-field inference
+- Per collection (or per type value), how many sampled documents hold each attribute (§3.4)
 
 **Implementation**: `snapshot_physical_schema()` in `snapshot.py`.
 
@@ -164,6 +165,45 @@ returning unbounded classes. **Implementation**: `snapshot.py`
 `defaults.py`. _Shipped alongside a fix to a reserved-word `COLLECT` bug
 (unquoted `distinct` object key) that had silently disabled discriminator
 detection against a live database._
+
+**Several record types in one collection (#92, #46).** The sample the analyzer reads a
+collection's types and fields from must not hinge on a few documents:
+
+- **The type field is looked for across many documents.** Candidate type fields come
+  from the first 1,000 documents (`TYPE_FIELD_PROBE_DOCS`), not one. A field is judged
+  by its value in the first document that holds it. A document without a type field no
+  longer hides the field from the whole collection: before, one such document stored
+  first made a Person/Company collection a single entity, with `type` listed as an
+  ordinary property.
+- **Fields are counted, not listed from 10 documents.** One counting pass over up to
+  `property_sample_limit` documents (default 10,000, `PROPERTY_SAMPLE_LIMIT`) records,
+  per type value, how many documents were read and how many hold each attribute
+  (`observed_fields.field_counts_by_type` / `sampled_by_type`; `field_counts` /
+  `sampled` for a collection without a type field). A type value that pass does not
+  reach is read on its own, up to 100 documents. Lists of scalars (§6.2) are judged in
+  the same pass.
+- **Every attribute found is reported**, however few documents hold it, and each
+  conceptual property the baseline writes from counts carries
+  `presence: {"count": n, "sampled": m}`. A consumer decides what a rare attribute
+  means; the analyzer does not drop it.
+- **Documents without a type are reported.** Documents whose chosen type field is
+  missing or null are in no entity; `metadata.untypedDocuments` lists them
+  (`collection`, `typeField`, `count`), from the whole-collection count the type
+  detection already makes, so they are visible rather than silently left out.
+- **The sample size is a setting:** `snapshot_physical_schema(property_sample_limit=…)`,
+  `analyze_physical_schema(property_sample_limit=…)` (sync and async), and
+  `analysisOptions.propertySampleLimit` (1 to 1,000,000) in the tool contract. A larger
+  sample costs a longer scan; the type detection's value counts already read the whole
+  collection.
+
+The new snapshot keys name fields and type values, so redaction masks them as it masks
+`observed_fields` (`maskFieldNames`, `maskFieldValues`), and the snapshot format moves
+to 3 so cached analyses recompute. With `nestedFieldDepth` > 0, nested paths are still
+read from the first 10 documents per collection or type value; top-level attributes
+and their counts come from the counting pass. **Implementation**: `snapshot.py`
+(`_probe_type_field_sample`, `_count_attributes`), `baseline.py`
+(`_extract_properties`, `untyped_documents_from_snapshot`), `tool.py`
+(`propertySampleLimit`).
 
 The automatic discriminator heuristic must be **overridable**: on a pure-PG schema
 (one collection per type) whose collections carry a plausible-looking but
@@ -519,6 +559,8 @@ Tunable defaults are centralized in `defaults.py`:
 | `DEFAULT_REVIEW_THRESHOLD` | 0.6 | Confidence below this triggers `review_required` |
 | `DEFAULT_CACHE_TTL_SECONDS` | 86400 | Cache time-to-live |
 | `SAMPLE_VALUE_TOP_K` | 20 | Max distinct values per candidate type field |
+| `TYPE_FIELD_PROBE_DOCS` | 1000 | Documents read to find a collection's candidate type fields |
+| `PROPERTY_SAMPLE_LIMIT` | 10000 | Documents counted per collection for its attributes (§3.4) |
 
 #### **4.6. Testing**
 
@@ -942,8 +984,8 @@ a column to an ontology-term IRI is a separate contract, not this field. **Imple
   are §6.2's `arraysSkipped`), an attribute a geo or vector index covers (one point,
   one embedding), and a value inside a nested object (`path`). A scalar in one document
   and a list in another is marked: a scalar reads as a one-element list. It is a
-  sample (10 documents per collection, or per type value): an attribute that holds a
-  list only outside the sample is not marked, and a reader then binds its arrays whole.
+  sample (the §3.4 counting pass, up to `PROPERTY_SAMPLE_LIMIT` documents per
+  collection): an attribute that holds a list only outside the sample is not marked, and a reader then binds its arrays whole.
   The OWL and JSON-LD exports write `phys:multiValued "true"` on the datatype property
   (one entity holding a list is enough), and the SPARQL export sets
   `datatypeProperties[].multiValued`. `list_fields` is masked by
