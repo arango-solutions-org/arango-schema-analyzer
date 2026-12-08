@@ -83,6 +83,27 @@ def _count_attributes_like_aql(docs: list[dict], field: str | None, elems: int =
     return sorted(agg.values(), key=lambda r: (str(r["tv"]), r["name"] is not None, str(r["name"])))
 
 
+def _allowed_values_like_aql(
+    docs: list[dict], field: str | None, skip: list[str], elems: int = 50, max_values: int = 20
+) -> list[dict]:
+    """What ``snapshot._ALLOWED_VALUES`` returns for *docs*."""
+    agg: dict[tuple, dict[str, int]] = {}
+    for d in docs:
+        t = _primary(d.get(field)) if field else None
+        for k, v in d.items():
+            if k in skip:
+                continue
+            for x in v[:elems] if isinstance(v, list) else [v]:
+                if isinstance(x, str):
+                    values = agg.setdefault((t, k), {})
+                    values[x] = values.get(x, 0) + 1
+    return [
+        {"tv": t, "name": k, "values": [{"v": v, "n": n} for v, n in sorted(values.items())]}
+        for (t, k), values in sorted(agg.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))
+        if len(values) <= max_values
+    ]
+
+
 class FakeDB:
     def __init__(
         self, *, collections: dict, graphs: list[dict], graph_props: dict[str, dict], samples: dict[str, list[dict]]
@@ -118,6 +139,18 @@ class FakeDB:
                         docs = [d for d in docs if _primary(d.get(field)) == bind_vars["val"]]
                     docs = docs[: bind_vars.get("lim", 10000)]
                     return iter(_count_attributes_like_aql(docs, field, bind_vars.get("elems", 50)))
+
+                if "INTO g = {v: val, n}" in query:
+                    field = bind_vars.get("field")
+                    docs = samples
+                    if "val" in bind_vars:
+                        docs = [d for d in docs if _primary(d.get(field)) == bind_vars["val"]]
+                    docs = docs[: bind_vars.get("lim", 10000)]
+                    return iter(
+                        _allowed_values_like_aql(
+                            docs, field, bind_vars["skip"], bind_vars.get("elems", 50), bind_vars["maxValues"]
+                        )
+                    )
 
                 if "COLLECT val = " in query and "WITH COUNT INTO cnt" in query:
                     field = bind_vars.get("field", "")

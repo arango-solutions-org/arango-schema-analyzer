@@ -3,6 +3,22 @@
 ## Unreleased
 
 ### Added
+- **A text property can report its observed allowed values, opt-in (issue #93).** Before,
+  nothing told a consumer that `status` holds only `ACTIVE`, `SUSPENDED` and `CLOSED`.
+  - **Turn it on** with `allowed_value_limit=N` (`snapshot_physical_schema`,
+    `analyze_physical_schema`, sync and async) or `analysisOptions.allowedValueLimit`
+    (1 to 1,000). Off by default: the lists hold real data values.
+  - **Written on the conceptual property:** `allowedValues: {values: [{value, count}],
+    complete}`, most frequent first. It is written only for a `string` property with at
+    most N distinct values in the sample whose values repeat (twice as many values read
+    as distinct ones). A list's elements count as its values, and lists are per record
+    type in a shared collection.
+  - **`complete`** is true only when the sample read every document of the entity.
+    The list is observed, not enforced; no export turns it into a closed range.
+  - **Never sent to an LLM**, whatever the redaction settings. The limit is part of
+    the snapshot fingerprint, so a cached analysis made without lists is not reused.
+  - **CSI:** the schema defines `allowedValues` on a conceptual property, additive on
+    every `csiVersion`.
 - **Property types come from the stored values (issues #21, #86).** Every property used to
   be typed `string`, whatever it held, so CDF refused ORDER BY / DISTINCT on ArangoDB
   properties, arango-sparql-py refused joins, and a translator could not trust a type.

@@ -100,6 +100,12 @@
           "default": 10000,
           "description": "Documents per collection read to count its attributes, per type value when it has a type field (PRD §3.4). A type value not reached within the limit is read on its own. Larger is slower: the scan reads that many documents."
         },
+        "allowedValueLimit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "Opt-in (PRD §3.2, issue #93): list each text attribute's observed values, with counts, when it has at most this many distinct values in the sample and the values repeat. The lists are real data values: absent means off, and they are never sent to an LLM."
+        },
         "includeSamplesInSnapshot": { "type": "boolean", "default": false },
         "entityStrategy": { "type": "string", "enum": ["auto", "collection", "labels"], "default": "auto" },
         "detectForeignKeys": {
