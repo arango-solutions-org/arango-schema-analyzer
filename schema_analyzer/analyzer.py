@@ -32,6 +32,7 @@ from .defaults import (
 from .domain_detect import DomainHint, detect_domain, domain_hint_from_context
 from .enrichment import (
     _apply_collection_name_allowlist,
+    _apply_field_types,
     _apply_graph_membership,
     _apply_graphrag,
     _apply_list_values,
@@ -93,6 +94,7 @@ def _apply_snapshot_passes(db: Any, data: dict[str, Any], snapshot: dict[str, An
     """
     _apply_nested_fields(data, snapshot)
     _apply_list_values(data, snapshot)
+    _apply_field_types(data, snapshot)
     _apply_sharding_profile(data, snapshot)
     _apply_shard_families(data)
     _apply_multitenancy(data, snapshot)

@@ -287,7 +287,10 @@ GRAPHRAG_VECTOR_INDEX_TYPES: frozenset[str] = frozenset({"vector"})
 # / ``field_counts_by_type``, ``sampled`` / ``sampled_by_type``), each candidate type
 # field's document count (``sample_field_present_counts``) and the effective
 # ``property_sample_limit`` (PRD §3.4, issue #92).
-SNAPSHOT_FORMAT_VERSION: int = 3
+# v4: each attribute's count of values per kind (``observed_fields.field_kinds`` /
+# ``field_kinds_by_type``), the evidence property types are read from (PRD §3.2,
+# issues #21 / #86).
+SNAPSHOT_FORMAT_VERSION: int = 4
 
 # Shared-collection sampling (PRD §3.4, issues #92 / #46)
 # Documents read to find a collection's candidate type fields. A field is judged by

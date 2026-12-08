@@ -68,7 +68,12 @@ def test_snapshot_records_list_fields(depth):
 def test_a_collection_without_lists_snapshots_as_before():
     snap = snapshot_physical_schema(NestedFakeDB({"people": [{"_key": "1", "name": "a"}]}))
     (col,) = snap["collections"]
-    assert col["observed_fields"] == {"fields": ["name"], "field_counts": {"name": 1}, "sampled": 1}
+    assert col["observed_fields"] == {
+        "fields": ["name"],
+        "field_counts": {"name": 1},
+        "field_kinds": {"name": {"string": 1}},
+        "sampled": 1,
+    }
 
 
 def test_a_geo_or_vector_index_field_holds_one_value():
@@ -114,8 +119,9 @@ def test_analyze_marks_the_list_attribute_and_nothing_else(monkeypatch):
     analysis = _analyze(monkeypatch, {"documents": DOCS}, entityStrategy="collection")
     (entity,) = analysis["physicalMapping"]["entities"].values()
     props = entity["properties"]
-    assert props["questionsServed"] == {"field": "questionsServed", "multiValued": True}
-    assert props["point"] == {"field": "point", "multiValued": True}  # no geo index here
+    # `type` names one element of the list (PRD §3.2).
+    assert props["questionsServed"] == {"field": "questionsServed", "type": "string", "multiValued": True}
+    assert props["point"] == {"field": "point", "type": "number", "multiValued": True}  # no geo index here
     for name in ("name", "orders", "tags"):
         assert "multiValued" not in props[name]
     (concept,) = analysis["conceptualSchema"]["entities"]
@@ -125,6 +131,9 @@ def test_analyze_marks_the_list_attribute_and_nothing_else(monkeypatch):
         "name": "questionsServed",
         "type": "string",
         "presence": {"count": 3, "sampled": 3},
+        "datatype": "xsd:string",
+        "datatypeSource": "sampled",
+        "typeEvidence": {"values": 3, "kinds": {"string": 3}},
         "multiValued": True,
     }
     assert "multiValued" not in by_name["name"]
@@ -133,7 +142,7 @@ def test_analyze_marks_the_list_attribute_and_nothing_else(monkeypatch):
 def test_analyze_without_lists_is_unchanged(monkeypatch):
     analysis = _analyze(monkeypatch, {"people": [{"_key": "1", "name": "a"}]})
     (entity,) = analysis["physicalMapping"]["entities"].values()
-    assert entity["properties"] == {"name": {"field": "name"}}
+    assert entity["properties"] == {"name": {"field": "name", "type": "string"}}
     csi = to_csi(analysis)
     assert csi["csiVersion"] == CSI_VERSION
 

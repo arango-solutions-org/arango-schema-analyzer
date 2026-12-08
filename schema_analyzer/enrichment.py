@@ -20,6 +20,7 @@ import logging
 from typing import Any
 
 from .arango_products import detect_arango_products
+from .field_types import apply_field_types
 from .graph_membership import compute_graph_membership
 from .graphrag import detect_graphrag
 from .list_values import apply_list_values
@@ -123,6 +124,15 @@ def _apply_list_values(data: dict[str, Any], snapshot: dict[str, Any]) -> None:
     as a list (CDF #220). Runs after :func:`_apply_nested_fields`; writes nothing for a
     database without lists."""
     apply_list_values(data, snapshot)
+
+
+def _apply_field_types(data: dict[str, Any], snapshot: dict[str, Any]) -> None:
+    """Write each property's type from the sample's kinds (PRD §3.2, issues #21 / #86).
+
+    Runs on every analysis path after the property mappings exist, so a type the LLM
+    guessed gives way to evidence the same way the baseline's ``unknown`` does.
+    """
+    apply_field_types(data, snapshot)
 
 
 def _apply_sharding_profile(

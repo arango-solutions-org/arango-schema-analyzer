@@ -3,6 +3,30 @@
 ## Unreleased
 
 ### Added
+- **Property types come from the stored values (issues #21, #86).** Every property used to
+  be typed `string`, whatever it held, so CDF refused ORDER BY / DISTINCT on ArangoDB
+  properties, arango-sparql-py refused joins, and a translator could not trust a type.
+  - **Now:** the sample's values decide the type: `integer`, `number`, `boolean`, `date`,
+    `datetime` (ISO-8601 text the database's date functions read), `string`, `object`, or
+    `unknown` when the values are mixed or all null. Epoch-millisecond numbers stay
+    `integer`. A list is typed by its elements.
+  - **On each conceptual property:** `type`, `typeEvidence` (`values` and the count of each
+    kind), and `datatype` (`xsd:integer`, `xsd:double`, `xsd:boolean`, `xsd:date`,
+    `xsd:dateTime`, `xsd:string`) with `datatypeSource: "sampled"`. **On each property
+    mapping:** `type`, and `encoding: "iso8601"` for a date or date-time
+    (arango-query-core's `PropertyInfo.encoding`).
+  - **Declared datatypes are kept:** `to_csi(previous=…)` / `outputOptions.csiPrevious`
+    takes the last published CSI. A property declared there (`datatypeSource:
+    "declared"`) keeps its datatype; a sample that disagrees is listed in
+    `provenance.datatypeConflicts`. The CSI schema now defines `datatype` (an XSD enum)
+    and `datatypeSource`, additive on every `csiVersion`.
+  - **OWL / JSON-LD:** `rdfs:range` comes from `datatype` when there is one.
+  - **Output change:** properties typed `string` by default are now typed from their
+    values, or `unknown` when nothing was observed (a value inside a nested object, a
+    snapshot from before format 4). An LLM's guessed type gives way to the sample's
+    evidence. In CSI, the mapping's `encoding` is written `x-encoding`. The snapshot
+    format is now 4 (`observed_fields.field_kinds` / `field_kinds_by_type`), so cached
+    analyses recompute.
 - **The OWL export says where a foreign-key relationship lives (issue #88).** A
   `FOREIGN_KEY` relationship (inferred by `detectForeignKeys` or declared in
   `declaredReferences`) used to export only `phys:mappingStyle "FOREIGN_KEY"`, so a reader
@@ -60,6 +84,10 @@
   consumer imports them. They were `typing.Literal` aliases, so no runtime value changes.
 
 ### Fixed
+- **A CSI with a list attribute no longer fails through the tool (issue #51).** The tool
+  response schema allowed `csiVersion` "1" and "1.1" only, so `run_tool`'s `csi` operation
+  answered `INTERNAL_ERROR` for any document that used `multiValued` (1.2). Both copies now
+  allow "1.2".
 - **Collections that hold several record types are read from more than a handful of
   documents (issues #92, #46).**
   - **Before:** the type field was looked for in one document, and fields were listed

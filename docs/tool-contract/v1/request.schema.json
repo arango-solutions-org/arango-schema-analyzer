@@ -226,6 +226,10 @@
           "default": "turtle",
           "description": "Serialization for the owl operation. 'turtle' returns result.turtle; 'jsonld' returns result.jsonld."
         },
+        "csiPrevious": {
+          "type": "object",
+          "description": "For the csi operation: the last published CSI document. A conceptual property whose datatypeSource there is \"declared\" keeps that datatype; a sample that supports another is listed in provenance.datatypeConflicts (PRD §3.2, issue #86)."
+        },
         "csiPublisherUri": {
           "type": "string",
           "pattern": "^https?://[^\\s?#]+$",

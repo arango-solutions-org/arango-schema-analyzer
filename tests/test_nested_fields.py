@@ -134,6 +134,7 @@ def test_depth_zero_keeps_todays_snapshot_and_query():
     assert col["observed_fields"] == {
         "fields": ["address", "name", "orders"],
         "field_counts": {"address": 2, "name": 2, "orders": 1},
+        "field_kinds": {"address": {"object": 2}, "name": {"string": 2}, "orders": {"object": 1}},
         "sampled": 2,
     }
     assert not any(q.rstrip().endswith("RETURN d") and "LIMIT @lim" in q for q in db.queries)

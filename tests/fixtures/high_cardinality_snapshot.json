@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "generated_at": null,
   "sample_value_top_k": 20,
   "property_sample_limit": 10000,
@@ -87,6 +87,17 @@
           "entityType": 1,
           "kind": 1,
           "type": 1
+        },
+        "field_kinds": {
+          "entityType": {
+            "string": 1
+          },
+          "kind": {
+            "string": 1
+          },
+          "type": {
+            "string": 1
+          }
         },
         "sampled": 1
       }
@@ -179,6 +190,16 @@
           "owns": {
             "relType": 1,
             "type": 1
+          }
+        },
+        "field_kinds_by_type": {
+          "owns": {
+            "relType": {
+              "string": 1
+            },
+            "type": {
+              "string": 1
+            }
           }
         },
         "sampled_by_type": {

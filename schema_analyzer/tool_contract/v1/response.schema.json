@@ -903,10 +903,10 @@
         "csi": {
           "type": "object",
           "additionalProperties": true,
-          "description": "Conceptual Schema Interchange (CSI) v1 document (direction-agnostic conceptual model + ArangoDB physical mapping + provenance). csiVersion is \"1.1\" only when some property mapping uses `path` (a value inside a nested object), and \"1\" otherwise, so readers of version 1 keep working. The full rules, including the strict entity property-mapping shape, are in docs/csi/v1/csi.schema.json; see to_csi().",
+          "description": "Conceptual Schema Interchange (CSI) v1 document (direction-agnostic conceptual model + ArangoDB physical mapping + provenance). csiVersion is the lowest version the document needs: \"1.2\" when some property mapping carries `multiValued` (its attribute holds a list), \"1.1\" when one uses `path` (a value inside a nested object), and \"1\" otherwise, so readers of version 1 keep working. The full rules, including the strict entity property-mapping shape, are in docs/csi/v1/csi.schema.json; see to_csi().",
           "required": ["csiVersion", "conceptualModel", "arangoPhysicalMapping", "provenance"],
           "properties": {
-            "csiVersion": { "type": "string", "enum": ["1", "1.1"] },
+            "csiVersion": { "type": "string", "enum": ["1", "1.1", "1.2"] },
             "conceptualModel": { "type": "object", "additionalProperties": true },
             "arangoPhysicalMapping": { "type": "object", "additionalProperties": true },
             "provenance": { "type": "object", "additionalProperties": true }

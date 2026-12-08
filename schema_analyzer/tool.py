@@ -401,6 +401,8 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
                         entity_overrides=output_options.get("csiEntityOverrides"),
                         property_overrides=output_options.get("csiPropertyOverrides"),
                         option_names=_CSI_OPTION_NAMES,
+                        previous=output_options.get("csiPrevious"),
+                        previous_field="outputOptions.csiPrevious",
                     )
                 },
                 tooling=_tooling_block(analysis=analysis_in, snapshot=None),

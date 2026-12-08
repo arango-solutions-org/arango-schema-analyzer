@@ -22,7 +22,7 @@ Four independent, composable modes are supported:
   same value masks to the same token everywhere it appears:
   ``sample_field_value_counts`` / ``sample_field_value_overflow`` values,
   ``observed_fields.by_type`` keys (and the ``field_counts_by_type`` /
-  ``sampled_by_type`` keys beside them), ``label_cooccurrence`` labels, and
+  ``field_kinds_by_type`` / ``sampled_by_type`` keys beside them), ``label_cooccurrence`` labels, and
   ``edge_endpoints.entity_types_by_relation`` (relation keys + resolved
   endpoint entity-type lists). Type values resolved purely from collection names
   (Property-Graph endpoints) are left intact because they are not field data.
@@ -33,7 +33,7 @@ Four independent, composable modes are supported:
   ``sample_field_value_counts`` / ``sample_field_value_overflow`` /
   ``sample_field_distinct_counts`` / ``sample_field_present_counts`` keys,
   ``observed_fields.fields`` / ``list_fields`` / ``by_type`` value lists, the
-  ``field_counts`` / ``field_counts_by_type`` keys, ``indexes[*].fields``, ``label_cooccurrence`` keys,
+  ``field_counts`` / ``field_kinds`` keys (whole and by type), ``indexes[*].fields``, ``label_cooccurrence`` keys,
   and sample-document keys),
   excluding ArangoDB system fields (``_key`` / ``_from`` / ``_to`` / …). The
   caller (:class:`AgenticSchemaAnalyzer`) applies the map to the prompt snapshot
@@ -369,7 +369,7 @@ def _mask_value_counts(value_counts: dict[str, Any], token_map: dict[str, str]) 
 
 
 def _mask_observed_fields(observed: dict[str, Any], token_map: dict[str, str]) -> None:
-    for key in ("by_type", "nested_paths_by_type", "field_counts_by_type", "sampled_by_type"):
+    for key in ("by_type", "nested_paths_by_type", "field_counts_by_type", "field_kinds_by_type", "sampled_by_type"):
         by_type = observed.get(key)
         if isinstance(by_type, dict):
             observed[key] = {token_map.get(str(k), str(k)): v for k, v in by_type.items()}
@@ -464,11 +464,12 @@ def build_field_name_map(collections: list[Any]) -> dict[str, str]:
 def _field_count_maps(observed: dict[str, Any]) -> list[dict[str, Any]]:
     """The attribute-count maps of one ``observed_fields`` (PRD §3.4), whole and per type."""
     maps: list[dict[str, Any]] = []
-    if isinstance(observed.get("field_counts"), dict):
-        maps.append(observed["field_counts"])
-    by_type = observed.get("field_counts_by_type")
-    if isinstance(by_type, dict):
-        maps.extend(c for c in by_type.values() if isinstance(c, dict))
+    for whole, per_type in (("field_counts", "field_counts_by_type"), ("field_kinds", "field_kinds_by_type")):
+        if isinstance(observed.get(whole), dict):
+            maps.append(observed[whole])
+        by_type = observed.get(per_type)
+        if isinstance(by_type, dict):
+            maps.extend(c for c in by_type.values() if isinstance(c, dict))
     return maps
 
 
@@ -542,15 +543,16 @@ def _mask_field_names_in_entry(entry: dict[str, Any], name_map: dict[str, str]) 
             observed["by_type"] = {
                 k: ([_mask_name(f, name_map) for f in v] if isinstance(v, list) else v) for k, v in by_type.items()
             }
-        counts = observed.get("field_counts")
-        if isinstance(counts, dict):
-            observed["field_counts"] = {_mask_name(k, name_map): v for k, v in counts.items()}
-        counts_by_type = observed.get("field_counts_by_type")
-        if isinstance(counts_by_type, dict):
-            observed["field_counts_by_type"] = {
-                t: ({_mask_name(k, name_map): v for k, v in c.items()} if isinstance(c, dict) else c)
-                for t, c in counts_by_type.items()
-            }
+        for whole, per_type in (("field_counts", "field_counts_by_type"), ("field_kinds", "field_kinds_by_type")):
+            counts = observed.get(whole)
+            if isinstance(counts, dict):
+                observed[whole] = {_mask_name(k, name_map): v for k, v in counts.items()}
+            counts_by_type = observed.get(per_type)
+            if isinstance(counts_by_type, dict):
+                observed[per_type] = {
+                    t: ({_mask_name(k, name_map): v for k, v in c.items()} if isinstance(c, dict) else c)
+                    for t, c in counts_by_type.items()
+                }
         _mask_nested_names(observed, name_map)
 
     lc = entry.get("label_cooccurrence")
