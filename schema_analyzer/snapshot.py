@@ -21,12 +21,14 @@ from ._arango import (
 from .defaults import (
     FULL_LABEL_SET_HARD_CAP,
     MAX_TYPE_VALUE_LENGTH,
+    PROPERTY_SAMPLE_LIMIT,
+    PROPERTY_SAMPLE_PER_UNREACHED_TYPE,
     SAMPLE_VALUE_OVERFLOW_K,
     SAMPLE_VALUE_TOP_K,
     SNAPSHOT_FORMAT_VERSION,
+    TYPE_FIELD_PROBE_DOCS,
 )
 from .errors import SchemaAnalyzerError
-from .list_values import list_fields_of
 from .nested_fields import nested_depth, summarize_documents
 from .type_detection import (
     EDGE_FROM_TYPE_FIELDS,
@@ -42,7 +44,10 @@ from .utils import SYSTEM_FIELDS, graph_collections, sha256_hex, stable_dumps
 
 logger = logging.getLogger(__name__)
 
-_PROPERTY_SAMPLE_LIMIT = 10
+#: Documents per collection (or per type value) walked whole for nested paths when
+#: ``nested_field_depth`` > 0. Top-level attributes are counted over the larger
+#: ``property_sample_limit`` sample (:data:`_COUNT_ATTRIBUTES`).
+_NESTED_SAMPLE_LIMIT = 10
 
 
 #: AQL for a type field's *primary* value. A labelled-property-graph node may carry its
@@ -62,29 +67,157 @@ _ATTRIBUTES_AND_LISTS = (
 )
 
 
-def _read_attribute_rows(rows: Iterable[Any], exclude: set[str]) -> tuple[set[str], set[str], set[str]]:
-    """``(names, lists of scalars, lists holding structures)`` from :data:`_ATTRIBUTES_AND_LISTS` rows.
+#: The attribute-counting pass (PRD §3.4, issue #92). Over the first ``@lim`` documents,
+#: grouped by type value (``{t}``; ``null`` without a type field): how many documents
+#: were read (the ``null`` name, which ``ATTRIBUTES`` never returns) and, per attribute,
+#: how many hold it, hold it as a list, and hold it as a list containing an object or a
+#: list. One pass, so the document and attribute counts come from the same documents.
+_COUNT_ATTRIBUTES = (
+    "FOR d IN @@c LIMIT @lim "
+    "LET t = {t} "
+    "FOR k IN PUSH(ATTRIBUTES(d), null) "
+    "LET v = k == null ? null : d[k] "
+    "LET deep = IS_ARRAY(v) AND LENGTH("
+    "FOR x IN (IS_ARRAY(v) ? v : []) FILTER IS_OBJECT(x) OR IS_ARRAY(x) LIMIT 1 RETURN 1) > 0 "
+    "COLLECT tv = t, name = k "
+    "AGGREGATE n = LENGTH(1), lists = SUM(IS_ARRAY(v) ? 1 : 0), nested = SUM(deep ? 1 : 0) "
+    "RETURN {{tv, name, n, lists, nested}}"
+)
 
-    A row that is a bare list of names (the shape before list detection) still reads.
+
+class _Bucket:
+    """Attribute counts for one type value (or a whole collection without one)."""
+
+    __slots__ = ("counts", "sampled")
+
+    def __init__(self) -> None:
+        self.sampled = 0
+        self.counts: dict[str, int] = {}
+
+    def observed(self) -> dict[str, Any]:
+        return {"fields": sorted(self.counts), "field_counts": dict(sorted(self.counts.items()))}
+
+
+def _count_attributes(
+    db: StandardDatabase,
+    collection_name: str,
+    exclude: set[str],
+    *,
+    type_field: str | None,
+    limit: int,
+) -> tuple[dict[str | None, _Bucket], set[str], set[str]]:
+    """Run :data:`_COUNT_ATTRIBUTES`: ``(buckets by type value, list names, deep-list names)``.
+
+    A bucket's key is the type value as text, ``None`` for documents without one.
     """
-    keys: set[str] = set()
+    t = _PRIMARY.format(x="d[@field]") if type_field else "null"
+    bind: dict[str, Any] = {"@c": collection_name, "lim": limit}
+    if type_field:
+        bind["field"] = type_field
+    buckets: dict[str | None, _Bucket] = {}
+    lists: set[str] = set()
+    nested: set[str] = set()
+    for row in aql_execute(db, _COUNT_ATTRIBUTES.format(t=t), bind_vars=bind):
+        if not isinstance(row, dict) or not isinstance(row.get("n"), int):
+            continue
+        tv = row.get("tv")
+        bucket = buckets.setdefault(None if tv is None else str(tv), _Bucket())
+        name = row.get("name")
+        if name is None:
+            bucket.sampled += row["n"]
+            continue
+        if not isinstance(name, str) or not name or name in exclude:
+            continue
+        bucket.counts[name] = bucket.counts.get(name, 0) + row["n"]
+        if row.get("lists"):
+            lists.add(name)
+        if row.get("nested"):
+            nested.add(name)
+    return buckets, lists, nested
+
+
+def _count_type_alone(
+    db: StandardDatabase, collection_name: str, exclude: set[str], *, type_field: str, value: Any
+) -> tuple[_Bucket, set[str], set[str]]:
+    """One type value the counting pass did not reach, read on its own (§3.4)."""
+    bucket = _Bucket()
     scalars: set[str] = set()
     structures: set[str] = set()
+    rows = aql_execute(
+        db,
+        "FOR d IN @@c FILTER " + _PRIMARY.format(x="d[@field]") + " == @val LIMIT @lim " + _ATTRIBUTES_AND_LISTS,
+        bind_vars={
+            "@c": collection_name,
+            "field": type_field,
+            "val": value,
+            "lim": PROPERTY_SAMPLE_PER_UNREACHED_TYPE,
+        },
+    )
     for row in rows:
-        if isinstance(row, list):
-            keys.update(k for k in row if isinstance(k, str) and k not in exclude)
-            continue
         if not isinstance(row, dict):
             continue
-        names = row.get("fields")
-        if isinstance(names, list):
-            keys.update(k for k in names if isinstance(k, str) and k not in exclude)
+        bucket.sampled += 1
+        for k in row.get("fields") or []:
+            if isinstance(k, str) and k and k not in exclude:
+                bucket.counts[k] = bucket.counts.get(k, 0) + 1
         for item in row.get("lists") or []:
             name = item.get("name") if isinstance(item, dict) else None
-            if not isinstance(name, str) or name in exclude:
-                continue
-            (scalars if item.get("scalars") else structures).add(name)
-    return keys, scalars, structures
+            if isinstance(name, str) and name not in exclude:
+                (scalars if item.get("scalars") else structures).add(name)
+    return bucket, scalars | structures, structures
+
+
+def _attribute_profile(
+    db: StandardDatabase,
+    collection_name: str,
+    exclude: set[str],
+    *,
+    type_field: str | None,
+    type_values: list[str] | None,
+    limit: int,
+) -> dict[str, Any]:
+    """``observed_fields`` from the counting pass: names, counts, and lists of scalars.
+
+    With a type field, every type value gets a bucket: one the pass did not reach (it
+    sits past the first *limit* documents) is read on its own. Lists are judged
+    collection-wide, as nested conflicts are: one attribute is one property mapping
+    per entity, and reading a scalar as a one-element list is harmless.
+    """
+    buckets, lists, nested = _count_attributes(
+        db, collection_name, exclude, type_field=type_field if type_values else None, limit=limit
+    )
+    out: dict[str, Any]
+    if type_field and type_values:
+        by_type: dict[str, list[str]] = {}
+        counts_by_type: dict[str, dict[str, int]] = {}
+        sampled_by_type: dict[str, int] = {}
+        for tv in type_values:
+            bucket = buckets.get(str(tv))
+            if bucket is None or not bucket.sampled:
+                try:
+                    bucket, more_lists, more_nested = _count_type_alone(
+                        db, collection_name, exclude, type_field=type_field, value=tv
+                    )
+                except Exception:
+                    continue
+                lists |= more_lists
+                nested |= more_nested
+            observed = bucket.observed()
+            by_type[str(tv)] = observed["fields"]
+            counts_by_type[str(tv)] = observed["field_counts"]
+            sampled_by_type[str(tv)] = bucket.sampled
+        out = {"by_type": by_type, "field_counts_by_type": counts_by_type, "sampled_by_type": sampled_by_type}
+    else:
+        whole = _Bucket()
+        for bucket in buckets.values():
+            whole.sampled += bucket.sampled
+            for k, n in bucket.counts.items():
+                whole.counts[k] = whole.counts.get(k, 0) + n
+        out = {**whole.observed(), "sampled": whole.sampled}
+    list_fields = sorted(lists - nested)
+    if list_fields:
+        out["list_fields"] = list_fields
+    return out
 
 
 def _detect_label_cooccurrence(db: StandardDatabase, collection_name: str, field: str) -> dict[str, dict[str, int]]:
@@ -121,12 +254,14 @@ def _detect_type_fields_via_collect(
     top_k: int = SAMPLE_VALUE_TOP_K,
     floor: int = 0,
     hard_cap: int = FULL_LABEL_SET_HARD_CAP,
-) -> tuple[list[str], dict[str, list[dict[str, Any]]], dict[str, int], dict[str, list[dict[str, Any]]]]:
+) -> tuple[list[str], dict[str, list[dict[str, Any]]], dict[str, int], dict[str, list[dict[str, Any]]], dict[str, int]]:
     """
     Detect type discriminator fields using AQL COLLECT for accurate counting.
     Unlike LIMIT-based sampling, this scans all documents and finds every distinct value.
+    The candidate fields themselves come from the first ``TYPE_FIELD_PROBE_DOCS``
+    documents (:func:`_probe_type_field_sample`).
 
-    Returns ``(candidates, value_counts, distinct_counts, overflow)``:
+    Returns ``(candidates, value_counts, distinct_counts, overflow, present_counts)``:
     ``value_counts`` keeps the top ``top_k`` values per field (unchanged
     contract), ``distinct_counts`` records each field's TRUE non-null distinct
     total, and ``overflow`` keeps up to ``SAMPLE_VALUE_OVERFLOW_K`` values
@@ -138,32 +273,28 @@ def _detect_type_fields_via_collect(
     label (dropping sub-floor and free-text junk), unbounded by ``top_k`` and
     ceilinged by ``hard_cap``; ``overflow`` samples the genuine sub-floor drops.
     ``floor`` == 0 preserves the exact top-K behaviour.
+
+    ``present_counts`` is each field's count of documents with a non-null value
+    (the primary label of a label array), so the baseline can report the documents
+    a chosen type field leaves out of every entity (PRD §3.4).
     """
     try:
-        cursor = aql_execute(
-            db,
-            "FOR d IN @@c LIMIT 1 RETURN d",
-            bind_vars={"@c": collection_name},
-        )
-        samples = list(cursor)
+        sample = _probe_type_field_sample(db, collection_name)
     except ArangoServerError as exc:
         logger.warning("could not sample %s for discriminator detection: %s", collection_name, exc)
-        return [], {}, {}, {}
+        return [], {}, {}, {}, {}
     except Exception as exc:
         logger.warning("unexpected error sampling %s for discriminator detection: %s", collection_name, exc)
-        return [], {}, {}, {}
+        return [], {}, {}, {}, {}
 
-    if not samples:
-        return [], {}, {}, {}
-
-    sample = samples[0] if isinstance(samples[0], dict) else {}
     candidates = _detect_candidate_type_fields(sample)
     if not candidates:
-        return [], {}, {}, {}
+        return [], {}, {}, {}, {}
 
     value_counts: dict[str, list[dict[str, Any]]] = {}
     distinct_counts: dict[str, int] = {}
     overflow: dict[str, list[dict[str, Any]]] = {}
+    present_counts: dict[str, int] = {}
     failures = 0
     for key in candidates:
         try:
@@ -188,7 +319,7 @@ def _detect_type_fields_via_collect(
                     ") "
                     # ``distinct`` is an AQL reserved word — quote reserved-word
                     # object keys or ArangoDB rejects the query (ERR 1501).
-                    'RETURN {"distinct": LENGTH(groups), "top": kept, '
+                    'RETURN {"distinct": LENGTH(groups), "present": SUM(groups[*].count), "top": kept, '
                     '"overflow": SLICE('
                     "(FOR g IN groups FILTER g.count < @floor RETURN g), 0, @overflowLen)}",
                     bind_vars={
@@ -214,7 +345,7 @@ def _detect_type_fields_via_collect(
                     ") "
                     # ``distinct`` is an AQL reserved word — quote reserved-word
                     # object keys or ArangoDB rejects the query (ERR 1501).
-                    'RETURN {"distinct": LENGTH(groups), '
+                    'RETURN {"distinct": LENGTH(groups), "present": SUM(groups[*].count), '
                     '"top": SLICE(groups, 0, @top), '
                     '"overflow": SLICE(groups, @top, @overflowLen)}',
                     bind_vars={
@@ -231,6 +362,8 @@ def _detect_type_fields_via_collect(
                 value_counts[key] = items
                 if isinstance(row.get("distinct"), int):
                     distinct_counts[key] = row["distinct"]
+                if isinstance(row.get("present"), int):
+                    present_counts[key] = row["present"]
                 extra = row.get("overflow")
                 if isinstance(extra, list) and extra:
                     overflow[key] = extra
@@ -269,7 +402,39 @@ def _detect_type_fields_via_collect(
             len(candidates),
             collection_name,
         )
-    return candidates, value_counts, distinct_counts, overflow
+    return candidates, value_counts, distinct_counts, overflow, present_counts
+
+
+#: Each probed document's attribute names, each with its value when that is a short
+#: string (all :func:`_detect_candidate_type_fields` reads of a value), else ``null``.
+_PROBE_ATTRIBUTES = (
+    "FOR d IN @@c LIMIT @n RETURN "
+    "(FOR k IN ATTRIBUTES(d) RETURN [k, IS_STRING(d[k]) AND LENGTH(d[k]) <= @maxLen ? d[k] : null])"
+)
+
+
+def _probe_type_field_sample(db: StandardDatabase, collection_name: str) -> dict[str, Any]:
+    """One document's worth of attributes, merged from the first ``TYPE_FIELD_PROBE_DOCS``.
+
+    Each attribute keeps its value from the first document that holds it, in the order
+    first seen, so a type field missing from the first document is still a candidate
+    (issue #92: one untyped document stored first made a whole Person/Company
+    collection one entity). A value is the same test input it was when the sample was
+    one document; only the documents read changed.
+    """
+    merged: dict[str, Any] = {}
+    rows = aql_execute(
+        db,
+        _PROBE_ATTRIBUTES,
+        bind_vars={"@c": collection_name, "n": TYPE_FIELD_PROBE_DOCS, "maxLen": MAX_TYPE_VALUE_LENGTH},
+    )
+    for row in rows:
+        if not isinstance(row, list):
+            continue
+        for pair in row:
+            if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str) and pair[0] not in merged:
+                merged[pair[0]] = pair[1]
+    return merged
 
 
 def _detect_observed_fields(
@@ -279,89 +444,64 @@ def _detect_observed_fields(
     type_field: str | None = None,
     type_values: list[str] | None = None,
     nested_field_depth: int = 0,
+    property_sample_limit: int = PROPERTY_SAMPLE_LIMIT,
 ) -> dict[str, Any]:
     """
-    Detect property fields for a collection by sampling document attributes.
-    For type-discriminated collections, detects per type value.
+    Detect property fields for a collection, per type value when it has a type field.
 
-    With ``nested_field_depth`` > 0 (issue #33) the same sample is read whole and
-    walked into nested objects, adding ``nested_paths`` (or ``nested_paths_by_type``),
-    ``nested_conflicts`` (dotted names held in two shapes, collection-wide) and
-    ``nested_arrays_skipped``. Depth 0 keeps the ``ATTRIBUTES(d)`` pass and output.
+    Attributes are counted over up to *property_sample_limit* documents
+    (:func:`_attribute_profile`, PRD §3.4): ``fields`` / ``field_counts`` / ``sampled``,
+    or ``by_type`` / ``field_counts_by_type`` / ``sampled_by_type``. ``list_fields``
+    names the top-level attributes held as a list of scalars (:mod:`.list_values`),
+    written only when there is one.
 
-    Either way, ``list_fields`` names the top-level attributes the sample holds as a
-    list of scalars (:mod:`.list_values`), written only when there is one.
+    With ``nested_field_depth`` > 0 (issue #33) the first documents of the collection
+    (or of each type value) are also read whole and walked into nested objects, adding
+    ``nested_paths`` (or ``nested_paths_by_type``), ``nested_conflicts`` (dotted names
+    held in two shapes, collection-wide) and ``nested_arrays_skipped``.
     """
     exclude = set(SYSTEM_FIELDS)
     if type_field:
         exclude.add(type_field)
         exclude.add("labels")
-
-    if nested_field_depth > 0:
-        return _detect_observed_fields_nested(
-            db, collection_name, exclude, type_field=type_field, type_values=type_values, depth=nested_field_depth
+    try:
+        out = _attribute_profile(
+            db,
+            collection_name,
+            exclude,
+            type_field=type_field,
+            type_values=type_values,
+            limit=property_sample_limit,
         )
-
-    # Lists are judged collection-wide, as nested conflicts are: one attribute is one
-    # property mapping per entity, and reading a scalar as a one-element list is harmless.
-    scalars: set[str] = set()
-    structures: set[str] = set()
-    out: dict[str, Any]
-    if type_field and type_values:
-        result: dict[str, list[str]] = {}
-        for tv in type_values:
-            try:
-                cursor = aql_execute(
-                    db,
-                    "FOR d IN @@c FILTER "
-                    + _PRIMARY.format(x="d[@field]")
-                    + " == @val LIMIT @lim "
-                    + _ATTRIBUTES_AND_LISTS,
-                    bind_vars={
-                        "@c": collection_name,
-                        "field": type_field,
-                        "val": tv,
-                        "lim": _PROPERTY_SAMPLE_LIMIT,
-                    },
-                )
-                keys, found_scalars, found_structures = _read_attribute_rows(cursor, exclude)
-                result[str(tv)] = sorted(keys)
-                scalars |= found_scalars
-                structures |= found_structures
-            except Exception:
-                continue
-        out = {"by_type": result}
-    else:
-        try:
-            cursor = aql_execute(
-                db,
-                "FOR d IN @@c LIMIT @lim " + _ATTRIBUTES_AND_LISTS,
-                bind_vars={"@c": collection_name, "lim": _PROPERTY_SAMPLE_LIMIT},
-            )
-            keys_all, scalars, structures = _read_attribute_rows(cursor, exclude)
-            out = {"fields": sorted(keys_all)}
-        except Exception:
-            return {}
-    lists = sorted(scalars - structures)
-    if lists:
-        out["list_fields"] = lists
+    except Exception as exc:
+        logger.warning("could not count the attributes of %s: %s", collection_name, exc)
+        return {}
+    if nested_field_depth > 0:
+        _add_nested_fields(
+            db, collection_name, exclude, out, type_field=type_field, type_values=type_values, depth=nested_field_depth
+        )
     return out
 
 
-def _detect_observed_fields_nested(
+def _add_nested_fields(
     db: StandardDatabase,
     collection_name: str,
     exclude: set[str],
+    out: dict[str, Any],
     *,
     type_field: str | None,
     type_values: list[str] | None,
     depth: int,
-) -> dict[str, Any]:
-    """:func:`_detect_observed_fields` with a look into nested objects (same sample)."""
+) -> None:
+    """Add nested paths, conflicts and skipped lists to *out* from a whole-document sample.
+
+    A top-level name the walk finds that the counting pass did not (a document past
+    its limit) is added to the field list, without a count.
+    """
     all_docs: list[Any] = []
     if type_field and type_values:
-        by_type: dict[str, list[str]] = {}
         paths_by_type: dict[str, list[list[str]]] = {}
+        by_type = out.setdefault("by_type", {})
         for tv in type_values:
             try:
                 docs = list(
@@ -372,46 +512,41 @@ def _detect_observed_fields_nested(
                             "@c": collection_name,
                             "field": type_field,
                             "val": tv,
-                            "lim": _PROPERTY_SAMPLE_LIMIT,
+                            "lim": _NESTED_SAMPLE_LIMIT,
                         },
                     )
                 )
             except Exception:
                 continue
             bucket = summarize_documents(docs, depth, exclude=exclude)
-            by_type[str(tv)] = bucket["fields"]
+            by_type[str(tv)] = sorted(set(by_type.get(str(tv)) or []) | set(bucket["fields"]))
             if bucket["paths"]:
                 paths_by_type[str(tv)] = bucket["paths"]
             all_docs.extend(docs)
-        out: dict[str, Any] = {"by_type": by_type}
         if paths_by_type:
             out["nested_paths_by_type"] = paths_by_type
-        # Conflicts and skipped lists are judged over the whole collection's sample: one
-        # collection holding both shapes under a name is what a person has to settle.
-        whole = summarize_documents(all_docs, depth, exclude=exclude)
     else:
         try:
             all_docs = list(
                 aql_execute(
                     db,
                     "FOR d IN @@c LIMIT @lim RETURN d",
-                    bind_vars={"@c": collection_name, "lim": _PROPERTY_SAMPLE_LIMIT},
+                    bind_vars={"@c": collection_name, "lim": _NESTED_SAMPLE_LIMIT},
                 )
             )
         except Exception:
-            return {}
-        whole = summarize_documents(all_docs, depth, exclude=exclude)
-        out = {"fields": whole["fields"]}
+            return
+    # Conflicts and skipped lists are judged over the whole collection's sample: one
+    # collection holding both shapes under a name is what a person has to settle.
+    whole = summarize_documents(all_docs, depth, exclude=exclude)
+    if not (type_field and type_values):
+        out["fields"] = sorted(set(out.get("fields") or []) | set(whole["fields"]))
         if whole["paths"]:
             out["nested_paths"] = whole["paths"]
-    lists = list_fields_of(all_docs, exclude=exclude)
-    if lists:
-        out["list_fields"] = lists
     if whole["conflicts"]:
         out["nested_conflicts"] = whole["conflicts"]
     if whole["arrays_skipped"]:
         out["nested_arrays_skipped"] = whole["arrays_skipped"]
-    return out
 
 
 def _detect_edge_endpoint_type_fields(
@@ -918,6 +1053,7 @@ def snapshot_physical_schema(
     sample_value_top_k: int | None = None,
     min_type_value_count: int = 0,
     nested_field_depth: int = 0,
+    property_sample_limit: int | None = None,
 ) -> dict[str, Any]:
     """
     Deterministic physical schema snapshot using python-arango Database.
@@ -944,8 +1080,19 @@ def snapshot_physical_schema(
     nested paths, the dotted names held in two shapes, and the lists of objects not
     walked. The depth is recorded on the snapshot, so it is part of the fingerprint
     and a cached analysis made without it is never reused.
+
+    ``property_sample_limit`` is how many documents per collection the attribute
+    counting pass reads (PRD §3.4; default ``PROPERTY_SAMPLE_LIMIT``). It is recorded
+    on the snapshot, so it is part of the fingerprint.
     """
     depth = nested_depth(nested_field_depth)
+    sample_limit = (
+        property_sample_limit
+        if isinstance(property_sample_limit, int)
+        and not isinstance(property_sample_limit, bool)
+        and property_sample_limit > 0
+        else PROPERTY_SAMPLE_LIMIT
+    )
     top_k = sample_value_top_k if isinstance(sample_value_top_k, int) and sample_value_top_k > 0 else SAMPLE_VALUE_TOP_K
     floor = min_type_value_count if isinstance(min_type_value_count, int) and min_type_value_count > 0 else 0
     max_distinct = type_field_max_distinct(top_k, floor)
@@ -972,6 +1119,7 @@ def snapshot_physical_schema(
         "version": SNAPSHOT_FORMAT_VERSION,
         "generated_at": None,
         "sample_value_top_k": top_k,
+        "property_sample_limit": sample_limit,
         "collections": [],
         "graphs": [],
         "database": _collect_database_properties(db),
@@ -1022,12 +1170,14 @@ def snapshot_physical_schema(
 
     # ── Phase 2: Detect type discriminators for ALL collections (COLLECT) ──
     for entry in entries:
-        candidates, value_counts, distinct_counts, overflow = _detect_type_fields_via_collect(
+        candidates, value_counts, distinct_counts, overflow, present = _detect_type_fields_via_collect(
             db, entry["name"], top_k=top_k, floor=floor
         )
         entry["candidate_type_fields"] = candidates
         entry["sample_field_value_counts"] = value_counts
         entry["sample_field_distinct_counts"] = distinct_counts
+        if present:
+            entry["sample_field_present_counts"] = present
         if overflow:
             entry["sample_field_value_overflow"] = overflow
 
@@ -1079,6 +1229,7 @@ def snapshot_physical_schema(
             type_field=best_field,
             type_values=type_values,
             nested_field_depth=depth,
+            property_sample_limit=sample_limit,
         )
 
     # ── Phase 5: Full document sampling (optional) ──────────────────────

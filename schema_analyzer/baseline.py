@@ -87,6 +87,42 @@ def _type_value_caps(
     return entity_caps, relationship_caps
 
 
+def untyped_documents_from_snapshot(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    """Documents whose collection's chosen type field holds no value (PRD §3.4, #92).
+
+    Such documents belong to no ``LABEL`` entity or ``GENERIC_WITH_TYPE`` relationship,
+    so they are reported rather than silently left out: one record per collection,
+    ``{"collectionName", "typeField", "count"}``, from the collection count less the
+    type field's whole-collection count of documents with a value. Empty when every
+    document has a type, and for snapshots made before the count was recorded.
+    """
+    return _untyped_documents(snapshot, {})
+
+
+def _untyped_documents(snapshot: dict[str, Any], picked: dict[int, str | None]) -> list[dict[str, Any]]:
+    """:func:`untyped_documents_from_snapshot`, reusing type fields already picked."""
+    out: list[dict[str, Any]] = []
+    collections = snapshot.get("collections") or []
+    if not isinstance(collections, list):
+        return out
+    max_distinct = _snapshot_max_distinct(snapshot)
+    for col in collections:
+        if not isinstance(col, dict):
+            continue
+        if id(col) in picked:
+            type_field = picked[id(col)]
+        else:
+            type_field = _pick_best_type_field(col, is_edge=col.get("type") == "edge", max_distinct_values=max_distinct)
+        if not type_field:
+            continue
+        total = col.get("count")
+        present = (col.get("sample_field_present_counts") or {}).get(type_field)
+        if not isinstance(total, int) or not isinstance(present, int) or total <= present:
+            continue
+        out.append({"collectionName": col.get("name"), "typeField": type_field, "count": total - present})
+    return out
+
+
 def _resolve_endpoints(
     col: dict[str, Any],
     rel_type: str,
@@ -200,6 +236,7 @@ def _extract_properties(
     """Extract property list from observed_fields in the snapshot."""
     observed = col.get("observed_fields") or {}
     fields: list[str] = []
+    counts, sampled = _field_counts(observed, type_value)
 
     if type_value and isinstance(observed.get("by_type"), dict):
         fields = observed["by_type"].get(type_value, [])
@@ -235,6 +272,8 @@ def _extract_properties(
         if not isinstance(f, str) or not f or f in conflicted:
             continue
         prop: dict[str, Any] = {"name": f, "type": "string"}
+        if f in counts:
+            prop["presence"] = {"count": counts[f], "sampled": sampled}
         # An ArangoDB index field "a.b" means the nested attribute, never a literal
         # top-level "a.b", so a dotted literal name takes no index information.
         idx_info = index_lookup.get(f) if "." not in f else None
@@ -256,6 +295,36 @@ def _extract_properties(
                 prop["unique"] = True
         props.append(prop)
     return props
+
+
+def _field_counts(observed: dict[str, Any], type_value: str | None) -> tuple[dict[str, int], int]:
+    """How many sampled documents hold each attribute, and how many were sampled (§3.4).
+
+    Per type value when the entity is one; summed over every type value when a
+    discriminated collection is mapped whole (``collection_per_entity``). Empty for a
+    snapshot made before the counts were recorded: such properties carry no ``presence``.
+    """
+    by_type = observed.get("field_counts_by_type")
+    sampled_by_type = observed.get("sampled_by_type")
+    if isinstance(by_type, dict) and isinstance(sampled_by_type, dict):
+        keys = [type_value] if type_value else list(by_type)
+        counts: dict[str, int] = {}
+        sampled = 0
+        for key in keys:
+            bucket = by_type.get(key)
+            n = sampled_by_type.get(key)
+            if not isinstance(bucket, dict) or not isinstance(n, int):
+                continue
+            sampled += n
+            for name, c in bucket.items():
+                if isinstance(name, str) and isinstance(c, int):
+                    counts[name] = counts.get(name, 0) + c
+        return counts, sampled
+    flat = observed.get("field_counts")
+    total = observed.get("sampled")
+    if isinstance(flat, dict) and isinstance(total, int):
+        return {k: v for k, v in flat.items() if isinstance(k, str) and isinstance(v, int)}, total
+    return {}, 0
 
 
 def _nested_paths(observed: dict[str, Any], type_value: str | None) -> list[tuple[str, ...]]:
@@ -402,7 +471,9 @@ def infer_baseline_from_snapshot(
     actually appears in the data. The returned dict also includes
     ``entityTypeCaps`` / ``relationshipTypeCaps`` (see
     :func:`type_value_caps_from_snapshot`) reporting discriminator values the
-    snapshot's top-K sampling dropped.
+    snapshot's top-K sampling dropped, and ``untypedDocuments`` (see
+    :func:`untyped_documents_from_snapshot`) the documents a chosen type field
+    leaves out of every entity and relationship.
     """
     cs = ConceptualSchema.empty()
     # Secondary labels found on only some nodes of a primary label (issue #28): subtype
@@ -588,8 +659,10 @@ def infer_baseline_from_snapshot(
 
     entity_caps: list[dict[str, Any]] = []
     relationship_caps: list[dict[str, Any]] = []
+    untyped: list[dict[str, Any]] = []
     if not collection_per_entity:
         entity_caps, relationship_caps = _type_value_caps(snapshot, picked)
+        untyped = _untyped_documents(snapshot, picked)
 
     conceptual_json = cs.to_json()
     if label_subclass_proposals:
@@ -606,6 +679,7 @@ def infer_baseline_from_snapshot(
         "detectedPatterns": detected_patterns,
         "entityTypeCaps": entity_caps,
         "relationshipTypeCaps": relationship_caps,
+        "untypedDocuments": untyped,
     }
 
 

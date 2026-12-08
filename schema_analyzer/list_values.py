@@ -26,10 +26,10 @@ taken from the collection's indexes: an attribute a geo index covers holds one p
 (``[lat, lon]``) and one a vector index covers holds one embedding, so neither is
 marked.
 
-**It is a sample.** ``_PROPERTY_SAMPLE_LIMIT`` documents per collection (per type
-value for a discriminated one). An attribute that holds a list only in documents
-the sample missed is not marked, and a reader then binds its arrays whole, as it
-did before this marker existed.
+**It is a sample.** The snapshot's attribute-counting pass reads up to
+``property_sample_limit`` documents per collection (``PROPERTY_SAMPLE_LIMIT``, PRD
+§3.4). An attribute that holds a list only in documents the sample missed is not
+marked, and a reader then binds its arrays whole, as it did before this marker existed.
 
 A value inside a nested object (``path``) is never marked: lists below the top
 level are a later step, as in :mod:`.nested_fields`.

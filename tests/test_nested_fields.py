@@ -131,7 +131,11 @@ def test_depth_zero_keeps_todays_snapshot_and_query():
     snap = snapshot_physical_schema(db)
     (col,) = snap["collections"]
     assert "nested_field_depth" not in snap
-    assert col["observed_fields"] == {"fields": ["address", "name", "orders"]}
+    assert col["observed_fields"] == {
+        "fields": ["address", "name", "orders"],
+        "field_counts": {"address": 2, "name": 2, "orders": 1},
+        "sampled": 2,
+    }
     assert not any(q.rstrip().endswith("RETURN d") and "LIMIT @lim" in q for q in db.queries)
 
 

@@ -1,7 +1,8 @@
 {
-  "version": 2,
+  "version": 3,
   "generated_at": null,
   "sample_value_top_k": 20,
+  "property_sample_limit": 10000,
   "collections": [
     {
       "name": "chunks",
@@ -45,10 +46,17 @@
       "sample_field_distinct_counts": {
         "type": 1
       },
+      "sample_field_present_counts": {
+        "type": 1
+      },
       "observed_fields": {
         "fields": [
           "type"
-        ]
+        ],
+        "field_counts": {
+          "type": 1
+        },
+        "sampled": 1
       }
     },
     {
@@ -83,7 +91,9 @@
       "sample_field_value_counts": {},
       "sample_field_distinct_counts": {},
       "observed_fields": {
-        "fields": []
+        "fields": [],
+        "field_counts": {},
+        "sampled": 0
       }
     },
     {
@@ -153,12 +163,23 @@
         "labels": 1,
         "kind": 1
       },
+      "sample_field_present_counts": {
+        "type": 1,
+        "labels": 1,
+        "kind": 1
+      },
       "observed_fields": {
         "fields": [
           "kind",
           "labels",
           "type"
         ],
+        "field_counts": {
+          "kind": 1,
+          "labels": 1,
+          "type": 1
+        },
+        "sampled": 1,
         "list_fields": [
           "labels"
         ]
@@ -205,6 +226,10 @@
         "relation": 1,
         "relType": 1
       },
+      "sample_field_present_counts": {
+        "relation": 1,
+        "relType": 1
+      },
       "edge_endpoints": {
         "from_collections": [],
         "to_collections": []
@@ -213,7 +238,12 @@
         "fields": [
           "relType",
           "relation"
-        ]
+        ],
+        "field_counts": {
+          "relType": 1,
+          "relation": 1
+        },
+        "sampled": 1
       }
     }
   ],

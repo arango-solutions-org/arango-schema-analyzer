@@ -181,6 +181,9 @@ def _snapshot_kwargs(analysis_options: dict[str, Any]) -> dict[str, Any]:
         "include_samples_in_snapshot": bool(analysis_options.get("includeSamplesInSnapshot") or False),
         "graph_scope": raw_graph_scope if isinstance(raw_graph_scope, str) and raw_graph_scope else None,
         "nested_field_depth": int(analysis_options.get("nestedFieldDepth") or 0),
+        # Documents counted per collection for its attributes (PRD §3.4); unset keeps
+        # the default, ``PROPERTY_SAMPLE_LIMIT``.
+        "property_sample_limit": analysis_options.get("propertySampleLimit"),
     }
 
 
