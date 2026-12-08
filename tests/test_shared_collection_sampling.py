@@ -103,7 +103,8 @@ def test_an_older_snapshot_without_counts_still_reads():
     }
     out = infer_baseline_from_snapshot({"collections": [col]})
     (entity,) = out["conceptualSchema"]["entities"]
-    assert entity["properties"] == [{"name": "name", "type": "string"}]
+    # No kind counts in an older snapshot, so no type is claimed (PRD §3.2).
+    assert entity["properties"] == [{"name": "name", "type": "unknown"}]
     assert out["untypedDocuments"] == []
 
 

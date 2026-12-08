@@ -239,6 +239,24 @@ _XSD_RANGE: dict[str, str] = {
 }
 
 
+#: The XSD local names a CSI ``datatype`` may take (PRD §3.2, issue #86).
+_XSD_DATATYPES = frozenset({"string", "integer", "decimal", "double", "float", "boolean", "date", "dateTime", "anyURI"})
+
+
+def _xsd_range(prop: dict[str, Any]) -> str | None:
+    """A property's XSD range: its ``datatype`` when it has one, else from its ``type``.
+
+    ``datatype`` is decided from the sample or declared by a person (issue #86), so it
+    wins; a bare ``type`` maps through :data:`_XSD_RANGE` as before (``string`` and
+    ``unknown`` give no range).
+    """
+    datatype = prop.get("datatype")
+    if isinstance(datatype, str) and datatype.startswith("xsd:") and datatype[4:] in _XSD_DATATYPES:
+        return datatype[4:]
+    ptype = prop.get("type")
+    return _XSD_RANGE.get(ptype.strip().lower()) if isinstance(ptype, str) else None
+
+
 def _datatype_properties(
     data: dict[str, Any], *, reserved: set[str]
 ) -> list[tuple[str, str, list[str], str | None, str | None, list[str] | None, bool]]:
@@ -284,8 +302,7 @@ def _datatype_properties(
             entry["raws"].add(raw)
             if e["name"] not in entry["domains"]:
                 entry["domains"].append(e["name"])
-            ptype = prop.get("type")
-            entry["types"].add(_XSD_RANGE.get(ptype.strip().lower()) if isinstance(ptype, str) else None)
+            entry["types"].add(_xsd_range(prop))
             if _property_multi_valued(mapping, raw):
                 entry["multi"] = True
             path = _property_path(mapping, raw)

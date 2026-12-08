@@ -4,6 +4,7 @@ from typing import Any
 
 from .conceptual import ConceptualSchema
 from .defaults import UNRESOLVED_ENDPOINT
+from .field_types import UNKNOWN
 from .mapping import PhysicalMapping
 from .nested_fields import conflicted_names
 from .type_detection import (
@@ -271,7 +272,9 @@ def _extract_properties(
     for f in fields:
         if not isinstance(f, str) or not f or f in conflicted:
             continue
-        prop: dict[str, Any] = {"name": f, "type": "string"}
+        # ``unknown`` until the sample's kinds say otherwise (PRD §3.2): a default must
+        # never look like an observation. ``apply_field_types`` writes the evidence.
+        prop: dict[str, Any] = {"name": f, "type": UNKNOWN}
         if f in counts:
             prop["presence"] = {"count": counts[f], "sampled": sampled}
         # An ArangoDB index field "a.b" means the nested attribute, never a literal
@@ -287,7 +290,7 @@ def _extract_properties(
         name = ".".join(path)
         if name in conflicted:
             continue
-        prop = {"name": name, "type": "string", "path": list(path)}
+        prop = {"name": name, "type": UNKNOWN, "path": list(path)}
         idx_info = index_lookup.get(name)
         if idx_info:
             prop["indexed"] = True

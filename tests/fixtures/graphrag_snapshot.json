@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "generated_at": null,
   "sample_value_top_k": 20,
   "property_sample_limit": 10000,
@@ -56,6 +56,11 @@
         "field_counts": {
           "type": 1
         },
+        "field_kinds": {
+          "type": {
+            "string": 1
+          }
+        },
         "sampled": 1
       }
     },
@@ -93,6 +98,7 @@
       "observed_fields": {
         "fields": [],
         "field_counts": {},
+        "field_kinds": {},
         "sampled": 0
       }
     },
@@ -179,6 +185,17 @@
           "labels": 1,
           "type": 1
         },
+        "field_kinds": {
+          "kind": {
+            "string": 1
+          },
+          "labels": {
+            "string": 1
+          },
+          "type": {
+            "string": 1
+          }
+        },
         "sampled": 1,
         "list_fields": [
           "labels"
@@ -242,6 +259,14 @@
         "field_counts": {
           "relType": 1,
           "relation": 1
+        },
+        "field_kinds": {
+          "relType": {
+            "string": 1
+          },
+          "relation": {
+            "string": 1
+          }
         },
         "sampled": 1
       }

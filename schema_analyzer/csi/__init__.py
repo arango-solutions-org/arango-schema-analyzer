@@ -37,6 +37,7 @@ from jsonschema import Draft202012Validator
 
 from ..defaults import FALLBACK_LIBRARY_VERSION
 from ..errors import SchemaAnalyzerError
+from ..field_types import DECLARED, SAMPLED
 from ..utils import meta_get as _meta_get
 from ..utils import normalize_analysis_dict
 
@@ -142,6 +143,7 @@ def to_csi(
     entity_overrides: dict[str, str] | None = None,
     property_overrides: dict[str, str] | None = None,
     publisher_uri: str | None = None,
+    previous: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Produce a CSI v1 document from an ``AnalysisResult`` or serialized dict.
 
@@ -157,6 +159,12 @@ def to_csi(
     only missing ones are minted — and the mapping is also written under
     ``physicalMapping``, equal to ``arangoPhysicalMapping``. Without it the document is
     exactly what it was before: no ids, no ``physicalMapping`` key.
+
+    ``previous`` (issue #86) is the last published CSI document. A conceptual property
+    whose ``datatypeSource`` there is ``"declared"`` keeps that ``datatype`` and source;
+    when this run's sample supports a different one, ``provenance.datatypeConflicts``
+    lists it (``owner``, ``property``, ``declared``, ``sampled``). Properties are matched
+    by entity name or relationship type and property name, as the document names them.
 
     Raises :class:`SchemaAnalyzerError` (``INVALID_REQUEST``) rather than return a
     document :func:`validate_csi` would refuse: a malformed publisher URI, ids carried
@@ -174,6 +182,7 @@ def to_csi(
         entity_overrides=entity_overrides,
         property_overrides=property_overrides,
         publisher_uri=publisher_uri,
+        previous=previous,
     )
 
 
@@ -190,6 +199,8 @@ def _to_csi(
     publisher_uri: str | None = None,
     publisher_field: str = "publisher_uri",
     option_names: dict[str, str] | None = None,
+    previous: dict[str, Any] | None = None,
+    previous_field: str = "previous",
 ) -> dict[str, Any]:
     """:func:`to_csi`, naming the publisher URI as ``publisher_field`` in its errors.
 
@@ -261,6 +272,8 @@ def _to_csi(
         )
     doc = _lift_attribute_references(doc)
     doc = _settle_property_mappings(doc, metadata if isinstance(metadata, dict) else {})
+    if previous is not None:
+        doc = _carry_declared_datatypes(doc, previous, previous_field)
     if publisher_uri:
         doc = _mint_mapping_ids(doc, publisher_uri)
         doc["physicalMapping"] = copy.deepcopy(doc["arangoPhysicalMapping"])
@@ -276,6 +289,64 @@ def _to_csi(
             "refusing to write a CSI document with invalid column references: " + "; ".join(issues),
             code="INVALID_REQUEST",
         )
+    return doc
+
+
+def _declared_datatypes(previous: dict[str, Any], field: str) -> dict[tuple[str, str, str], str]:
+    """``(kind, owner, property) → datatype`` for every ``"declared"`` datatype in *previous*."""
+    model = previous.get("conceptualModel") if isinstance(previous, dict) else None
+    if not isinstance(model, dict):
+        raise SchemaAnalyzerError(f"{field} must be a CSI document with a conceptualModel", code="INVALID_REQUEST")
+    out: dict[tuple[str, str, str], str] = {}
+    for kind, key in (("entities", "name"), ("relationships", "type")):
+        for element in model.get(kind) or []:
+            if not isinstance(element, dict):
+                continue
+            for prop in element.get("properties") or []:
+                if (
+                    isinstance(prop, dict)
+                    and prop.get("datatypeSource") == DECLARED
+                    and isinstance(prop.get("datatype"), str)
+                ):
+                    out[(kind, str(element.get(key)), str(prop.get("name")))] = prop["datatype"]
+    return out
+
+
+def _carry_declared_datatypes(doc: dict[str, Any], previous: dict[str, Any], field: str) -> dict[str, Any]:
+    """Keep the datatypes a person declared in the last published document (issue #86).
+
+    A declared datatype replaces the sampled one; a sample that supports a different
+    datatype is reported in ``provenance.datatypeConflicts``, never resolved silently.
+    """
+    declared = _declared_datatypes(previous, field)
+    if not declared:
+        return doc
+    doc = copy.deepcopy(doc)
+    conflicts: list[dict[str, str]] = []
+    for kind, key in (("entities", "name"), ("relationships", "type")):
+        for element in doc["conceptualModel"].get(kind) or []:
+            if not isinstance(element, dict):
+                continue
+            for prop in element.get("properties") or []:
+                if not isinstance(prop, dict):
+                    continue
+                datatype = declared.get((kind, str(element.get(key)), str(prop.get("name"))))
+                if datatype is None:
+                    continue
+                sampled = prop.get("datatype") if prop.get("datatypeSource") == SAMPLED else None
+                if isinstance(sampled, str) and sampled != datatype:
+                    conflicts.append(
+                        {
+                            "owner": str(element.get(key)),
+                            "property": str(prop["name"]),
+                            "declared": datatype,
+                            "sampled": sampled,
+                        }
+                    )
+                prop["datatype"] = datatype
+                prop["datatypeSource"] = DECLARED
+    if conflicts:
+        doc["provenance"]["datatypeConflicts"] = conflicts
     return doc
 
 

@@ -29,6 +29,7 @@ from .defaults import (
     TYPE_FIELD_PROBE_DOCS,
 )
 from .errors import SchemaAnalyzerError
+from .field_types import DATE_PATTERN, DATETIME_PATTERN, KINDS, LIST_ELEMENTS_SAMPLED, merge_kinds
 from .nested_fields import nested_depth, summarize_documents
 from .type_detection import (
     EDGE_FROM_TYPE_FIELDS,
@@ -58,44 +59,64 @@ _NESTED_SAMPLE_LIMIT = 10
 #: its first element. Scalar fields are unchanged.
 _PRIMARY = "(IS_ARRAY({x}) ? FIRST({x}) : {x})"
 
-#: One sampled document's attribute names, and which of them hold a list: ``scalars``
-#: is false when the list holds an object or a list (``list_values``). Read by
-#: :func:`_read_attribute_rows`.
-_ATTRIBUTES_AND_LISTS = (
-    "LET a = ATTRIBUTES(d) RETURN {fields: a, lists: (FOR k IN a FILTER IS_ARRAY(d[k]) "
-    "RETURN {name: k, scalars: LENGTH(FOR x IN d[k] FILTER IS_OBJECT(x) OR IS_ARRAY(x) LIMIT 1 RETURN 1) == 0})}"
+#: An AQL expression for the kind of one value ``{x}`` (:data:`.field_types.KINDS`). A
+#: date or date-time string must also pass ``IS_DATESTRING``: a value the database's date
+#: functions read.
+_KIND_OF = (
+    '({x} == null ? "null" : IS_BOOL({x}) ? "boolean" : '
+    'IS_NUMBER({x}) ? ({x} == FLOOR({x}) ? "integer" : "decimal") : '
+    'IS_STRING({x}) ? ((REGEX_TEST({x}, @dateRe) AND IS_DATESTRING({x})) ? "date" : '
+    '(REGEX_TEST({x}, @datetimeRe) AND IS_DATESTRING({x})) ? "datetime" : "string") : '
+    'IS_ARRAY({x}) ? "array" : "object")'
 )
 
-
-#: The attribute-counting pass (PRD §3.4, issue #92). Over the first ``@lim`` documents,
-#: grouped by type value (``{t}``; ``null`` without a type field): how many documents
-#: were read (the ``null`` name, which ``ATTRIBUTES`` never returns) and, per attribute,
-#: how many hold it, hold it as a list, and hold it as a list containing an object or a
-#: list. One pass, so the document and attribute counts come from the same documents.
+#: The attribute-counting pass (PRD §3.4, issue #92; kinds §3.2, issue #21). Over the
+#: first ``@lim`` documents (``{filter}`` narrows them to one type value when a value is
+#: read on its own), grouped by type value (``{t}``; ``null`` without a type field): how
+#: many documents were read (the ``null`` name, which ``ATTRIBUTES`` never returns) and,
+#: per attribute, how many hold it, hold it as a list, hold it as a list containing an
+#: object or a list, and how many values of each kind it holds (a list's first
+#: ``@elems`` elements stand for the list). One pass, so every count comes from the
+#: same documents.
 _COUNT_ATTRIBUTES = (
-    "FOR d IN @@c LIMIT @lim "
+    "FOR d IN @@c {filter}LIMIT @lim "
     "LET t = {t} "
     "FOR k IN PUSH(ATTRIBUTES(d), null) "
     "LET v = k == null ? null : d[k] "
     "LET deep = IS_ARRAY(v) AND LENGTH("
     "FOR x IN (IS_ARRAY(v) ? v : []) FILTER IS_OBJECT(x) OR IS_ARRAY(x) LIMIT 1 RETURN 1) > 0 "
+    "LET vs = k == null ? [] : (IS_ARRAY(v) ? SLICE(v, 0, @elems) : [v]) "
+    "LET kc = MERGE(FOR x IN vs COLLECT kind = " + _KIND_OF.format(x="x") + " WITH COUNT INTO c "
+    "RETURN {{[kind]: c}}) "
     "COLLECT tv = t, name = k "
-    "AGGREGATE n = LENGTH(1), lists = SUM(IS_ARRAY(v) ? 1 : 0), nested = SUM(deep ? 1 : 0) "
-    "RETURN {{tv, name, n, lists, nested}}"
+    "AGGREGATE n = LENGTH(1), lists = SUM(IS_ARRAY(v) ? 1 : 0), nested = SUM(deep ? 1 : 0), "
+    + ", ".join(f'k_{kind} = SUM(kc["{kind}"])' for kind in KINDS)
+    + " RETURN {{tv, name, n, lists, nested, kinds: {{"
+    + ", ".join(f'"{kind}": k_{kind}' for kind in KINDS)
+    + "}}}}"
 )
 
 
 class _Bucket:
     """Attribute counts for one type value (or a whole collection without one)."""
 
-    __slots__ = ("counts", "sampled")
+    __slots__ = ("counts", "kinds", "sampled")
 
     def __init__(self) -> None:
         self.sampled = 0
         self.counts: dict[str, int] = {}
+        self.kinds: dict[str, dict[str, int]] = {}
+
+    def add(self, name: str, n: int, kinds: Any) -> None:
+        self.counts[name] = self.counts.get(name, 0) + n
+        self.kinds[name] = merge_kinds([self.kinds.get(name), kinds])
 
     def observed(self) -> dict[str, Any]:
-        return {"fields": sorted(self.counts), "field_counts": dict(sorted(self.counts.items()))}
+        return {
+            "fields": sorted(self.counts),
+            "field_counts": dict(sorted(self.counts.items())),
+            "field_kinds": dict(sorted(self.kinds.items())),
+        }
 
 
 def _count_attributes(
@@ -105,19 +126,32 @@ def _count_attributes(
     *,
     type_field: str | None,
     limit: int,
+    value: Any = None,
 ) -> tuple[dict[str | None, _Bucket], set[str], set[str]]:
     """Run :data:`_COUNT_ATTRIBUTES`: ``(buckets by type value, list names, deep-list names)``.
 
-    A bucket's key is the type value as text, ``None`` for documents without one.
+    A bucket's key is the type value as text, ``None`` for documents without one. With
+    *value*, only that type value's documents are read (one :func:`_attribute_profile`
+    did not reach).
     """
     t = _PRIMARY.format(x="d[@field]") if type_field else "null"
-    bind: dict[str, Any] = {"@c": collection_name, "lim": limit}
+    bind: dict[str, Any] = {
+        "@c": collection_name,
+        "lim": limit,
+        "elems": LIST_ELEMENTS_SAMPLED,
+        "dateRe": DATE_PATTERN,
+        "datetimeRe": DATETIME_PATTERN,
+    }
+    where = ""
     if type_field:
         bind["field"] = type_field
+        if value is not None:
+            bind["val"] = value
+            where = "FILTER " + _PRIMARY.format(x="d[@field]") + " == @val "
     buckets: dict[str | None, _Bucket] = {}
     lists: set[str] = set()
     nested: set[str] = set()
-    for row in aql_execute(db, _COUNT_ATTRIBUTES.format(t=t), bind_vars=bind):
+    for row in aql_execute(db, _COUNT_ATTRIBUTES.format(t=t, filter=where), bind_vars=bind):
         if not isinstance(row, dict) or not isinstance(row.get("n"), int):
             continue
         tv = row.get("tv")
@@ -128,43 +162,12 @@ def _count_attributes(
             continue
         if not isinstance(name, str) or not name or name in exclude:
             continue
-        bucket.counts[name] = bucket.counts.get(name, 0) + row["n"]
+        bucket.add(name, row["n"], row.get("kinds"))
         if row.get("lists"):
             lists.add(name)
         if row.get("nested"):
             nested.add(name)
     return buckets, lists, nested
-
-
-def _count_type_alone(
-    db: StandardDatabase, collection_name: str, exclude: set[str], *, type_field: str, value: Any
-) -> tuple[_Bucket, set[str], set[str]]:
-    """One type value the counting pass did not reach, read on its own (§3.4)."""
-    bucket = _Bucket()
-    scalars: set[str] = set()
-    structures: set[str] = set()
-    rows = aql_execute(
-        db,
-        "FOR d IN @@c FILTER " + _PRIMARY.format(x="d[@field]") + " == @val LIMIT @lim " + _ATTRIBUTES_AND_LISTS,
-        bind_vars={
-            "@c": collection_name,
-            "field": type_field,
-            "val": value,
-            "lim": PROPERTY_SAMPLE_PER_UNREACHED_TYPE,
-        },
-    )
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        bucket.sampled += 1
-        for k in row.get("fields") or []:
-            if isinstance(k, str) and k and k not in exclude:
-                bucket.counts[k] = bucket.counts.get(k, 0) + 1
-        for item in row.get("lists") or []:
-            name = item.get("name") if isinstance(item, dict) else None
-            if isinstance(name, str) and name not in exclude:
-                (scalars if item.get("scalars") else structures).add(name)
-    return bucket, scalars | structures, structures
 
 
 def _attribute_profile(
@@ -190,29 +193,42 @@ def _attribute_profile(
     if type_field and type_values:
         by_type: dict[str, list[str]] = {}
         counts_by_type: dict[str, dict[str, int]] = {}
+        kinds_by_type: dict[str, dict[str, dict[str, int]]] = {}
         sampled_by_type: dict[str, int] = {}
         for tv in type_values:
             bucket = buckets.get(str(tv))
             if bucket is None or not bucket.sampled:
                 try:
-                    bucket, more_lists, more_nested = _count_type_alone(
-                        db, collection_name, exclude, type_field=type_field, value=tv
+                    alone, more_lists, more_nested = _count_attributes(
+                        db,
+                        collection_name,
+                        exclude,
+                        type_field=type_field,
+                        limit=PROPERTY_SAMPLE_PER_UNREACHED_TYPE,
+                        value=tv,
                     )
                 except Exception:
                     continue
+                bucket = alone.get(str(tv)) or _Bucket()
                 lists |= more_lists
                 nested |= more_nested
             observed = bucket.observed()
             by_type[str(tv)] = observed["fields"]
             counts_by_type[str(tv)] = observed["field_counts"]
+            kinds_by_type[str(tv)] = observed["field_kinds"]
             sampled_by_type[str(tv)] = bucket.sampled
-        out = {"by_type": by_type, "field_counts_by_type": counts_by_type, "sampled_by_type": sampled_by_type}
+        out = {
+            "by_type": by_type,
+            "field_counts_by_type": counts_by_type,
+            "field_kinds_by_type": kinds_by_type,
+            "sampled_by_type": sampled_by_type,
+        }
     else:
         whole = _Bucket()
         for bucket in buckets.values():
             whole.sampled += bucket.sampled
             for k, n in bucket.counts.items():
-                whole.counts[k] = whole.counts.get(k, 0) + n
+                whole.add(k, n, bucket.kinds.get(k))
         out = {**whole.observed(), "sampled": whole.sampled}
     list_fields = sorted(lists - nested)
     if list_fields:

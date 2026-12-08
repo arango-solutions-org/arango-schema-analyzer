@@ -1,6 +1,9 @@
 import json
+import re
+from datetime import datetime
 from pathlib import Path
 
+from schema_analyzer.field_types import DATE_PATTERN, DATETIME_PATTERN, KINDS
 from schema_analyzer.list_values import classify_list
 from schema_analyzer.snapshot import snapshot_physical_schema
 
@@ -38,19 +41,45 @@ def _primary(value):
     return value
 
 
-def _count_attributes_like_aql(docs: list[dict], field: str | None) -> list[dict]:
+def _kind_of(x) -> str:
+    """``snapshot._KIND_OF`` in Python (``IS_DATESTRING`` approximated by ``fromisoformat``)."""
+    if x is None:
+        return "null"
+    if isinstance(x, bool):
+        return "boolean"
+    if isinstance(x, (int, float)):
+        return "integer" if float(x).is_integer() else "decimal"
+    if isinstance(x, str):
+        for kind, pattern in (("date", DATE_PATTERN), ("datetime", DATETIME_PATTERN)):
+            if re.match(pattern, x):
+                try:
+                    datetime.fromisoformat(x.replace("Z", "+00:00"))
+                except ValueError:
+                    return "string"
+                return kind
+        return "string"
+    return "array" if isinstance(x, list) else "object"
+
+
+def _count_attributes_like_aql(docs: list[dict], field: str | None, elems: int = 50) -> list[dict]:
     """What ``snapshot._COUNT_ATTRIBUTES`` returns for *docs* (rows sorted as COLLECT sorts)."""
     agg: dict[tuple, dict] = {}
     for d in docs:
         t = _primary(d.get(field)) if field else None
         for k in [*d.keys(), None]:
             v = None if k is None else d[k]
-            row = agg.setdefault((t, k), {"tv": t, "name": k, "n": 0, "lists": 0, "nested": 0})
+            row = agg.setdefault(
+                (t, k), {"tv": t, "name": k, "n": 0, "lists": 0, "nested": 0, "kinds": dict.fromkeys(KINDS)}
+            )
             row["n"] += 1
             if isinstance(v, list):
                 row["lists"] += 1
                 if any(isinstance(x, (dict, list)) for x in v):
                     row["nested"] += 1
+            values = [] if k is None else (v[:elems] if isinstance(v, list) else [v])
+            for x in values:
+                kind = _kind_of(x)
+                row["kinds"][kind] = (row["kinds"][kind] or 0) + 1
     return sorted(agg.values(), key=lambda r: (str(r["tv"]), r["name"] is not None, str(r["name"])))
 
 
@@ -83,8 +112,12 @@ class FakeDB:
                     )
 
                 if "PUSH(ATTRIBUTES(d), null)" in query:
-                    docs = samples[: bind_vars.get("lim", 10000)]
-                    return iter(_count_attributes_like_aql(docs, bind_vars.get("field")))
+                    field = bind_vars.get("field")
+                    docs = samples
+                    if "val" in bind_vars:  # one type value read on its own
+                        docs = [d for d in docs if _primary(d.get(field)) == bind_vars["val"]]
+                    docs = docs[: bind_vars.get("lim", 10000)]
+                    return iter(_count_attributes_like_aql(docs, field, bind_vars.get("elems", 50)))
 
                 if "COLLECT val = " in query and "WITH COUNT INTO cnt" in query:
                     field = bind_vars.get("field", "")
