@@ -122,7 +122,7 @@ most distinct values a list may have.
   there), counts each distinct text value of each top-level attribute. A list
   contributes its first 50 elements, as for `type`. System attributes are not read.
 - **Reported when the evidence supports a list.** A property gets one only when its
-  `type` is `string` (§3.2: every non-null value is plain text, not a date), it has at
+  `type` is `string` (every non-null value is text; all dates is `date`, not a list), it has at
   most `allowedValueLimit` distinct values in the sample, and the values repeat: at
   least twice as many values were read as there are distinct ones. Without that last
   rule, five documents with five different names would look like a list of five.
