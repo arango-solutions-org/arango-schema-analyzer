@@ -108,6 +108,48 @@ property needs to tell "observed to be an integer" from "not looked at".
 (`_apply_field_types`, both paths), `csi/__init__.py` (`previous`, conflicts),
 `owl_export.py` (range from `datatype`).
 
+**Allowed values, observed (opt-in, #93).** A text property that holds a short list of
+values, such as `status` holding only `ACTIVE`, `SUSPENDED` and `CLOSED`, can report
+that list, so a query writer, an LLM or a person picks a value instead of guessing its
+spelling. The list holds real data values, so it is **off unless the caller asks**:
+`snapshot_physical_schema(allowed_value_limit=…)`,
+`analyze_physical_schema(allowed_value_limit=…)` (sync and async), and
+`analysisOptions.allowedValueLimit` (1 to 1,000) in the tool contract. The number is the
+most distinct values a list may have.
+
+- **Read.** One extra pass, run only when the option is set, over the same documents
+  the §3.4 counting pass reads (the first `property_sample_limit`, per type value as
+  there), counts each distinct text value of each top-level attribute. A list
+  contributes its first 50 elements, as for `type`. System attributes are not read.
+- **Reported when the evidence supports a list.** A property gets one only when its
+  `type` is `string` (§3.2: every non-null value is plain text, not a date), it has at
+  most `allowedValueLimit` distinct values in the sample, and the values repeat: at
+  least twice as many values were read as there are distinct ones. Without that last
+  rule, five documents with five different names would look like a list of five.
+- **Written on** the conceptual property, from both analysis paths:
+  `allowedValues: {"values": [{"value": "ACTIVE", "count": 812}, …], "complete": b}`,
+  most frequent first. `complete` is true only when the sample read every document of
+  the owner: the whole collection, or every document with that type value. Otherwise
+  the list is what the sample held, and other values may exist. The list is
+  **observed, not enforced**: nothing rejects a value outside it, and no export turns
+  it into a closed range (the OWL export emits no `owl:oneOf`). In CSI it is an
+  additive key on a conceptual property, defined in the CSI schema, with no
+  `csiVersion` change.
+- **Kept from the LLM.** The lists are removed from every copy of the snapshot sent to
+  a model, whatever the redaction settings; the model does not need them to map the
+  schema. The snapshot keeps them under `observed_fields.allowed_values` /
+  `allowed_values_by_type`, so they are part of the fingerprint and the cache key, and
+  an analysis cached without them is not reused when they are asked for.
+- **Consent.** Under a consent declaration (#70), the pass reads documents through the
+  same projection as every other document read, so an attribute the declaration
+  withholds is never read. Whichever of this and the consent work merges second
+  carries that projection over.
+
+**Implementation**: `allowed_values.py` (qualifying rules, writing),
+`snapshot.py` (`_ALLOWED_VALUES` pass), `enrichment.py` (`_apply_allowed_values`, both
+paths), `redaction.py` (removed from model egress), `tool.py`
+(`allowedValueLimit`).
+
 #### **3.3. Physical Mapping Generation**
 
 The system must produce a **conceptual → physical mapping** describing how each conceptual entity/relationship maps to ArangoDB collections:
