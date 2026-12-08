@@ -61,6 +61,53 @@ The system must produce a **conceptual schema** with:
 
 **Implementation**: `ConceptualSchema` dataclass in `conceptual.py`.
 
+**Property types come from the sample (#21, #86).** A property's `type` says what its
+sampled values were, never a default; a consumer that sorts, compares or joins on a
+property needs to tell "observed to be an integer" from "not looked at".
+
+- **Kinds.** The §3.4 counting pass also sorts each attribute's values into kinds:
+  `null`, `boolean`, `integer` (a number with no fraction), `decimal`, `string`, `date`
+  (`YYYY-MM-DD`), `datetime` (`YYYY-MM-DDThh:mm`, then seconds, fraction and zone as
+  given), `array` and `object`. A date or date-time must also pass ArangoDB's
+  `IS_DATESTRING`, so it is one the database's date functions read. A list contributes
+  its elements (its first 50), because `type` names one element of a multi-valued
+  attribute (§6.2).
+- **Type.** From the non-null kinds: all `integer` → `integer` (`xsd:integer`);
+  `integer` and `decimal` → `number` (`xsd:double`, which is what ArangoDB stores); all
+  `boolean` → `boolean` (`xsd:boolean`); all `date` → `date` (`xsd:date`); all
+  `datetime` → `datetime` (`xsd:dateTime`); any other mix of text, dates included →
+  `string` (`xsd:string`); all `object` → `object` (no datatype); anything else, or no
+  non-null value → `unknown` (no datatype). A number is never read as a date: epoch
+  milliseconds stay `integer`, since nothing in a number says it is one.
+- **Written on.** Each conceptual property with evidence carries
+  `typeEvidence: {"values": n, "kinds": {...}}` (non-zero kinds only), and, when the type
+  has a datatype, `datatype` with `datatypeSource: "sampled"`. The entity and
+  relationship property mapping carries the same `type`, and `encoding: "iso8601"` for a
+  date or date-time (arango-query-core's `PropertyInfo.encoding`). The evidence is per
+  type value for a `LABEL` / `LABELS` / `GENERIC_WITH_TYPE` mapping, and whole-collection
+  for a `COLLECTION` / `DEDICATED_COLLECTION` one.
+- **No evidence, no claim.** The baseline writes `unknown` for a property it has no
+  evidence for (a snapshot made before format 4, a value inside a nested object). On the
+  LLM path the model's type stands only where there is no evidence; where there is, the
+  evidence replaces it, so both paths agree.
+- **Declared datatypes are kept (#86).** `to_csi(previous=…)` (tool
+  `outputOptions.csiPrevious`) takes the last published CSI document. A property whose
+  `datatypeSource` there is `"declared"` (set by a person or a producer that knows the
+  type) keeps that `datatype` and source. When this run's sample supports a different
+  datatype, the document lists it in `provenance.datatypeConflicts`
+  (`owner`, `property`, `declared`, `sampled`) rather than keep or drop it silently.
+- **Exports.** The OWL and JSON-LD exports take `rdfs:range` from `datatype` when a
+  property has one, else from `type` as before. In CSI, `datatype`, `datatypeSource` and
+  `typeEvidence` are additive on conceptual properties, and `type` is already allowed on
+  an entity property mapping; `encoding` travels as `x-encoding` until the CSI schema
+  declares it, so a strict 1.x reader still validates the document. The snapshot format
+  moves to 4.
+
+**Implementation**: `field_types.py` (kinds → type), `snapshot.py`
+(`_COUNT_ATTRIBUTES` kinds), `baseline.py` (`unknown` default), `enrichment.py`
+(`_apply_field_types`, both paths), `csi/__init__.py` (`previous`, conflicts),
+`owl_export.py` (range from `datatype`).
+
 #### **3.3. Physical Mapping Generation**
 
 The system must produce a **conceptual → physical mapping** describing how each conceptual entity/relationship maps to ArangoDB collections:
