@@ -170,7 +170,8 @@ def to_csi(
     document :func:`validate_csi` would refuse: a malformed publisher URI, ids carried
     from another publisher (never re-minted), a ``propertyIds`` key whose property
     is gone (never dropped silently), a ``columns[].property`` naming no property or
-    one another column already names, or OWL naming merging two properties into one name.
+    one another column already names, two conceptual relationships sharing a ``type``,
+    or OWL naming merging two properties into one name.
     It also refuses a foreign-key relationship that matches several conceptual
     relationships of its type, rather than attach its ``reference`` to one of them.
     """
@@ -289,6 +290,12 @@ def _to_csi(
     if issues:
         raise SchemaAnalyzerError(
             "refusing to write a CSI document with invalid column references: " + "; ".join(issues),
+            code="INVALID_REQUEST",
+        )
+    issues = _relationship_uniqueness_issues(doc)
+    if issues:
+        raise SchemaAnalyzerError(
+            "refusing to write a CSI document with duplicate relationship types: " + "; ".join(issues),
             code="INVALID_REQUEST",
         )
     return doc
@@ -695,6 +702,33 @@ def _relational_reference_issues(document: dict[str, Any]) -> list[str]:
     return issues
 
 
+def _relationship_uniqueness_issues(document: dict[str, Any]) -> list[str]:
+    """What JSON Schema cannot check about ``conceptualModel.relationships[].type`` (issue #53).
+
+    Each relationship type names one conceptual relationship in a document, whatever its
+    endpoints: the type keys its ``arangoPhysicalMapping.relationships`` entry. Only
+    non-empty string types on object entries are compared; JSON Schema reports the rest.
+    """
+    if not isinstance(document, dict):
+        return []
+    conceptual = document.get("conceptualModel")
+    rels = conceptual.get("relationships") if isinstance(conceptual, dict) else None
+    seen: dict[str, int] = {}
+    issues: list[str] = []
+    for i, rel in enumerate(rels if isinstance(rels, list) else []):
+        rel_type = rel.get("type") if isinstance(rel, dict) else None
+        if not isinstance(rel_type, str) or rel_type == "":
+            continue
+        if rel_type in seen:
+            issues.append(
+                f"conceptualModel.relationships[{i}].type {rel_type!r} duplicates relationships[{seen[rel_type]}]; "
+                "each relationship type must be unique in a document"
+            )
+        else:
+            seen[rel_type] = i
+    return issues
+
+
 def load_csi_schema_v1() -> dict[str, Any]:
     """Load the bundled CSI v1 JSON Schema."""
     from importlib.resources import files
@@ -707,7 +741,8 @@ def validate_csi(document: dict[str, Any], *, naming: bool = True) -> list[str]:
     """Return a sorted list of CSI v1 validation error messages (empty = valid).
 
     Checks the JSON Schema, the mapping alias and mapping ids (:func:`_identity_issues`),
-    column-to-property references (:func:`_relational_reference_issues`) and, unless
+    column-to-property references (:func:`_relational_reference_issues`), unique
+    relationship types (:func:`_relationship_uniqueness_issues`) and, unless
     ``naming=False``, the CC-12 OWL naming convention on the conceptual layer (entities
     singular PascalCase, properties/relationships lowerCamel).
     """
@@ -715,6 +750,7 @@ def validate_csi(document: dict[str, Any], *, naming: bool = True) -> list[str]:
     issues = [err.message for err in sorted(validator.iter_errors(document), key=str)]
     issues.extend(_identity_issues(document))
     issues.extend(_relational_reference_issues(document))
+    issues.extend(_relationship_uniqueness_issues(document))
     if naming:
         from .naming import naming_issues
 
