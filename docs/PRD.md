@@ -96,6 +96,8 @@ property needs to tell "observed to be an integer" from "not looked at".
   type) keeps that `datatype` and source. When this run's sample supports a different
   datatype, the document lists it in `provenance.datatypeConflicts`
   (`owner`, `property`, `declared`, `sampled`) rather than keep or drop it silently.
+  With a publisher URI the same document also carries mapping ids (#52; see "CSI
+  relational mappings and mapping ids").
 - **Exports.** The OWL and JSON-LD exports take `rdfs:range` from `datatype` when a
   property has one, else from `type` as before. In CSI, `datatype`, `datatypeSource` and
   `typeEvidence` are additive on conceptual properties, and `type` is already allowed on
@@ -753,9 +755,35 @@ a physical mapping nor a `reference` is not a mapping entry and gets no id. The 
 an absolute http(s) URI without query or fragment, and is the namespace of **one**
 published CSI document: the publisher gives each document its own, so no two documents
 share an id. Ids are minted from conceptual names only when missing; an id already present
-is never replaced. An id is stable across a `from_csi` round trip, and not across a fresh
-analysis that renames an entity or property; carrying ids forward across a rename is #52.
-There is no id registry. A relationship with no mapping entry getting an id is #53.
+is never replaced. An id is stable across a `from_csi` round trip. **Ids follow the
+physical location (#52):** given `previous` (`to_csi(previous=…)`, tool
+`outputOptions.csiPrevious`) published under the URI of this export, an entry at the same
+physical location keeps its id there, whatever it is now called. Locations: an entity's
+`relation` (`kind`, `schema`, `name`), else its `collectionName` with the `LABEL`
+(`typeField`/`typeValue`) or `LABELS` (`labelsField`/`labelValue`) discriminator; a
+relationship's `relation`, else its `edgeCollectionName` with `typeField`/`typeValue` for
+`GENERIC_WITH_TYPE`; a property's `path`, else `field`, else the stored attribute its key
+names (CSI 1.1: with neither, the key is the attribute name; OWL naming records `field`
+whenever it renames, so a new key without a `field` is a different attribute), or on a
+relational entry the column whose `property` names it (no such column, no match); a foreign-key
+`reference`'s `fromCollection`, `fromFields`, `toCollection`, `toKeyFields`, in order. An
+unmatched entry is minted, but never with an id `previous` used or another entry carries:
+it gets `<id>/<n>`, the smallest free `n >= 2` (a name is percent-encoded, so no
+name-built id contains that `/`; r2g's mirror must allocate the same way). Refused
+(`INVALID_REQUEST`), carrying nothing: two entries on either side sharing a location the
+other side has, an entry whose id differs from its location's old one, a `previous` with
+invalid ids, and a `previous` whose `provenance.source` differs: a different `kind` or
+`ref`, or a `kind` or `ref` stated on one side only. **Source continuity:** a publisher URI names
+one document's namespace, not a database; passing `previous` with this export's URI is
+the caller's attestation that it is the immediate predecessor publication. When both
+documents state `source.ref`, that is checked too. When neither does (the analyzer's
+default), a wrong `previous` published under the same URI cannot be detected from the
+documents. `source.fingerprint` is not used: it hashes the schema snapshot and changes
+with any schema change, so it names a state, not a source. A `previous` under another
+URI carries and reserves nothing (a deliberate publisher move). Only the immediately
+previous document is consulted: there is no id registry, so an id retired two
+publications back can be minted again. A relationship with no mapping entry getting an
+id is #53.
 `id` and `propertyIds` on a mapping entry, and `id` on a foreign-key `reference`, are
 reserved for mapping ids; `to_csi` refuses an analysis that uses them otherwise. **Alias:** with a
 publisher URI, `to_csi` also writes `physicalMapping`, equal to `arangoPhysicalMapping`,
