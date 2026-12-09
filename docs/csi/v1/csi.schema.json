@@ -74,6 +74,10 @@
             "additionalProperties": true,
             "required": ["type", "fromEntity", "toEntity"],
             "properties": {
+              "id": {
+                "$ref": "#/$defs/MappingId",
+                "description": "The relationship's mapping identity: its physical relationship mapping's `id` when it has one, else its own."
+              },
               "type": { "type": "string", "minLength": 1 },
               "fromEntity": { "type": "string", "minLength": 1 },
               "toEntity": { "type": "string", "minLength": 1 },

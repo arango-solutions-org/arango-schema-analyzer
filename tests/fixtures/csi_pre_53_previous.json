@@ -1,0 +1,234 @@
+{
+  "analysis": {
+    "conceptualSchema": {
+      "entities": [
+        {
+          "name": "Customer",
+          "properties": [
+            {
+              "name": "email"
+            }
+          ]
+        },
+        {
+          "name": "Order",
+          "properties": []
+        }
+      ],
+      "properties": [],
+      "relationships": [
+        {
+          "fromEntity": "Customer",
+          "toEntity": "Order",
+          "type": "placed"
+        },
+        {
+          "fromEntity": "Order",
+          "toEntity": "Customer",
+          "type": "ownedBy"
+        },
+        {
+          "fromEntity": "Customer",
+          "toEntity": "Customer",
+          "type": "recommends"
+        }
+      ]
+    },
+    "metadata": {
+      "analysisCompletedAt": "2026-12-09T00:00:00Z",
+      "analyzedCollectionCounts": {
+        "documentCollections": 2,
+        "edgeCollections": 1
+      },
+      "confidence": 0.9,
+      "detectedPatterns": [],
+      "timestamp": "2026-12-09T00:00:00Z"
+    },
+    "physicalMapping": {
+      "entities": {
+        "Customer": {
+          "collectionName": "customers",
+          "properties": {
+            "email": {
+              "field": "email"
+            }
+          },
+          "style": "COLLECTION"
+        },
+        "Order": {
+          "collectionName": "orders",
+          "properties": {},
+          "style": "COLLECTION"
+        }
+      },
+      "relationships": {
+        "ownedBy": {
+          "fromCollection": "orders",
+          "fromFields": [
+            "customer_id"
+          ],
+          "method": "declared",
+          "style": "FOREIGN_KEY",
+          "toCollection": "customers",
+          "toKeyFields": [
+            "_key"
+          ]
+        },
+        "placed": {
+          "edgeCollectionName": "placed",
+          "properties": {
+            "at": {
+              "field": "ts"
+            }
+          },
+          "style": "DEDICATED_COLLECTION"
+        }
+      }
+    }
+  },
+  "previous": {
+    "arangoPhysicalMapping": {
+      "entities": {
+        "Customer": {
+          "collectionName": "customers",
+          "id": "https://pub.example/csi/crm/mapping/entity/Customer",
+          "properties": {
+            "email": {
+              "field": "email"
+            }
+          },
+          "propertyIds": {
+            "email": "https://pub.example/csi/crm/mapping/entity/Customer/property/email"
+          },
+          "style": "COLLECTION"
+        },
+        "Order": {
+          "collectionName": "orders",
+          "id": "https://pub.example/csi/crm/mapping/entity/Order",
+          "properties": {},
+          "style": "COLLECTION"
+        }
+      },
+      "relationships": {
+        "placed": {
+          "edgeCollectionName": "placed",
+          "id": "https://pub.example/csi/crm/mapping/relationship/placed",
+          "properties": {
+            "at": {
+              "field": "ts"
+            }
+          },
+          "propertyIds": {
+            "at": "https://pub.example/csi/crm/mapping/relationship/placed/property/at"
+          },
+          "style": "DEDICATED_COLLECTION"
+        }
+      }
+    },
+    "conceptualModel": {
+      "entities": [
+        {
+          "name": "Customer",
+          "properties": [
+            {
+              "name": "email"
+            }
+          ]
+        },
+        {
+          "name": "Order",
+          "properties": []
+        }
+      ],
+      "properties": [],
+      "relationships": [
+        {
+          "fromEntity": "Customer",
+          "toEntity": "Order",
+          "type": "placed"
+        },
+        {
+          "fromEntity": "Order",
+          "reference": {
+            "fromCollection": "orders",
+            "fromFields": [
+              "customer_id"
+            ],
+            "id": "https://pub.example/csi/crm/mapping/relationship/ownedBy/reference",
+            "method": "declared",
+            "origin": "declared",
+            "toCollection": "customers",
+            "toKeyFields": [
+              "_key"
+            ]
+          },
+          "toEntity": "Customer",
+          "type": "ownedBy"
+        },
+        {
+          "fromEntity": "Customer",
+          "toEntity": "Customer",
+          "type": "recommends"
+        }
+      ]
+    },
+    "csiVersion": "1",
+    "physicalMapping": {
+      "entities": {
+        "Customer": {
+          "collectionName": "customers",
+          "id": "https://pub.example/csi/crm/mapping/entity/Customer",
+          "properties": {
+            "email": {
+              "field": "email"
+            }
+          },
+          "propertyIds": {
+            "email": "https://pub.example/csi/crm/mapping/entity/Customer/property/email"
+          },
+          "style": "COLLECTION"
+        },
+        "Order": {
+          "collectionName": "orders",
+          "id": "https://pub.example/csi/crm/mapping/entity/Order",
+          "properties": {},
+          "style": "COLLECTION"
+        }
+      },
+      "relationships": {
+        "placed": {
+          "edgeCollectionName": "placed",
+          "id": "https://pub.example/csi/crm/mapping/relationship/placed",
+          "properties": {
+            "at": {
+              "field": "ts"
+            }
+          },
+          "propertyIds": {
+            "at": "https://pub.example/csi/crm/mapping/relationship/placed/property/at"
+          },
+          "style": "DEDICATED_COLLECTION"
+        }
+      }
+    },
+    "provenance": {
+      "confidence": 0.9,
+      "direction": "reverse",
+      "generatedAt": "2026-12-09T00:00:00Z",
+      "producer": "arango-schema-analyzer",
+      "producerVersion": "0.20.0",
+      "publisher": {
+        "uri": "https://pub.example/csi/crm"
+      },
+      "source": {
+        "fingerprint": null,
+        "kind": "arangodb"
+      },
+      "transactionTime": "2026-12-09T00:00:00Z",
+      "validTime": {
+        "from": "2026-12-09T00:00:00Z"
+      },
+      "validTimeSource": "observed"
+    }
+  }
+}

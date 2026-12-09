@@ -287,6 +287,7 @@ def _two_fks() -> dict[str, Any]:
     second["type"] = "belongsTo"
     second["reference"]["fromCollection"] = "invoices"
     second["reference"]["id"] = f"{BASE}/mapping/relationship/belongsTo/reference"
+    second["id"] = f"{BASE}/mapping/relationship/belongsTo"
     v1["conceptualModel"]["relationships"].append(second)
     assert validate_csi(v1, naming=False) == []
     return v1

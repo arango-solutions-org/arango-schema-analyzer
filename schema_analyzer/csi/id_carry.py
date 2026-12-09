@@ -19,6 +19,12 @@ Locations (each compared only against the same kind in ``previous``):
   A literal dotted ``field`` and a ``path`` are different locations;
 * foreign-key ``reference``: ``fromCollection``, ``fromFields``, ``toCollection``,
   ``toKeyFields``, field order included.
+* conceptual relationship with no physical relationship mapping of its type (issue #53):
+  it has no location, so its ``type``, unique in a document, names the slot. A foreign
+  key whose type did not match falls back to its ``reference``'s join, carrying the
+  relationship id only from the one previous foreign key with that join (its
+  ``reference.id`` is carried by the join anyway; the two ids stay separate). A mapped
+  relationship shares its mapping's id and needs no carry of its own.
 
 An entry with no location (no collection, edge collection or relation) is never
 matched; it is minted as before. Two entries on either side sharing a location that
@@ -139,7 +145,42 @@ def mapping_ids(document: dict[str, Any]) -> set[str]:
     for _, ref in _references(document):
         if isinstance(ref.get("id"), str):
             out.add(ref["id"])
+    conceptual = document.get("conceptualModel")
+    rels = conceptual.get("relationships") if isinstance(conceptual, dict) else None
+    out.update(
+        r["id"]
+        for r in (rels if isinstance(rels, list) else [])
+        if isinstance(r, dict) and isinstance(r.get("id"), str)
+    )
     return out
+
+
+def _endpoints(rel: dict[str, Any], document: dict[str, Any]) -> Location:
+    """A relationship's endpoints, each by its entity mapping's id when it has one."""
+    physical = document.get("arangoPhysicalMapping") or document.get("physicalMapping")
+    entities = physical.get("entities") if isinstance(physical, dict) else None
+    entities = entities if isinstance(entities, dict) else {}
+
+    def end(name: Any) -> tuple[str, Any]:
+        spec = entities.get(name) if isinstance(name, str) else None
+        mapping_id = spec.get("id") if isinstance(spec, dict) else None
+        return ("id", mapping_id) if isinstance(mapping_id, str) else ("name", name)
+
+    return (end(rel.get("fromEntity")), end(rel.get("toEntity")))
+
+
+def _unmapped_relationships(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """Conceptual relationships with no physical relationship mapping of their type (issue #53)."""
+    conceptual = document.get("conceptualModel")
+    rels = conceptual.get("relationships") if isinstance(conceptual, dict) else None
+    physical = document.get("arangoPhysicalMapping") or document.get("physicalMapping")
+    mapped = physical.get("relationships") if isinstance(physical, dict) else None
+    mapped = mapped if isinstance(mapped, dict) else {}
+    return [
+        r
+        for r in (rels if isinstance(rels, list) else [])
+        if isinstance(r, dict) and isinstance(r.get("type"), str) and r["type"] and r["type"] not in mapped
+    ]
 
 
 def _check_same_source(ours: dict[str, Any], theirs: dict[str, Any], field: str) -> None:
@@ -247,7 +288,7 @@ def carry_mapping_ids(
         return doc, None
     from . import _identity_issues
 
-    issues = _identity_issues(previous)
+    issues = _identity_issues(previous, require_relationship_ids=False)
     if issues:
         raise SchemaAnalyzerError(f"{field} has invalid mapping ids: " + "; ".join(issues), code="INVALID_REQUEST")
     _check_same_source(_source(doc), _source(previous), field)
@@ -279,12 +320,73 @@ def carry_mapping_ids(
                     )
 
     refs_now, refs_before = _references(doc), _references(previous)
-    # Keyed by position: two relationships may share a type (issue #53), a position is unique.
+    # Keyed by position, not type: #53 makes types unique in a new document, but a previous
+    # one published before it may repeat a type, and is not checked for that here.
     located_now = _by_location([(str(i), reference_location(r)) for i, (_, r) in enumerate(refs_now)])
     located_before = _by_location([(str(i), reference_location(r)) for i, (_, r) in enumerate(refs_before)])
     for i, old in carry.pairs("references", located_now, located_before):
         rel_type, ref = refs_now[int(i)]
         carry.put(ref, "id", refs_before[int(old)][1].get("id"), f"conceptualModel.relationships.{rel_type}.reference")
+
+    # A conceptual relationship with no physical mapping has no location: its type, unique
+    # in a document since #53, names the slot. Same type keeps the id, whatever the endpoints.
+    unmapped_now, unmapped_before = _unmapped_relationships(doc), _unmapped_relationships(previous)
+    by_type_now = _by_location([(str(i), ("type", r["type"])) for i, r in enumerate(unmapped_now)])
+    by_type_before = _by_location([(str(i), ("type", r["type"])) for i, r in enumerate(unmapped_before)])
+    matched_now, matched_before = set(), set()
+    for i, old in carry.pairs("relationships without a physical mapping", by_type_now, by_type_before):
+        rel = unmapped_now[int(i)]
+        carry.put(rel, "id", unmapped_before[int(old)].get("id"), f"conceptualModel.relationships.{rel['type']}")
+        matched_now.add(int(i))
+        matched_before.add(int(old))
+    # A foreign key whose type did not match is the same relationship when exactly one
+    # previous foreign key had its join: the type was renamed over an unchanged join.
+    # Its ``reference.id`` was carried by the same join above; the two ids stay separate.
+    joins_now = _by_location(
+        [
+            (str(i), reference_location(r["reference"]))
+            for i, r in enumerate(unmapped_now)
+            if i not in matched_now and isinstance(r.get("reference"), dict)
+        ]
+    )
+    joins_before = _by_location(
+        [
+            (str(i), reference_location(r["reference"]))
+            for i, r in enumerate(unmapped_before)
+            if isinstance(r.get("reference"), dict)
+        ]
+    )
+    for i, old in carry.pairs("renamed foreign-key relationships", joins_now, joins_before):
+        if int(old) in matched_before:  # its id went to the relationship that kept its type
+            continue
+        rel = unmapped_now[int(i)]
+        carry.put(rel, "id", unmapped_before[int(old)].get("id"), f"conceptualModel.relationships.{rel['type']}")
+        matched_now.add(int(i))
+        matched_before.add(int(old))
+    # A slot whose type is gone, beside a new type between the same entities, may be a
+    # rename (an OWL naming override, say): minting would silently replace its id. The
+    # entities are compared by their carried mapping ids, so an entity rename still matches.
+    # Setting ``id`` on the analysis row says which it is. A new foreign key is decided by
+    # its join above instead: no previous join, a new relationship.
+    conceptual = doc.get("conceptualModel")
+    rels_now = conceptual.get("relationships") if isinstance(conceptual, dict) else None
+    types_now = {r.get("type") for r in (rels_now if isinstance(rels_now, list) else []) if isinstance(r, dict)}
+    retired = _by_location(
+        [
+            (str(r["type"]), _endpoints(r, previous))
+            for i, r in enumerate(unmapped_before)
+            if i not in matched_before and r["type"] not in types_now and isinstance(r.get("id"), str)
+        ]
+    )
+    for i, rel in enumerate(unmapped_now):
+        unresolved = i not in matched_now and "id" not in rel and not isinstance(rel.get("reference"), dict)
+        old = retired.get(_endpoints(rel, doc)) if unresolved else None
+        if old:
+            carry.problems.append(
+                f"conceptualModel.relationships.{rel['type']} is new and {field} relationship(s) {sorted(old)} "
+                "between the same entities are gone; a rename cannot be told from a replacement. "
+                "Set the relationship's id: the old one to keep it, or a new one under the publisher"
+            )
 
     if carry.problems:
         raise SchemaAnalyzerError(

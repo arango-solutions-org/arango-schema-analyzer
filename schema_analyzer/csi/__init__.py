@@ -443,6 +443,24 @@ def _mint_mapping_ids(doc: dict[str, Any], base: str, reserved: frozenset[str] |
             rel_type = str(rel.get("type"))
             candidate = f"{base}/mapping/relationship/{seg(rel_type)}/reference"
             rel["reference"]["id"] = free(candidate, shared=types[rel_type] > 1)
+    # Conceptual relationship ids (issue #53): a relationship mapped physically shares its
+    # mapping's id (the mapping is keyed by the type); any other relationship mints its own.
+    raw_mapped = physical.get("relationships")
+    mapped: dict[str, Any] = raw_mapped if isinstance(raw_mapped, dict) else {}
+    pending = [
+        r
+        for r in (conceptual.get("relationships") or [] if isinstance(conceptual, dict) else [])
+        if isinstance(r, dict) and "id" not in r
+    ]
+    unmapped = Counter(str(r.get("type")) for r in pending if not isinstance(mapped.get(str(r.get("type"))), dict))
+    for rel in pending:
+        name = str(rel.get("type"))
+        spec = mapped.get(name)
+        if isinstance(spec, dict):
+            if "id" in spec:
+                rel["id"] = spec["id"]
+        else:
+            rel["id"] = free(f"{base}/mapping/relationship/{seg(name)}", shared=unmapped[name] > 1)
     return doc
 
 
@@ -666,14 +684,20 @@ def from_csi(csi: dict[str, Any]) -> dict[str, Any]:
 _NO_PROPERTY = object()
 
 
-def _identity_issues(document: dict[str, Any]) -> list[str]:
+def _identity_issues(document: dict[str, Any], *, require_relationship_ids: bool = True) -> list[str]:
     """What JSON Schema cannot check about the alias and the mapping ids (issue #42).
 
     * ``physicalMapping``, when present beside ``arangoPhysicalMapping``, equals it.
     * Once any mapping id is present the set is complete — every entity and relationship
-      mapping, every property (``propertyIds`` keys are exactly the ``properties`` keys)
-      and every lifted ``reference`` — and every id is unique and lies under
-      ``provenance.publisher.uri``. A document without ids claims no identity.
+      mapping, every property (``propertyIds`` keys are exactly the ``properties`` keys),
+      every lifted ``reference`` and every conceptual relationship (issue #53) — and every
+      id is unique and lies under ``provenance.publisher.uri``. A document without ids
+      claims no identity.
+    * A conceptual relationship whose type keys a physical relationship mapping has that
+      mapping's id: one relationship, one id, counted once.
+
+    ``require_relationship_ids=False`` accepts conceptual relationships without an id, as
+    documents published before #53 have; an id that is present is still checked.
     """
     if not isinstance(document, dict):
         return []
@@ -696,9 +720,22 @@ def _identity_issues(document: dict[str, Any]) -> list[str]:
             ids.extend((f"{where}.propertyIds.{p}", prop_ids.get(p)) for p in props)
             ids.extend((f"{where}.propertyIds.{p}", _NO_PROPERTY) for p in prop_ids if p not in props)
     conceptual = document.get("conceptualModel")
+    phys_rels = physical.get("relationships") if isinstance(physical, dict) else None
+    phys_rels = phys_rels if isinstance(phys_rels, dict) else {}
     for rel in conceptual.get("relationships") or [] if isinstance(conceptual, dict) else []:
-        if isinstance(rel, dict) and isinstance(rel.get("reference"), dict):
-            ids.append((f"conceptualModel.relationships.{rel.get('type')}.reference", rel["reference"].get("id")))
+        if not isinstance(rel, dict):
+            continue
+        where = f"conceptualModel.relationships.{rel.get('type')}"
+        if isinstance(rel.get("reference"), dict):
+            ids.append((f"{where}.reference", rel["reference"].get("id")))
+        spec = phys_rels.get(rel.get("type")) if isinstance(rel.get("type"), str) else None
+        if isinstance(spec, dict):  # counted once, under the physical mapping
+            if "id" in rel and rel["id"] != spec.get("id"):
+                issues.append(f"{where} id {rel['id']!r} differs from its mapping's id {spec.get('id')!r}")
+            elif "id" not in rel and require_relationship_ids and spec.get("id") is not None:
+                issues.append(f"{where} has no mapping id")
+        elif "id" in rel or require_relationship_ids:
+            ids.append((where, rel.get("id")))
 
     # Any id-carrying key present, even empty or stray, claims identity and is checked.
     if all(i is None for _, i in ids):
