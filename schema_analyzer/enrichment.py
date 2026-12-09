@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from .allowed_values import apply_allowed_values
 from .arango_products import detect_arango_products
 from .field_types import apply_field_types
 from .graph_membership import compute_graph_membership
@@ -133,6 +134,15 @@ def _apply_field_types(data: dict[str, Any], snapshot: dict[str, Any]) -> None:
     guessed gives way to evidence the same way the baseline's ``unknown`` does.
     """
     apply_field_types(data, snapshot)
+
+
+def _apply_allowed_values(data: dict[str, Any], snapshot: dict[str, Any]) -> None:
+    """Write each text property's observed allowed values (PRD §3.2, issue #93).
+
+    Runs after :func:`_apply_field_types`, whose ``string`` it requires; writes nothing
+    unless the snapshot was made with ``allowed_value_limit``.
+    """
+    apply_allowed_values(data, snapshot)
 
 
 def _apply_sharding_profile(

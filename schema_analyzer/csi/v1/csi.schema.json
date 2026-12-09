@@ -189,7 +189,7 @@
 
   "$defs": {
     "ConceptualProperty": {
-      "description": "A conceptual property. `type` names what the sampled values were (`unknown` when the sample does not say). `datatype` is the XSD datatype every stored value has: a JSON number for the numeric types, a JSON boolean for xsd:boolean, the lexical form as a string for the others; absent means unknown, never a default. `datatypeSource` says who decided it: `sampled` (the analyzer, when every sampled value supports it; `typeEvidence` holds the counts) or `declared` (a person or a producer that knows the type, kept when the document is regenerated). Additive on every csiVersion (issues #21, #86).",
+      "description": "A conceptual property. `type` names what the sampled values were (`unknown` when the sample does not say). `datatype` is the XSD datatype every stored value has: a JSON number for the numeric types, a JSON boolean for xsd:boolean, the lexical form as a string for the others; absent means unknown, never a default. `datatypeSource` says who decided it: `sampled` (the analyzer, when every sampled value supports it; `typeEvidence` holds the counts) or `declared` (a person or a producer that knows the type, kept when the document is regenerated). `allowedValues` lists the text values the sample held (issue #93). Additive on every csiVersion (issues #21, #86, #93).",
       "type": "object",
       "additionalProperties": true,
       "properties": {
@@ -204,6 +204,24 @@
           "properties": {
             "values": { "type": "integer", "minimum": 0 },
             "kinds": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+          }
+        },
+        "allowedValues": {
+          "description": "The text values the sample held, each with how often it was read, most frequent first (issue #93; written only when the producer was asked for it). Observed, not enforced: a value outside the list may still be stored. `complete` is true only when the sample read every document of the owner.",
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["values", "complete"],
+          "properties": {
+            "values": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": ["value", "count"],
+                "properties": { "value": { "type": "string" }, "count": { "type": "integer", "minimum": 1 } }
+              }
+            },
+            "complete": { "type": "boolean" }
           }
         }
       },

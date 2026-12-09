@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
@@ -18,6 +19,8 @@ from ._arango import (
     database_graphs,
     graph_properties,
 )
+from .allowed_values import BY_TYPE_KEY, WHOLE_KEY, qualifies, valid_limit
+from .allowed_values import entry as allowed_entry
 from .defaults import (
     FULL_LABEL_SET_HARD_CAP,
     MAX_TYPE_VALUE_LENGTH,
@@ -95,6 +98,91 @@ _COUNT_ATTRIBUTES = (
     + ", ".join(f'"{kind}": k_{kind}' for kind in KINDS)
     + "}}}}"
 )
+
+
+#: The allowed-values pass (PRD §3.2, issue #93), run only when the caller sets
+#: ``allowed_value_limit``. Over the same documents as :data:`_COUNT_ATTRIBUTES`, per
+#: type value and top-level attribute (not ``@skip``): each distinct text value and how
+#: often it was read (a list's first ``@elems`` elements stand for the list). An
+#: attribute with more than ``@maxValues`` distinct values returns nothing.
+_ALLOWED_VALUES = (
+    "FOR d IN @@c {filter}LIMIT @lim "
+    "LET t = {t} "
+    "FOR k IN ATTRIBUTES(d) "
+    "FILTER k NOT IN @skip "
+    "LET v = d[k] "
+    "FOR x IN (IS_ARRAY(v) ? SLICE(v, 0, @elems) : [v]) "
+    "FILTER IS_STRING(x) "
+    "COLLECT tv = t, name = k, val = x WITH COUNT INTO n "
+    "COLLECT tv2 = tv, name2 = name INTO g = {{v: val, n}} "
+    "FILTER LENGTH(g) <= @maxValues "
+    "RETURN {{tv: tv2, name: name2, values: g}}"
+)
+
+
+def _count_allowed_values(
+    db: StandardDatabase,
+    collection_name: str,
+    exclude: set[str],
+    *,
+    type_field: str | None,
+    limit: int,
+    max_values: int,
+    value: Any = None,
+) -> dict[str | None, dict[str, dict[str, int]]]:
+    """Run :data:`_ALLOWED_VALUES`: ``{type value: {attribute: {value: count}}}``.
+
+    Keys as :func:`_count_attributes`'s buckets, so each list comes from the documents
+    its bucket counted.
+    """
+    bind: dict[str, Any] = {
+        "@c": collection_name,
+        "lim": limit,
+        "elems": LIST_ELEMENTS_SAMPLED,
+        "skip": sorted(exclude),
+        "maxValues": max_values,
+    }
+    t = _PRIMARY.format(x="d[@field]") if type_field else "null"
+    where = ""
+    if type_field:
+        bind["field"] = type_field
+        if value is not None:
+            bind["val"] = value
+            where = "FILTER " + _PRIMARY.format(x="d[@field]") + " == @val "
+    out: dict[str | None, dict[str, dict[str, int]]] = {}
+    for row in aql_execute(db, _ALLOWED_VALUES.format(t=t, filter=where), bind_vars=bind):
+        if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not isinstance(row.get("values"), list):
+            continue
+        tv = row.get("tv")
+        counts = {
+            g["v"]: g["n"]
+            for g in row["values"]
+            if isinstance(g, dict) and isinstance(g.get("v"), str) and isinstance(g.get("n"), int)
+        }
+        out.setdefault(None if tv is None else str(tv), {})[row["name"]] = counts
+    return out
+
+
+def _value_counts(entry: dict[str, Any], field: str | None) -> dict[str, int]:
+    """``{type value: documents}`` over the whole collection, from the type detection."""
+    items = (entry.get("sample_field_value_counts") or {}).get(field) if field else None
+    return {
+        str(i["value"]): i["count"]
+        for i in items or []
+        if isinstance(i, dict) and "value" in i and isinstance(i.get("count"), int)
+    }
+
+
+def _allowed_lists(
+    values: dict[str, dict[str, int]], bucket: _Bucket, max_values: int, *, documents: Any
+) -> dict[str, Any]:
+    """The qualifying lists of one bucket; complete when it read all *documents*."""
+    complete = isinstance(documents, int) and bucket.sampled == documents
+    return {
+        name: allowed_entry(counts, complete=complete)
+        for name, counts in sorted(values.items())
+        if qualifies(counts, bucket.kinds.get(name), max_values)
+    }
 
 
 class _Bucket:
@@ -178,23 +266,38 @@ def _attribute_profile(
     type_field: str | None,
     type_values: list[str] | None,
     limit: int,
+    allowed_value_limit: int | None = None,
+    documents: Any = None,
+    type_counts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``observed_fields`` from the counting pass: names, counts, and lists of scalars.
+
+    With *allowed_value_limit*, also each text attribute's observed allowed values
+    (:data:`_ALLOWED_VALUES`); a list is complete when its bucket read every one of the
+    collection's *documents* (or of a type value's *type_counts*).
 
     With a type field, every type value gets a bucket: one the pass did not reach (it
     sits past the first *limit* documents) is read on its own. Lists are judged
     collection-wide, as nested conflicts are: one attribute is one property mapping
     per entity, and reading a scalar as a one-element list is harmless.
     """
-    buckets, lists, nested = _count_attributes(
-        db, collection_name, exclude, type_field=type_field if type_values else None, limit=limit
-    )
+    by_field = type_field if type_values else None
+    buckets, lists, nested = _count_attributes(db, collection_name, exclude, type_field=by_field, limit=limit)
+    allowed: dict[str | None, dict[str, dict[str, int]]] = {}
+    if allowed_value_limit:
+        try:
+            allowed = _count_allowed_values(
+                db, collection_name, exclude, type_field=by_field, limit=limit, max_values=allowed_value_limit
+            )
+        except Exception as exc:  # the counts stand without the lists
+            logger.warning("could not read the allowed values of %s: %s", collection_name, exc)
     out: dict[str, Any]
     if type_field and type_values:
         by_type: dict[str, list[str]] = {}
         counts_by_type: dict[str, dict[str, int]] = {}
         kinds_by_type: dict[str, dict[str, dict[str, int]]] = {}
         sampled_by_type: dict[str, int] = {}
+        allowed_by_type: dict[str, Any] = {}
         for tv in type_values:
             bucket = buckets.get(str(tv))
             if bucket is None or not bucket.sampled:
@@ -212,17 +315,41 @@ def _attribute_profile(
                 bucket = alone.get(str(tv)) or _Bucket()
                 lists |= more_lists
                 nested |= more_nested
+                if allowed_value_limit:
+                    with contextlib.suppress(Exception):  # no list is the safe outcome
+                        allowed.update(
+                            _count_allowed_values(
+                                db,
+                                collection_name,
+                                exclude,
+                                type_field=type_field,
+                                limit=PROPERTY_SAMPLE_PER_UNREACHED_TYPE,
+                                max_values=allowed_value_limit,
+                                value=tv,
+                            )
+                        )
             observed = bucket.observed()
             by_type[str(tv)] = observed["fields"]
             counts_by_type[str(tv)] = observed["field_counts"]
             kinds_by_type[str(tv)] = observed["field_kinds"]
             sampled_by_type[str(tv)] = bucket.sampled
+            if allowed_value_limit:
+                found = _allowed_lists(
+                    allowed.get(str(tv)) or {},
+                    bucket,
+                    allowed_value_limit,
+                    documents=(type_counts or {}).get(str(tv)),
+                )
+                if found:
+                    allowed_by_type[str(tv)] = found
         out = {
             "by_type": by_type,
             "field_counts_by_type": counts_by_type,
             "field_kinds_by_type": kinds_by_type,
             "sampled_by_type": sampled_by_type,
         }
+        if allowed_value_limit:
+            out[BY_TYPE_KEY] = allowed_by_type
     else:
         whole = _Bucket()
         for bucket in buckets.values():
@@ -230,6 +357,9 @@ def _attribute_profile(
             for k, n in bucket.counts.items():
                 whole.add(k, n, bucket.kinds.get(k))
         out = {**whole.observed(), "sampled": whole.sampled}
+        if allowed_value_limit:
+            values = allowed.get(None) or {}
+            out[WHOLE_KEY] = _allowed_lists(values, whole, allowed_value_limit, documents=documents)
     list_fields = sorted(lists - nested)
     if list_fields:
         out["list_fields"] = list_fields
@@ -461,9 +591,15 @@ def _detect_observed_fields(
     type_values: list[str] | None = None,
     nested_field_depth: int = 0,
     property_sample_limit: int = PROPERTY_SAMPLE_LIMIT,
+    allowed_value_limit: int | None = None,
+    documents: Any = None,
+    type_counts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Detect property fields for a collection, per type value when it has a type field.
+
+    With *allowed_value_limit* (issue #93), ``allowed_values`` (or
+    ``allowed_values_by_type``) holds each text attribute's observed allowed values.
 
     Attributes are counted over up to *property_sample_limit* documents
     (:func:`_attribute_profile`, PRD §3.4): ``fields`` / ``field_counts`` / ``sampled``,
@@ -488,6 +624,9 @@ def _detect_observed_fields(
             type_field=type_field,
             type_values=type_values,
             limit=property_sample_limit,
+            allowed_value_limit=allowed_value_limit,
+            documents=documents,
+            type_counts=type_counts,
         )
     except Exception as exc:
         logger.warning("could not count the attributes of %s: %s", collection_name, exc)
@@ -1070,6 +1209,7 @@ def snapshot_physical_schema(
     min_type_value_count: int = 0,
     nested_field_depth: int = 0,
     property_sample_limit: int | None = None,
+    allowed_value_limit: int | None = None,
 ) -> dict[str, Any]:
     """
     Deterministic physical schema snapshot using python-arango Database.
@@ -1100,8 +1240,15 @@ def snapshot_physical_schema(
     ``property_sample_limit`` is how many documents per collection the attribute
     counting pass reads (PRD §3.4; default ``PROPERTY_SAMPLE_LIMIT``). It is recorded
     on the snapshot, so it is part of the fingerprint.
+
+    ``allowed_value_limit`` (1 to 1,000; default ``None`` = off; PRD §3.2, issue #93)
+    also lists each text attribute's observed values when it has at most that many
+    distinct ones and they repeat. The lists are real data values: off unless asked,
+    never sent to a model, and recorded with the limit on the snapshot, so they are
+    part of the fingerprint.
     """
     depth = nested_depth(nested_field_depth)
+    allowed_limit = valid_limit(allowed_value_limit)
     sample_limit = (
         property_sample_limit
         if isinstance(property_sample_limit, int)
@@ -1144,6 +1291,8 @@ def snapshot_physical_schema(
         snapshot["min_type_value_count"] = floor
     if depth:
         snapshot["nested_field_depth"] = depth
+    if allowed_limit:
+        snapshot["allowed_value_limit"] = allowed_limit
 
     # ── Phase 1: Collect metadata for every collection ──────────────────
     entries: list[dict[str, Any]] = []
@@ -1246,6 +1395,9 @@ def snapshot_physical_schema(
             type_values=type_values,
             nested_field_depth=depth,
             property_sample_limit=sample_limit,
+            allowed_value_limit=allowed_limit,
+            documents=entry.get("count"),
+            type_counts=_value_counts(entry, best_field),
         )
 
     # ── Phase 5: Full document sampling (optional) ──────────────────────
