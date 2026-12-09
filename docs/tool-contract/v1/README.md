@@ -52,8 +52,18 @@ The tool is designed to be callable via:
   a property that no longer exists, or when the analysis uses a reserved key
   otherwise: `id` and `propertyIds` on a mapping entry, and `id` on a foreign-key
   `reference`, are reserved for mapping ids. An id is stable across a `from_csi`
-  round trip, and not across a fresh analysis that renames an entity or property
-  (carrying ids across a rename is issue #52). To move a document to a new
+  round trip. With `outputOptions.csiPrevious` published under the same
+  `csiPublisherUri`, an entry at the same physical location (collection or table,
+  field, path or column, edge collection, foreign-key join) keeps its id whatever it
+  is now called (a property with neither `path` nor `field` is stored under its key,
+  per CSI 1.1, so a new key without a `field` is a new attribute), and an id that document used is never minted for another location
+  (that entry gets `<id>/<n>`); see the PRD, issue #52. Passing `csiPrevious` with
+  the same URI attests it is the predecessor publication: when both documents state
+  `provenance.source.ref` it must match, a `kind` or `ref` on one side only or a
+  different source `kind` is refused, and with no `ref` on either side a wrong `csiPrevious`
+  cannot be detected. Two entries sharing a location the other document also has,
+  or an id that contradicts its location's old one, fail with `INVALID_REQUEST`.
+  A `csiPrevious` under another publisher carries nothing. To move a document to a new
   publisher on purpose, remove its mapping ids and `metadata.publisherUri`, then
   supply the new `csiPublisherUri`. Conceptual names are put in OWL form by
   default; when two names would become one (`user` and `users`, or `account_id`
