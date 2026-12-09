@@ -171,6 +171,8 @@ def to_csi(
     from another publisher (never re-minted), a ``propertyIds`` key whose property
     is gone (never dropped silently), a ``columns[].property`` naming no property or
     one another column already names, or OWL naming merging two properties into one name.
+    It also refuses a foreign-key relationship that matches several conceptual
+    relationships of its type, rather than attach its ``reference`` to one of them.
     """
     return _to_csi(
         analysis,
@@ -497,20 +499,28 @@ def _lift_attribute_references(doc: dict[str, Any]) -> dict[str, Any]:
     rels = doc["arangoPhysicalMapping"]["relationships"]
     conceptual = doc.get("conceptualModel")
     concept_rels = conceptual.get("relationships") if isinstance(conceptual, dict) else None
-    by_type = {
-        r.get("type"): r for r in (concept_rels if isinstance(concept_rels, list) else []) if isinstance(r, dict)
-    }
+    by_type: dict[Any, list[dict[str, Any]]] = {}
+    for r in concept_rels if isinstance(concept_rels, list) else []:
+        if isinstance(r, dict):
+            by_type.setdefault(r.get("type"), []).append(r)
 
     unattributed: list[str] = []
     for name in [n for n, spec in rels.items() if isinstance(spec, dict) and spec.get("style") == "FOREIGN_KEY"]:
         spec = rels.pop(name)
         reference = {key: spec[key] for key in _REFERENCE_FIELDS if key in spec}
         reference["origin"] = "declared" if spec.get("method") == "declared" else "inferred"
-        target = by_type.get(name)
-        if target is None:
+        targets = by_type.get(name, [])
+        if not targets:
             unattributed.append(name)
             continue
-        target["reference"] = reference
+        if len(targets) > 1:
+            # Attaching to one of them would be a guess, and the others would read as unjoined.
+            raise SchemaAnalyzerError(
+                f"foreign-key relationship {name!r} matches {len(targets)} conceptual relationships "
+                "of that type; it can be lifted onto exactly one",
+                code="INVALID_REQUEST",
+            )
+        targets[0]["reference"] = reference
     if unattributed:
         # Never silent: a reference with no conceptual relationship cannot be carried.
         doc.setdefault("provenance", {})["unattributedReferences"] = sorted(unattributed)
@@ -531,6 +541,12 @@ def _restore_attribute_references(conceptual: Any, physical: Any) -> tuple[Any, 
     for rel in conceptual["relationships"]:
         if not isinstance(rel, dict) or not isinstance(rel.get("reference"), dict):
             continue
+        if rel["type"] in pm_rels:
+            # The physical mapping is keyed by type: restoring would overwrite a mapping.
+            raise ValueError(
+                f"conceptual relationship {rel['type']!r} carries a reference, but the physical mapping "
+                "already has a relationship of that type; a CSI document must not map one type twice"
+            )
         reference = dict(rel.pop("reference"))
         reference.pop("origin", None)
         pm_rels[rel["type"]] = {"style": "FOREIGN_KEY", **reference, "enforced": False}
@@ -547,8 +563,9 @@ def from_csi(csi: dict[str, Any]) -> dict[str, Any]:
     carried through unchanged, so ``to_csi`` → ``from_csi`` round-trips them.
 
     The mapping is read from ``arangoPhysicalMapping``, else from its alias
-    ``physicalMapping``; a document carrying both with different values is refused.
-    Mapping ids, ``relation`` / ``columns`` and ``provenance.publisher.uri`` (as
+    ``physicalMapping``; a document carrying both with different values is refused, as is
+    a ``reference`` whose relationship type the mapping already maps (restoring it would
+    overwrite that mapping). Mapping ids, ``relation`` / ``columns`` and ``provenance.publisher.uri`` (as
     ``metadata.publisherUri``) are kept, so ``to_csi`` writes the same ids again.
     """
     conceptual = csi.get("conceptualModel")

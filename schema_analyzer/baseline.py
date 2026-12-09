@@ -5,6 +5,7 @@ from typing import Any
 from .conceptual import ConceptualSchema
 from .defaults import UNRESOLVED_ENDPOINT
 from .field_types import UNKNOWN
+from .fk_inference import _qualified_name
 from .mapping import PhysicalMapping
 from .nested_fields import conflicted_names
 from .type_detection import (
@@ -589,6 +590,7 @@ def infer_baseline_from_snapshot(
     # Also use graph definitions for PG endpoint resolution
     _enrich_endpoints_from_graphs(collections, snapshot, collection_to_entities)
 
+    edge_rels: list[tuple[str, dict[str, Any], dict[str, Any]]] = []  # (type, conceptual, mapping)
     for col in collections:
         if not isinstance(col, dict):
             continue
@@ -621,14 +623,6 @@ def infer_baseline_from_snapshot(
                     collection_to_entities=collection_to_entities,
                 )
                 props = _extract_properties(col, type_value=raw)
-                cs.relationships.append(
-                    {
-                        "type": rel_type,
-                        "fromEntity": from_ent,
-                        "toEntity": to_ent,
-                        "properties": _conceptual_properties(props),
-                    }
-                )
                 rel_mapping: dict[str, Any] = {
                     "style": "GENERIC_WITH_TYPE",
                     "edgeCollectionName": collection_name,
@@ -636,7 +630,18 @@ def infer_baseline_from_snapshot(
                     "typeValue": raw,
                 }
                 _add_indexes_and_properties(rel_mapping, edge_indexes, props)
-                pm.relationships[rel_type] = rel_mapping
+                edge_rels.append(
+                    (
+                        rel_type,
+                        {
+                            "type": rel_type,
+                            "fromEntity": from_ent,
+                            "toEntity": to_ent,
+                            "properties": _conceptual_properties(props),
+                        },
+                        rel_mapping,
+                    )
+                )
         else:
             if "PG_DEDICATED_EDGE" not in detected_patterns:
                 detected_patterns.append("PG_DEDICATED_EDGE")
@@ -648,17 +653,42 @@ def infer_baseline_from_snapshot(
                 collection_to_entities=collection_to_entities,
             )
             props = _extract_properties(col)
-            cs.relationships.append(
-                {
-                    "type": rel_type,
-                    "fromEntity": from_ent,
-                    "toEntity": to_ent,
-                    "properties": _conceptual_properties(props),
-                }
-            )
             rel_mapping = {"style": "DEDICATED_COLLECTION", "edgeCollectionName": collection_name}
             _add_indexes_and_properties(rel_mapping, edge_indexes, props)
-            pm.relationships[rel_type] = rel_mapping
+            edge_rels.append(
+                (
+                    rel_type,
+                    {
+                        "type": rel_type,
+                        "fromEntity": from_ent,
+                        "toEntity": to_ent,
+                        "properties": _conceptual_properties(props),
+                    },
+                    rel_mapping,
+                )
+            )
+
+    # The physical mapping is keyed by type, so two edge collections yielding one type
+    # would overwrite each other. The first edge collection by name keeps the plain type;
+    # the others are qualified as foreign keys are (``<type>_VIA_<COLLECTION>``), the
+    # conceptual type and the mapping key together, whatever order collections are listed in.
+    taken = {rel_type for rel_type, _, _ in edge_rels}
+    claimed: set[str] = set()
+    names: dict[int, str] = {}
+    for i in sorted(
+        range(len(edge_rels)),
+        key=lambda i: (str(edge_rels[i][2]["edgeCollectionName"]), str(edge_rels[i][2].get("typeValue", ""))),
+    ):
+        rel_type, _, rel_mapping = edge_rels[i]
+        if rel_type in claimed:
+            rel_type = _qualified_name(rel_type, str(rel_mapping["edgeCollectionName"]), taken)
+            taken.add(rel_type)
+        claimed.add(rel_type)
+        names[i] = rel_type
+    for i, (_, rel, rel_mapping) in enumerate(edge_rels):
+        rel["type"] = names[i]
+        cs.relationships.append(rel)
+        pm.relationships[names[i]] = rel_mapping
 
     entity_caps: list[dict[str, Any]] = []
     relationship_caps: list[dict[str, Any]] = []

@@ -84,6 +84,24 @@
   consumer imports them. They were `typing.Literal` aliases, so no runtime value changes.
 
 ### Fixed
+- **Edge collections sharing a relationship type no longer overwrite each other (issue #53).**
+  The physical mapping is keyed by relationship type, so when two edge collections (generic
+  or dedicated) produced one type, the last one listed replaced the others: their mappings
+  were lost, the conceptual model kept every row (exact duplicates included), and the
+  document still validated.
+  - **Now:** the first edge collection by name keeps the plain type; each other one is
+    named `<type>_VIA_<COLLECTION>` (then `_<n>`), the rule foreign-key relationships
+    already follow, in the conceptual model and the mapping alike. OWL naming then
+    lowerCamels it (`linksToViaE2`). The stored `typeValue` is unchanged, so traversal
+    and statistics read the right edges. Names no longer depend on collection order.
+  - **Output change:** only for input that used to lose a mapping. Which collection keeps
+    the plain type is now chosen by name, so a database that silently kept the last one
+    listed may now name a different collection's relationship plainly. With a publisher
+    URI, the qualified relationship gets a new mapping id.
+  - **Refused instead of guessed:** `to_csi` raises `INVALID_REQUEST` when a foreign-key
+    relationship matches several conceptual relationships of its type (it was attached to
+    the last one), and `from_csi` raises `ValueError` when restoring a reference would
+    overwrite a relationship mapping of the same type (one was dropped).
 - **A CSI with a list attribute no longer fails through the tool (issue #51).** The tool
   response schema allowed `csiVersion` "1" and "1.1" only, so `run_tool`'s `csi` operation
   answered `INTERNAL_ERROR` for any document that used `multiValued` (1.2). Both copies now
