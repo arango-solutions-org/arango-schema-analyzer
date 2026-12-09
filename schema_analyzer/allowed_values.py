@@ -79,20 +79,30 @@ def _evidence(col: dict[str, Any], spec: dict[str, Any], limit: int) -> dict[str
     if isinstance(whole, dict):
         return whole
     if isinstance(by_type, dict):
-        return _merged(observed, by_type, limit)
+        return _merged(observed, by_type, limit, documents=col.get("count"))
     return {}
 
 
-def _merged(observed: dict[str, Any], by_type: dict[str, Any], limit: int) -> dict[str, Any]:
+def _merged(observed: dict[str, Any], by_type: dict[str, Any], limit: int, *, documents: Any = None) -> dict[str, Any]:
     """Lists for a collection mapped whole over its type values.
 
     An attribute gets one only when every type value holding it has one (a type value
-    over the limit has no list to add), and the sum still qualifies.
+    over the limit has no list to add), and the sum still qualifies. ``complete`` is
+    true only when every document in the collection was read across those buckets
+    (untyped documents, overflow type values or a partially-sampled bucket leave it
+    false).
     """
     counts_by_type = observed.get("field_counts_by_type")
     kinds_by_type = observed.get("field_kinds_by_type")
     if not isinstance(counts_by_type, dict) or not isinstance(kinds_by_type, dict):
         return {}
+    sampled_by_type = observed.get("sampled_by_type")
+    all_docs_read = (
+        isinstance(documents, int)
+        and not isinstance(documents, bool)
+        and isinstance(sampled_by_type, dict)
+        and sum(n for n in sampled_by_type.values() if isinstance(n, int) and not isinstance(n, bool)) == documents
+    )
     holders: dict[str, list[str]] = {}
     for tv, counts in counts_by_type.items():
         for attribute in counts if isinstance(counts, dict) else {}:
@@ -100,7 +110,7 @@ def _merged(observed: dict[str, Any], by_type: dict[str, Any], limit: int) -> di
     out: dict[str, Any] = {}
     for attribute, tvs in holders.items():
         total: dict[str, int] = {}
-        complete = True
+        complete = all_docs_read
         kinds: dict[str, int] = {}
         for tv in tvs:
             bucket = by_type.get(tv)

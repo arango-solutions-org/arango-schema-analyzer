@@ -241,6 +241,45 @@ def test_a_snapshot_without_lists_is_passed_through_unchanged():
     assert "allowed_values" not in stripped["collections"][0]["observed_fields"]
 
 
+def test_redact_snapshot_for_egress_always_removes_allowed_values():
+    from schema_analyzer.redaction import RedactionOptions, redact_snapshot_for_egress
+
+    plain = snapshot_physical_schema(NestedFakeDB({"people": PEOPLE}))
+    assert redact_snapshot_for_egress(plain, None) is plain
+    assert redact_snapshot_for_egress(plain, RedactionOptions()) is plain
+
+    whole = snapshot_physical_schema(NestedFakeDB({"people": PEOPLE}), allowed_value_limit=5)
+    for opts in (None, RedactionOptions(), RedactionOptions(mask_field_values=True, mask_field_names=True)):
+        redacted = redact_snapshot_for_egress(whole, opts)
+        assert "allowed_values" not in redacted["collections"][0]["observed_fields"]
+        assert "SUSPENDED" not in json.dumps(redacted)
+    assert "allowed_values" in whole["collections"][0]["observed_fields"]
+
+    things = [{"_key": f"p{i}", "type": "Person", "state": "ON" if i < 3 else "OFF"} for i in range(4)]
+    things += [{"_key": f"c{i}", "type": "Company", "state": "OPEN"} for i in range(2)]
+    by_type = snapshot_physical_schema(NestedFakeDB({"things": things}), allowed_value_limit=5)
+    for opts in (None, RedactionOptions(mask_field_values=True, mask_field_names=True)):
+        redacted = redact_snapshot_for_egress(by_type, opts)
+        assert "allowed_values_by_type" not in redacted["collections"][0]["observed_fields"]
+        assert "OPEN" not in json.dumps(redacted)
+    assert "allowed_values_by_type" in by_type["collections"][0]["observed_fields"]
+
+
+def test_whole_collection_merge_is_not_complete_when_documents_were_unread(monkeypatch):
+    things = [{"_key": f"p{i}", "type": "Person", "state": "ON" if i < 4 else "OFF"} for i in range(6)]
+    things += [{"_key": f"c{i}", "type": "Company", "state": "OPEN"} for i in range(4)]
+    # All documents typed and read -> complete is True.
+    full = _analyze(monkeypatch, {"things": things}, allowedValueLimit=5, entityStrategy="collection")
+    state_full = next(p for p in full["conceptualSchema"]["entities"][0]["properties"] if p["name"] == "state")
+    assert state_full["allowedValues"]["complete"] is True
+
+    # An untyped document sits outside the per-type buckets -> complete must be False.
+    with_untyped = [*things, {"_key": "u0", "state": "UNSEEN"}]
+    partial = _analyze(monkeypatch, {"things": with_untyped}, allowedValueLimit=5, entityStrategy="collection")
+    state_partial = next(p for p in partial["conceptualSchema"]["entities"][0]["properties"] if p["name"] == "state")
+    assert state_partial["allowedValues"]["complete"] is False
+
+
 # ── CSI and the contract ────────────────────────────────────────────────────
 
 
