@@ -295,8 +295,11 @@ def _two_fks() -> dict[str, Any]:
 def test_a_new_reference_sharing_a_type_with_a_carried_one_does_not_reuse_a_retired_id():
     """Arthur's #52 review: ``orders → customers`` (ownedBy) retires, ``invoices → customers``
     is renamed to ownedBy keeping its id, and a new ownedBy ``shipments → customers`` must
-    not take the retired ownedBy id."""
-    from schema_analyzer.csi import _mint_mapping_ids
+    not take the retired ownedBy id.
+
+    Validation refuses the two ownedBy rows (#53), but minting runs before it, so the
+    reservation must still hold: the id is never reused, whatever validation then says."""
+    from schema_analyzer.csi import _mint_mapping_ids, _relationship_uniqueness_issues
     from schema_analyzer.csi.id_carry import mapping_ids
 
     v1 = _two_fks()
@@ -312,7 +315,9 @@ def test_a_new_reference_sharing_a_type_with_a_carried_one_does_not_reuse_a_reti
     owned_by = f"{BASE}/mapping/relationship/ownedBy/reference"
     refs = [r["reference"]["id"] for r in out["conceptualModel"]["relationships"]]
     assert refs == [f"{BASE}/mapping/relationship/belongsTo/reference", f"{owned_by}/2"]
-    assert validate_csi(out, naming=False) == []
+    duplicate = "conceptualModel.relationships[1].type 'ownedBy' duplicates relationships[0]"
+    assert [issue for issue in _relationship_uniqueness_issues(out) if duplicate in issue]
+    assert [issue for issue in validate_csi(out, naming=False) if duplicate in issue]
 
 
 def test_two_new_references_sharing_a_type_are_still_refused():
@@ -325,7 +330,9 @@ def test_two_new_references_sharing_a_type_are_still_refused():
         rel["type"] = "shippedTo"
         del rel["reference"]["id"]
     out = _mint_mapping_ids(v2, BASE, mapping_ids(v1))
-    assert any("duplicate" in issue for issue in validate_csi(out, naming=False))
+    issues = validate_csi(out, naming=False)
+    assert any("duplicate" in issue for issue in issues)
+    assert "conceptualModel.relationships[1].type 'shippedTo' duplicates relationships[0]" in " ".join(issues)
 
 
 # ── Source boundary ─────────────────────────────────────────────────────────
