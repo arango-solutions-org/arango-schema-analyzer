@@ -50,14 +50,17 @@ The tool is designed to be callable via:
   `csiPublisherUri` and `metadata.publisherUri` differ, when carried ids belong to
   a different publisher, when a `propertyIds` entry names
   a property that no longer exists, or when the analysis uses a reserved key
-  otherwise: `id` and `propertyIds` on a mapping entry, and `id` on a foreign-key
-  `reference`, are reserved for mapping ids. An id is stable across a `from_csi`
+  otherwise: `id` and `propertyIds` on a mapping entry, `id` on a foreign-key
+  `reference`, and `id` on a conceptual relationship are reserved for mapping ids.
+  Every conceptual relationship gets an `id`: its physical mapping's when it has one,
+  else its own (issue #53). An id is stable across a `from_csi`
   round trip. With `outputOptions.csiPrevious` published under the same
   `csiPublisherUri`, an entry at the same physical location (collection or table,
   field, path or column, edge collection, foreign-key join) keeps its id whatever it
   is now called (a property with neither `path` nor `field` is stored under its key,
   per CSI 1.1, so a new key without a `field` is a new attribute), and an id that document used is never minted for another location
-  (that entry gets `<id>/<n>`); see the PRD, issue #52. Passing `csiPrevious` with
+  (that entry gets `<id>/<n>`); see the PRD, issue #52. A conceptual relationship with
+  no physical mapping keeps its id while its `type` is unchanged (issue #53). Passing `csiPrevious` with
   the same URI attests it is the predecessor publication: when both documents state
   `provenance.source.ref` it must match, a `kind` or `ref` on one side only or a
   different source `kind` is refused, and with no `ref` on either side a wrong `csiPrevious`

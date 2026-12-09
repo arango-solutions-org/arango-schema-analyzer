@@ -749,12 +749,12 @@ is added, and the two keys travel with or without a publisher. **Mapping ids:** 
 publisher URI (`to_csi(publisher_uri=...)`, tool `outputOptions.csiPublisherUri`, or
 `metadata.publisherUri` kept by `from_csi`), `to_csi` records
 `provenance.publisher.uri` and gives every entity and relationship mapping an `id`,
-every property mapping a `propertyIds` entry (beside `properties`, which stays strict)
-and every lifted foreign-key `reference` an `id`. A conceptual relationship with neither
-a physical mapping nor a `reference` is not a mapping entry and gets no id. The URI is
-an absolute http(s) URI without query or fragment, and is the namespace of **one**
-published CSI document: the publisher gives each document its own, so no two documents
-share an id. Ids are minted from conceptual names only when missing; an id already present
+every property mapping a `propertyIds` entry (beside `properties`, which stays strict),
+every lifted foreign-key `reference` an `id`, and every conceptual relationship an `id`
+(#53, below). The URI is an absolute http(s) URI without query or fragment, and is the
+namespace of **one** published CSI document: the publisher gives each document its own,
+so no two documents share an id. Ids are minted from conceptual names only when missing;
+an id already present
 is never replaced. An id is stable across a `from_csi` round trip. **Ids follow the
 physical location (#52):** given `previous` (`to_csi(previous=…)`, tool
 `outputOptions.csiPrevious`) published under the URI of this export, an entry at the same
@@ -782,12 +782,12 @@ documents. `source.fingerprint` is not used: it hashes the schema snapshot and c
 with any schema change, so it names a state, not a source. A `previous` under another
 URI carries and reserves nothing (a deliberate publisher move). Only the immediately
 previous document is consulted: there is no id registry, so an id retired two
-publications back can be minted again. A relationship with no mapping entry getting an
-id is #53.
-`id` and `propertyIds` on a mapping entry, and `id` on a foreign-key `reference`, are
-reserved for mapping ids; `to_csi` refuses an analysis that uses them otherwise. **Alias:** with a
-publisher URI, `to_csi` also writes `physicalMapping`, equal to `arangoPhysicalMapping`,
-which stays required for v1 readers; without one the output is byte-identical to earlier
+publications back can be minted again.
+`id` and `propertyIds` on a mapping entry, `id` on a foreign-key `reference`, and `id` on
+a conceptual relationship are reserved for mapping ids; `to_csi` refuses an analysis that
+uses them otherwise. **Alias:** with a publisher URI, `to_csi` also writes
+`physicalMapping`, equal to `arangoPhysicalMapping`, which stays required for v1 readers;
+without one the output is byte-identical to earlier
 releases, except that an analysis using the reserved keys above is refused. **Refusals:** `validate_csi` requires, once any id is present, a publisher,
 complete coverage, ids under the publisher, no duplicates, `propertyIds` keys equal to
 `properties` keys and equal alias copies. `to_csi` runs the same check before it returns
@@ -853,6 +853,49 @@ Physical relationship mappings and their underlying edge information remain pres
 Direct CSI validation and export continue to reject duplicate relationship types. Older
 CSI documents remain readable, and previous documents remain subject to the existing
 identity carry-forward rules.
+
+**Conceptual relationship ids (issue #53).** With a publisher URI, every
+`conceptualModel.relationships[]` row has an `id`, minted by the same allocator as the
+other mapping ids. **One relationship, one id:** a row whose `type` keys an
+`arangoPhysicalMapping.relationships` entry has that entry's `id`, copied rather than minted
+from the type, so a relationship renamed on the same edge collection keeps the id #52
+carried to its mapping. The shared id is counted once. Any other row, a lifted foreign key
+included, gets `<publisher>/mapping/relationship/<type>`. A foreign key's `reference.id`
+(`…/<type>/reference`) stays a separate identity that follows the join. **Carry-forward:** a
+mapped row's id follows its mapping's physical location. An unmapped row has no location:
+its `type`, unique in a document, names the relationship slot. The same type keeps its id
+whatever its endpoints, and a new type mints a new one. Two unmapped rows of one type in
+either document are refused (`INVALID_REQUEST`); `previous` is not otherwise checked for
+#53 uniqueness. **Foreign-key fallback:** a lifted foreign key whose type matched nothing
+is matched by its `reference`'s join (`fromCollection`, `fromFields`, `toCollection`,
+`toKeyFields`, in order), the location #52 already carries `reference.id` by: when exactly
+one previous foreign key had that join, and its id did not go to a row that kept its type,
+the relationship keeps that row's id. So a foreign key renamed over an unchanged join keeps
+both ids, which stay separate. A join shared by several foreign keys on either side is
+refused (`INVALID_REQUEST`). With no such join it is a new relationship and is minted.
+Array position and id equality are never used to match. **Possible renames are refused,
+not reminted:** when an unmapped type with an id disappears and a new unmapped type
+appears between the same entities (compared by their entity mapping ids, so an entity
+rename still matches), a rename cannot be told from a replacement, so `to_csi` refuses
+(`INVALID_REQUEST`) instead of silently minting a replacement id. The caller resolves it
+by setting the row's `id` on the analysis: the old id to keep the slot, or a new one under
+the publisher to declare a new relationship.
+A new foreign key is decided by its join instead and is not refused this way; a previous
+foreign key that is gone still counts, so it is never matched to a new relationship
+without a `reference` by endpoints alone.
+**Identity transition:** an unmapped slot that gains a physical mapping takes the
+mapping's id, which is canonical; this is a transition, not preservation. The old id is
+reserved in that publication (only the immediately previous document is consulted, as
+in #52). Retired ids of either kind are reserved like any other (`<id>/<n>`). **OWL
+naming:** naming is applied to the raw type on every publication, so a stable raw type
+names the same slot and keeps its id. An override that changes an unmapped row's named
+type is a possible rename and is refused as above: `previous` records only the named
+type. A mapped row keeps its id through its mapping. **Validation:** new documents
+(`to_csi` output, `validate_csi`) must carry the id on every row once any mapping id is
+present, under the publisher, unique, and equal to its mapping's id. A `previous` may omit
+relationship ids, as documents published before #53 do; ids it does carry are still
+checked, and it is not checked for #53 type uniqueness. Republishing over such a document
+carries every physical and reference id and completes the relationship ids.
 
 #### **6.1. Additional Mapping Styles**
 - `TRIPLE` — _Shipped in 0.7.0_ as an additive annotation

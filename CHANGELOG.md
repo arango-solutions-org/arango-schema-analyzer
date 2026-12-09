@@ -3,6 +3,35 @@
 ## Unreleased
 
 ### Added
+- **Every CSI conceptual relationship has a mapping id (issue #53).** With a publisher
+  URI, `conceptualModel.relationships[].id` is set on every row. Before, a relationship
+  with neither a physical mapping nor a lifted foreign key had no identity.
+  - **One id per relationship:** a row whose `type` keys a physical relationship mapping
+    has that mapping's `id`. Any other row, a lifted foreign key included, gets
+    `…/mapping/relationship/<type>`. `reference.id` (`…/<type>/reference`) stays separate.
+  - **Carried:** with `previous` / `outputOptions.csiPrevious`, a mapped row follows its
+    mapping's physical location (#52). An unmapped row keeps its id while its `type`
+    stays the same, even if its endpoints change. Two unmapped rows of one type in either
+    document are refused (`INVALID_REQUEST`). A lifted foreign key whose type changed
+    keeps its id when exactly one previous foreign key had the same join (the location
+    its `reference.id` is already carried by). A join several foreign keys share is
+    refused, and a new join is a new relationship. Any other unmapped type replaced by a
+    new one between the same entities (an OWL naming override, say) is refused, because
+    a rename cannot be told from a replacement: set the row's `id` on the analysis to say
+    which. An unmapped
+    row that gains a physical mapping adopts the mapping's id (an identity transition),
+    and its old id is reserved. Retired relationship ids are reserved like the others
+    (`<id>/<n>`).
+  - **Refused (`INVALID_REQUEST`):** a relationship `id` without a publisher, outside the
+    publisher's namespace, not a non-empty string, duplicating another id, or differing
+    from its mapping's `id`. `validate_csi` now reports a missing relationship id once
+    any mapping id is present.
+  - **Compatibility:** the CSI schema gains an optional relationship `id` (additive on
+    `csiVersion` `"1"`). Output without a publisher is unchanged. A `previous` published
+    before this release, without relationship ids, is still accepted as `previous` and
+    republished with complete ids. Checked on its own, such a document now fails
+    `validate_csi` (missing relationship ids). r2g's
+    `csi_identities` mirror must adopt the rule.
 - **Mapping ids follow their physical location (issue #52).** With a publisher URI,
   `to_csi(previous=…)` / `outputOptions.csiPrevious` published under the same URI now
   also carries mapping ids: an entity, relationship, property or foreign-key reference at
