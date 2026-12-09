@@ -426,7 +426,8 @@ def _mint_mapping_ids(doc: dict[str, Any], base: str, reserved: frozenset[str] |
         for r in (conceptual.get("relationships") or [] if isinstance(conceptual, dict) else [])
         if isinstance(r, dict) and isinstance(r.get("reference"), dict)
     ]
-    types = Counter(str(r.get("type")) for r in rels)
+    # Only references still without an id are new; a carried one never makes a name shared.
+    types = Counter(str(r.get("type")) for r in rels if "id" not in r["reference"])
     for rel in rels:
         if "id" not in rel["reference"]:
             rel_type = str(rel.get("type"))

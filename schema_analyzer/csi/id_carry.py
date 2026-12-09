@@ -267,7 +267,8 @@ def carry_mapping_ids(
             where = f"arangoPhysicalMapping.{kind}.{name}"
             carry.put(spec, "id", old_spec.get("id"), where)
             old_ids = old_spec.get("propertyIds")
-            if not isinstance(old_ids, dict):
+            # A non-object propertyIds on the analysis is left for _identity_issues to refuse.
+            if not isinstance(old_ids, dict) or not isinstance(spec.get("propertyIds", {}), dict):
                 continue
             props_now = _by_location([(p, loc) for p, loc in property_locations(spec).items()])
             props_before = _by_location([(p, loc) for p, loc in property_locations(old_spec).items()])

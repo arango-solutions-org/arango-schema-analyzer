@@ -225,6 +225,109 @@ def test_a_composite_reference_keeps_its_id_and_field_order_matters():
     assert reordered["conceptualModel"]["relationships"][0]["reference"]["id"].endswith("/belongsTo/reference")
 
 
+def test_a_label_set_entity_matches_by_its_label_value():
+    def labels(value: str) -> dict[str, Any]:
+        return {"style": "LABELS", "collectionName": "nodes", "labelsField": "labels", "labelValue": value}
+
+    v1 = _csi(_analysis({"Person": labels("person"), "Company": labels("company")}))
+    doc = _csi(_analysis({"Human": labels("person"), "Firm": labels("company"), "Org": labels("org")}), v1)
+    assert _ents(doc)["Human"]["id"] == f"{BASE}/mapping/entity/Person"
+    assert _ents(doc)["Firm"]["id"] == f"{BASE}/mapping/entity/Company"
+    assert _ents(doc)["Org"]["id"] == f"{BASE}/mapping/entity/Org"
+    assert validate_csi(doc, naming=False) == []
+
+
+def _typed_edges(value: str) -> dict[str, Any]:
+    return _edges("links", style="GENERIC_WITH_TYPE", typeField="kind", typeValue=value)
+
+
+def test_typed_edges_sharing_a_collection_are_told_apart_by_their_discriminator():
+    ents = {"Customer": _entity("customers", {})}
+    v1 = _csi(_analysis(ents, {"placed": _typed_edges("placed"), "paid": _typed_edges("paid")}))
+    doc = _csi(_analysis(ents, {"ordered": _typed_edges("placed"), "settled": _typed_edges("paid")}), v1)
+    rels = doc["arangoPhysicalMapping"]["relationships"]
+    assert rels["ordered"]["id"] == f"{BASE}/mapping/relationship/placed"
+    assert rels["ordered"]["propertyIds"] == {"at": f"{BASE}/mapping/relationship/placed/property/at"}
+    assert rels["settled"]["id"] == f"{BASE}/mapping/relationship/paid"
+    assert validate_csi(doc, naming=False) == []
+
+
+def _join_table(name: str, schema: str = "sales") -> dict[str, Any]:
+    return {
+        "style": "DEDICATED_COLLECTION",
+        "edgeCollectionName": f"e_{name}",
+        "relation": {"kind": "table", "schema": schema, "name": name},
+        "properties": {"since": {}},
+        "columns": [{"name": "since_ts", "sqlType": "text", "property": "since"}],
+    }
+
+
+def test_a_join_table_relationship_matches_by_its_relation():
+    ents = {"Customer": _entity("customers", {})}
+    v1 = _csi(_analysis(ents, {"follows": _join_table("customer_follows")}))
+    doc = _csi(_analysis(ents, {"subscribes": _join_table("customer_follows")}), v1)
+    rel = doc["arangoPhysicalMapping"]["relationships"]["subscribes"]
+    assert rel["id"] == f"{BASE}/mapping/relationship/follows"
+    assert rel["propertyIds"] == {"since": f"{BASE}/mapping/relationship/follows/property/since"}
+    assert validate_csi(doc, naming=False) == []
+
+
+def test_a_join_table_in_another_schema_is_a_different_location():
+    ents = {"Customer": _entity("customers", {})}
+    v1 = _csi(_analysis(ents, {"follows": _join_table("customer_follows")}))
+    doc = _csi(_analysis(ents, {"subscribes": _join_table("customer_follows", "archive")}), v1)
+    assert (
+        doc["arangoPhysicalMapping"]["relationships"]["subscribes"]["id"] == f"{BASE}/mapping/relationship/subscribes"
+    )
+
+
+def _two_fks() -> dict[str, Any]:
+    v1 = _csi(_with_fk("ownedBy", ["customer_id", "region"]))
+    second = copy.deepcopy(v1["conceptualModel"]["relationships"][0])
+    second["type"] = "belongsTo"
+    second["reference"]["fromCollection"] = "invoices"
+    second["reference"]["id"] = f"{BASE}/mapping/relationship/belongsTo/reference"
+    v1["conceptualModel"]["relationships"].append(second)
+    assert validate_csi(v1, naming=False) == []
+    return v1
+
+
+def test_a_new_reference_sharing_a_type_with_a_carried_one_does_not_reuse_a_retired_id():
+    """Arthur's #52 review: ``orders → customers`` (ownedBy) retires, ``invoices → customers``
+    is renamed to ownedBy keeping its id, and a new ownedBy ``shipments → customers`` must
+    not take the retired ownedBy id."""
+    from schema_analyzer.csi import _mint_mapping_ids
+    from schema_analyzer.csi.id_carry import mapping_ids
+
+    v1 = _two_fks()
+    v2 = copy.deepcopy(v1)
+    invoices = v2["conceptualModel"]["relationships"][1]
+    invoices["type"] = "ownedBy"
+    shipments = copy.deepcopy(invoices)
+    shipments["reference"]["fromCollection"] = "shipments"
+    del shipments["reference"]["id"]
+    v2["conceptualModel"]["relationships"] = [invoices, shipments]
+
+    out = _mint_mapping_ids(v2, BASE, mapping_ids(v1))
+    owned_by = f"{BASE}/mapping/relationship/ownedBy/reference"
+    refs = [r["reference"]["id"] for r in out["conceptualModel"]["relationships"]]
+    assert refs == [f"{BASE}/mapping/relationship/belongsTo/reference", f"{owned_by}/2"]
+    assert validate_csi(out, naming=False) == []
+
+
+def test_two_new_references_sharing_a_type_are_still_refused():
+    from schema_analyzer.csi import _mint_mapping_ids
+    from schema_analyzer.csi.id_carry import mapping_ids
+
+    v1 = _two_fks()
+    v2 = copy.deepcopy(v1)
+    for rel in v2["conceptualModel"]["relationships"]:
+        rel["type"] = "shippedTo"
+        del rel["reference"]["id"]
+    out = _mint_mapping_ids(v2, BASE, mapping_ids(v1))
+    assert any("duplicate" in issue for issue in validate_csi(out, naming=False))
+
+
 # ── Source boundary ─────────────────────────────────────────────────────────
 
 
@@ -464,6 +567,17 @@ def test_without_a_publisher_previous_adds_no_ids():
     doc = to_csi(_analysis({"Client": _entity("customers", {})}), owl_naming=False, previous=V1)
     assert "id" not in _ents(doc)["Client"]
     assert "physicalMapping" not in doc
+
+
+@pytest.mark.parametrize("bad", ["not-a-dict", None])
+@pytest.mark.parametrize("with_previous", [True, False])
+def test_a_non_object_property_ids_is_invalid_request(bad, with_previous):
+    analysis = _analysis({"Customer": _entity("customers", {"email": {"field": "email"}}, propertyIds=bad)})
+    before = copy.deepcopy(analysis), copy.deepcopy(V1)
+    with pytest.raises(SchemaAnalyzerError) as err:
+        _csi(analysis, V1 if with_previous else None)
+    assert err.value.code == "INVALID_REQUEST"
+    assert (analysis, V1) == before
 
 
 def test_a_previous_that_is_not_csi_is_still_refused():
