@@ -166,11 +166,24 @@ def to_csi(
     lists it (``owner``, ``property``, ``declared``, ``sampled``). Properties are matched
     by entity name or relationship type and property name, as the document names them.
 
+    With a publisher URI, ``previous`` also carries mapping ids (issue #52): when it was
+    published under the same URI, each entry at the same physical location keeps its id
+    there, whatever it is now called, and no id ``previous`` used is minted for another
+    location (see :mod:`.id_carry` for the locations and :func:`_mint_mapping_ids` for
+    the ``<id>/<n>`` rule). A ``previous`` under another URI carries and reserves no ids.
+    Passing ``previous`` with this export's URI attests that it is the predecessor
+    publication; ``provenance.source.ref``, when both documents state it, must agree.
+    Without a ``ref`` on either side, a wrong ``previous`` under the same URI cannot be
+    detected.
+
     Raises :class:`SchemaAnalyzerError` (``INVALID_REQUEST``) rather than return a
     document :func:`validate_csi` would refuse: a malformed publisher URI, ids carried
     from another publisher (never re-minted), a ``propertyIds`` key whose property
     is gone (never dropped silently), a ``columns[].property`` naming no property or
     one another column already names, or OWL naming merging two properties into one name.
+    It also refuses a ``previous`` whose ids are invalid or whose ``provenance.source``
+    ``kind`` or ``ref`` differs or is stated on one side only, two entries sharing a physical location that
+    ``previous`` also has, and an entry whose id differs from its location's old one.
     """
     return _to_csi(
         analysis,
@@ -272,10 +285,15 @@ def _to_csi(
         )
     doc = _lift_attribute_references(doc)
     doc = _settle_property_mappings(doc, metadata if isinstance(metadata, dict) else {})
+    reserved: frozenset[str] | None = None
     if previous is not None:
         doc = _carry_declared_datatypes(doc, previous, previous_field)
+        if publisher_uri:
+            from .id_carry import carry_mapping_ids
+
+            doc, reserved = carry_mapping_ids(doc, previous, publisher_uri, previous_field)
     if publisher_uri:
-        doc = _mint_mapping_ids(doc, publisher_uri)
+        doc = _mint_mapping_ids(doc, publisher_uri, reserved)
         doc["physicalMapping"] = copy.deepcopy(doc["arangoPhysicalMapping"])
     issues = _identity_issues(doc)
     if issues:
@@ -350,17 +368,42 @@ def _carry_declared_datatypes(doc: dict[str, Any], previous: dict[str, Any], fie
     return doc
 
 
-def _mint_mapping_ids(doc: dict[str, Any], base: str) -> dict[str, Any]:
+def _mint_mapping_ids(doc: dict[str, Any], base: str, reserved: frozenset[str] | None = None) -> dict[str, Any]:
     """Give every mapping entry without an id one under *base* (issue #42).
 
     An id an entry already carries is never replaced, so an id survives a rename once
     it has been published. A new id is built from names, not positions, so exporting
     again or reordering mints the same ids.
+
+    *reserved* (issue #52) holds the ids the previous published document used. With it,
+    a name-built id that is reserved, or already carried by another entry, is not reused:
+    the entry gets ``<id>/<n>`` with the smallest ``n >= 2`` that is free. No name-built
+    id has that form, since a name is percent-encoded and never contains ``/``, so the
+    result does not depend on the order entries are visited. r2g's mirror
+    (``csi_identities.mint_mapping_ids``) must allocate the same way. Without *reserved*
+    minting is unchanged.
     """
     doc = copy.deepcopy(doc)  # never mutate the caller's analysis
 
     def seg(name: str) -> str:
         return quote(name, safe="")
+
+    taken: set[str] = set()
+    if reserved is not None:
+        from .id_carry import mapping_ids
+
+        taken = set(reserved) | mapping_ids(doc)
+
+    def free(candidate: str, shared: bool = False) -> str:
+        # Two new entries built from one name (*shared*) are a duplicate that
+        # _identity_issues refuses, not a reservation clash; they keep the plain id.
+        if reserved is None or shared or candidate not in taken:
+            return candidate
+        n = 2
+        while f"{candidate}/{n}" in taken:
+            n += 1
+        taken.add(f"{candidate}/{n}")
+        return f"{candidate}/{n}"
 
     physical = doc["arangoPhysicalMapping"]
     for kind, label in (("entities", "entity"), ("relationships", "relationship")):
@@ -369,16 +412,26 @@ def _mint_mapping_ids(doc: dict[str, Any], base: str) -> dict[str, Any]:
             if not isinstance(spec, dict):
                 continue
             prefix = f"{base}/mapping/{label}/{seg(name)}"
-            spec.setdefault("id", prefix)
+            if "id" not in spec:
+                spec["id"] = free(prefix)
             props = spec.get("properties")
             ids = spec.setdefault("propertyIds", {}) if isinstance(props, dict) and props else None
             if isinstance(props, dict) and isinstance(ids, dict):  # a value present, valid or not, is kept
                 for p in props:
-                    ids.setdefault(p, f"{prefix}/property/{seg(p)}")
+                    if p not in ids:
+                        ids[p] = free(f"{prefix}/property/{seg(p)}")
     conceptual = doc.get("conceptualModel")
-    for rel in conceptual.get("relationships") or [] if isinstance(conceptual, dict) else []:
-        if isinstance(rel, dict) and isinstance(rel.get("reference"), dict):
-            rel["reference"].setdefault("id", f"{base}/mapping/relationship/{seg(str(rel.get('type')))}/reference")
+    rels = [
+        r
+        for r in (conceptual.get("relationships") or [] if isinstance(conceptual, dict) else [])
+        if isinstance(r, dict) and isinstance(r.get("reference"), dict)
+    ]
+    types = Counter(str(r.get("type")) for r in rels)
+    for rel in rels:
+        if "id" not in rel["reference"]:
+            rel_type = str(rel.get("type"))
+            candidate = f"{base}/mapping/relationship/{seg(rel_type)}/reference"
+            rel["reference"]["id"] = free(candidate, shared=types[rel_type] > 1)
     return doc
 
 
