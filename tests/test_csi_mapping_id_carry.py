@@ -294,16 +294,18 @@ def _two_fks() -> dict[str, Any]:
 
 def test_a_new_reference_sharing_a_type_with_a_carried_one_does_not_reuse_a_retired_id():
     """Arthur's #52 review: ``orders → customers`` (ownedBy) retires, ``invoices → customers``
-    is renamed to ownedBy keeping its id, and a new ownedBy ``shipments → customers`` must
-    not take the retired ownedBy id."""
+    is renamed keeping its id, and a new ownedBy ``shipments → customers`` must not take
+    the retired ownedBy id. The carried relationship gets its own type so the new document
+    keeps relationship types unique (#53); ``previous`` alone reserves the retired id."""
     from schema_analyzer.csi import _mint_mapping_ids
     from schema_analyzer.csi.id_carry import mapping_ids
 
     v1 = _two_fks()
     v2 = copy.deepcopy(v1)
     invoices = v2["conceptualModel"]["relationships"][1]
-    invoices["type"] = "ownedBy"
+    invoices["type"] = "billedTo"
     shipments = copy.deepcopy(invoices)
+    shipments["type"] = "ownedBy"
     shipments["reference"]["fromCollection"] = "shipments"
     del shipments["reference"]["id"]
     v2["conceptualModel"]["relationships"] = [invoices, shipments]
@@ -325,7 +327,9 @@ def test_two_new_references_sharing_a_type_are_still_refused():
         rel["type"] = "shippedTo"
         del rel["reference"]["id"]
     out = _mint_mapping_ids(v2, BASE, mapping_ids(v1))
-    assert any("duplicate" in issue for issue in validate_csi(out, naming=False))
+    issues = validate_csi(out, naming=False)
+    assert any(issue.startswith("duplicate mapping id ") for issue in issues)
+    assert any("each relationship type must be unique" in issue for issue in issues)
 
 
 # ── Source boundary ─────────────────────────────────────────────────────────
