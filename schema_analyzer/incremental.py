@@ -25,6 +25,7 @@ import copy
 import logging
 from typing import TYPE_CHECKING, Any
 
+from .conceptual import _merge_repeated_relationship_types
 from .provenance import compute_valid_time, prior_valid_from, stamp_temporal_provenance
 from .snapshot import fingerprint_physical_counts, fingerprint_physical_shape
 from .statistics import STATISTICS_STATUS_SKIPPED_NO_DB, compute_statistics
@@ -120,10 +121,17 @@ def revalidated_copy(pr: AnalysisResult) -> tuple[dict[str, Any], dict[str, Any]
     re-stamped, and valid time is carried back along the unbroken chain
     (fingerprint-continuity, §3.13.5). Copies, so the caller's ``prior`` is
     never mutated in place. Returns ``(conceptual, physical, metadata_update)``.
+
+    Relationship rows repeating a type, as a prior from an earlier release may have
+    (issue #53), are merged as the analyzer merges them; rows that cannot be merged
+    raise ``VALIDATION_ERROR``.
     """
     completed = now_iso()
     conceptual = copy.deepcopy(pr.conceptual_schema)
     physical = copy.deepcopy(pr.physical_mapping)
+    merged = {"conceptualSchema": conceptual, "metadata": {"warnings": list(pr.metadata.warnings)}}
+    _merge_repeated_relationship_types(merged)
+    conceptual = merged["conceptualSchema"]
     stamp_temporal_provenance({"conceptualSchema": conceptual, "physicalMapping": physical}, now=completed)
     valid_time, valid_time_source, predecessor = compute_valid_time(
         completed_at=completed,
@@ -138,6 +146,8 @@ def revalidated_copy(pr: AnalysisResult) -> tuple[dict[str, Any], dict[str, Any]
         "valid_time_source": valid_time_source,
         "predecessor_fingerprint": predecessor,
     }
+    if merged["metadata"]["warnings"] != pr.metadata.warnings:
+        update["warnings"] = merged["metadata"]["warnings"]
     return conceptual, physical, update
 
 

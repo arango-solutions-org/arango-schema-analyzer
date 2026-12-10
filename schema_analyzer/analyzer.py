@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 from .allowed_values import without_allowed_values
 from .baseline import infer_baseline_from_snapshot, type_value_caps_from_snapshot, untyped_documents_from_snapshot
 from .cache import AnalysisCache, cache_from_config
-from .conceptual import ConceptualSchema
+from .conceptual import ConceptualSchema, _merge_repeated_relationship_types
 from .defaults import (
     BASELINE_NO_LLM_CONFIDENCE,
     CONFIDENCE_BASE,
@@ -139,7 +139,11 @@ def _collection_counts(snapshot: dict[str, Any]) -> dict[str, int]:
 
 
 def _schema_json(data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The result's conceptual schema and physical mapping, normalised, for every analysis path."""
+    """The result's conceptual schema and physical mapping, normalised, for every analysis path.
+
+    Relationships sharing a type are merged first (:func:`_merge_repeated_relationship_types`).
+    """
+    _merge_repeated_relationship_types(data)
     cs = data.get("conceptualSchema")
     cs = cs if isinstance(cs, dict) else {}
     pm = data.get("physicalMapping")
@@ -528,6 +532,18 @@ class AgenticSchemaAnalyzer:
             if cached:
                 logger.info("Cache hit for key prefix %s", cache_storage_key[:FINGERPRINT_DISPLAY_LENGTH])
                 parsed = AnalysisResult.model_validate(cached)
+                # An entry cached by an earlier release may repeat a relationship type
+                # (issue #53); one that cannot be merged is ignored like a fallback.
+                merged = {
+                    "conceptualSchema": parsed.conceptual_schema,
+                    "metadata": {"warnings": parsed.metadata.warnings},
+                }
+                try:
+                    _merge_repeated_relationship_types(merged)
+                except SchemaAnalyzerError as e:
+                    logger.info("Ignoring cached analysis that cannot be merged: %s", e)
+                    cached = None
+            if cached:
                 stamped = self._stamp_metadata(
                     parsed.metadata,
                     prov=prov,
@@ -736,42 +752,49 @@ class AgenticSchemaAnalyzer:
         status = state["status"]
         logger.info("Incremental analysis change-state: %s", status)
 
-        if status in (CHANGE_SHAPE_CHANGED, CHANGE_NO_CACHE):
-            result = self.analyze_physical_schema(db, **analyze_kwargs)
-            # Elements that survived the schema change keep the firstSeenAt of
-            # the run that first discovered them (PRD §3.13.2).
-            carry_forward_first_seen(
-                {"conceptualSchema": result.conceptual_schema, "physicalMapping": result.physical_mapping},
-                {"conceptualSchema": pr.conceptual_schema, "physicalMapping": pr.physical_mapping},
-            )
-            # §3.13.5: the shape changed (or there was no prior fingerprint), so valid
-            # time stays `observed` (the full analysis already stamped it); record the
-            # predecessor shape fingerprint so consumers can link the two versions.
-            # The full analysis stamps fingerprints of the whole database; keep the ones
-            # just compared (with ``exclude_collections``) so the next run compares like
-            # with like instead of seeing a shape change every time.
-            return AnalysisResult(
-                conceptual_schema=result.conceptual_schema,
-                physical_mapping=result.physical_mapping,
-                metadata=result.metadata.model_copy(
-                    update={
-                        "predecessor_fingerprint": pr.metadata.shape_fingerprint,
-                        "shape_fingerprint": state["shapeFingerprint"],
-                        "counts_fingerprint": state["countsFingerprint"],
-                    }
-                ),
-            )
-        if status == CHANGE_STATS_CHANGED:
-            return refresh_statistics(db, pr, exclude_collections=exclude_collections)
+        if status not in (CHANGE_SHAPE_CHANGED, CHANGE_NO_CACHE):
+            try:
+                if status == CHANGE_STATS_CHANGED:
+                    return refresh_statistics(db, pr, exclude_collections=exclude_collections)
+                # unchanged — the fingerprint match just revalidated every element.
+                conceptual, physical, update = revalidated_copy(pr)
+                update["incremental_refresh"] = "unchanged"
+                update["cache_hit"] = True
+                return AnalysisResult(
+                    conceptual_schema=conceptual,
+                    physical_mapping=physical,
+                    metadata=pr.metadata.model_copy(update=update),
+                )
+            except SchemaAnalyzerError as e:
+                if e.code != "VALIDATION_ERROR":
+                    raise
+                # A prior from an earlier release whose repeated relationship types
+                # cannot be merged (issue #53): analyze afresh rather than carry it.
+                logger.warning("Prior analysis cannot be carried forward, re-analyzing: %s", e)
 
-        # unchanged — the fingerprint match just revalidated every element.
-        conceptual, physical, update = revalidated_copy(pr)
-        update["incremental_refresh"] = "unchanged"
-        update["cache_hit"] = True
+        result = self.analyze_physical_schema(db, **analyze_kwargs)
+        # Elements that survived the schema change keep the firstSeenAt of
+        # the run that first discovered them (PRD §3.13.2).
+        carry_forward_first_seen(
+            {"conceptualSchema": result.conceptual_schema, "physicalMapping": result.physical_mapping},
+            {"conceptualSchema": pr.conceptual_schema, "physicalMapping": pr.physical_mapping},
+        )
+        # §3.13.5: the shape changed (or there was no prior fingerprint), so valid
+        # time stays `observed` (the full analysis already stamped it); record the
+        # predecessor shape fingerprint so consumers can link the two versions.
+        # The full analysis stamps fingerprints of the whole database; keep the ones
+        # just compared (with ``exclude_collections``) so the next run compares like
+        # with like instead of seeing a shape change every time.
         return AnalysisResult(
-            conceptual_schema=conceptual,
-            physical_mapping=physical,
-            metadata=pr.metadata.model_copy(update=update),
+            conceptual_schema=result.conceptual_schema,
+            physical_mapping=result.physical_mapping,
+            metadata=result.metadata.model_copy(
+                update={
+                    "predecessor_fingerprint": pr.metadata.shape_fingerprint,
+                    "shape_fingerprint": state["shapeFingerprint"],
+                    "counts_fingerprint": state["countsFingerprint"],
+                }
+            ),
         )
 
     async def analyze_physical_schema_async(
@@ -853,6 +876,9 @@ class AgenticSchemaAnalyzer:
                 data = unmask_field_names(data, prep.field_name_map)
             _apply_collection_name_allowlist(data, prep.snapshot, warnings)
             _apply_reconciliation(data, prep.snapshot, warnings)
+            # Here too, so rows that cannot be merged fall back to the baseline like any
+            # unusable answer; _schema_json's later pass is then a no-op.
+            _merge_repeated_relationship_types(data)
         except SchemaAnalyzerError as e:
             logger.warning("%s failed, falling back to baseline: %s", label, e)
             baseline = _infer_baseline(prep.snapshot, prep.entity_strategy)

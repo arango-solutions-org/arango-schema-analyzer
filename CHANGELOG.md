@@ -107,6 +107,44 @@
   - Port of relational-schema-analyzer#79 (PR relational-schema-analyzer#82), so the two
     engines propose the same targets.
 
+### Changed
+- **A relationship type names one conceptual relationship in a CSI document (issue #53).**
+  `conceptualModel.relationships[].type` keys the relationship's
+  `arangoPhysicalMapping.relationships` entry, so two relationships sharing a type cannot
+  both be mapped.
+  - **Now:** `validate_csi` reports, and `to_csi` raises `INVALID_REQUEST` for, a type used
+    by more than one relationship, whatever the endpoints (`linksTo` A → B beside `linksTo`
+    A → C, or the same relationship twice). Both use one message, naming the repeat's index
+    and the first one's. Types are compared after OWL naming, as the document carries them.
+    Only string types on object entries are compared; JSON Schema reports the rest.
+  - **The analyzer merges a repeated type:** an LLM may write one row per endpoint pair of
+    a generic edge type (`cites` Paper → Paper and Paper → Dataset). Those rows share one
+    physical mapping, so they are merged into one row before the analysis is returned: an
+    endpoint the rows disagree on becomes `Any`, as the baseline writes a type spanning
+    several entity types (`cites` Paper → Any), and `metadata.warnings` lists the original
+    pairs. Edges, `typeValue` and the mapping are unchanged, and no name is invented.
+    Properties are combined by name. Rows that disagree on a property's definition or on
+    another key cannot be merged without choosing one: the LLM answer is refused
+    (`VALIDATION_ERROR`) and the analysis falls back to the baseline, as for any unusable
+    answer. Analyses with one row per type are unchanged. Only well-formed rows are merged
+    (string endpoints; `properties` a list of named objects); others are left for
+    validation.
+  - **Not changed:** `from_csi` still reads older documents with a repeated type, refusing
+    only what it already refused (a reference that would overwrite a mapping), and a
+    `previous` document passed to `to_csi` is not checked. Analyses from the baseline never
+    repeat a type: edge collections sharing one are qualified (see the Fixed entry). An
+    analysis passed to `to_csi` or the tool's `csi` operation without going through the
+    analyzer is not merged, and a repeated type there is refused.
+  - **Analyses from an earlier release are merged when reused:** a cache hit, and a prior
+    that `analyze_incremental` / `refresh_statistics` carries forward, are merged the same
+    way (the prior is copied, never changed), with the same warning. A cached entry that
+    cannot be merged is ignored and the analysis re-runs; a prior that cannot be merged
+    makes `analyze_incremental` run a full analysis, and `refresh_statistics` raise
+    `VALIDATION_ERROR`. Merging twice adds no second warning.
+  - **Contract change:** a document `validate_csi` accepted before may now be refused, and
+    a hand-built analysis that repeats a type no longer exports. JSON Schema cannot say
+    this (`uniqueItems` compares whole entries), so the schema files are unchanged.
+
 ### Deprecated
 - `ConceptualSchema.get_entity_by_label`, `has_relationship_type` and `validate_pattern`
   emit a `DeprecationWarning`. Only the library's own tests call them; they will be
