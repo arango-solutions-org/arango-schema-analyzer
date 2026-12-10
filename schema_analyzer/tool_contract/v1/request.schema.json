@@ -100,6 +100,12 @@
           "default": 10000,
           "description": "Documents per collection read to count its attributes, per type value when it has a type field (PRD §3.4). A type value not reached within the limit is read on its own. Larger is slower: the scan reads that many documents."
         },
+        "allowedValueLimit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "Opt-in (PRD §3.2, issue #93): list each text attribute's observed values, with counts, when it has at most this many distinct values in the sample and the values repeat. The lists are real data values: absent means off, and they are never sent to an LLM."
+        },
         "includeSamplesInSnapshot": { "type": "boolean", "default": false },
         "entityStrategy": { "type": "string", "enum": ["auto", "collection", "labels"], "default": "auto" },
         "detectForeignKeys": {
@@ -228,7 +234,7 @@
         },
         "csiPrevious": {
           "type": "object",
-          "description": "For the csi operation: the last published CSI document. A conceptual property whose datatypeSource there is \"declared\" keeps that datatype; a sample that supports another is listed in provenance.datatypeConflicts (PRD §3.2, issue #86)."
+          "description": "For the csi operation: the last published CSI document. A conceptual property whose datatypeSource there is \"declared\" keeps that datatype; a sample that supports another is listed in provenance.datatypeConflicts (PRD §3.2, issue #86). Published under the same csiPublisherUri, it also carries mapping ids by physical location: an entry at the same location keeps its id, and an id it used is never minted for another location (issue #52). Supplying it with that URI attests it is the predecessor publication; provenance.source.ref, when both documents state it, must match, and a source kind or ref stated on one side only is refused."
         },
         "csiPublisherUri": {
           "type": "string",

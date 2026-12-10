@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 
     from arango.database import StandardDatabase
 
+from .allowed_values import without_allowed_values
 from .baseline import infer_baseline_from_snapshot, type_value_caps_from_snapshot, untyped_documents_from_snapshot
 from .cache import AnalysisCache, cache_from_config
 from .conceptual import ConceptualSchema, _merge_repeated_relationship_types
@@ -31,6 +32,7 @@ from .defaults import (
 )
 from .domain_detect import DomainHint, detect_domain, domain_hint_from_context
 from .enrichment import (
+    _apply_allowed_values,
     _apply_collection_name_allowlist,
     _apply_field_types,
     _apply_graph_membership,
@@ -95,6 +97,7 @@ def _apply_snapshot_passes(db: Any, data: dict[str, Any], snapshot: dict[str, An
     _apply_nested_fields(data, snapshot)
     _apply_list_values(data, snapshot)
     _apply_field_types(data, snapshot)
+    _apply_allowed_values(data, snapshot)
     _apply_sharding_profile(data, snapshot)
     _apply_shard_families(data)
     _apply_multitenancy(data, snapshot)
@@ -232,7 +235,8 @@ def _bound_snapshot_value_counts(snapshot: dict[str, Any], top_k: int) -> dict[s
 
 
 def _build_prompt(snapshot: dict[str, Any], *, domain_hint: DomainHint | None = None) -> str:
-    snapshot_json = stable_dumps(snapshot)
+    # Observed allowed values are real data values and never part of a prompt (#93).
+    snapshot_json = stable_dumps(without_allowed_values(snapshot))
 
     domain_block = ""
     if domain_hint:
@@ -462,6 +466,7 @@ class AgenticSchemaAnalyzer:
         min_type_value_count: int = 0,
         nested_field_depth: int = 0,
         property_sample_limit: int | None = None,
+        allowed_value_limit: int | None = None,
         _snapshot: dict[str, Any] | None = None,
     ) -> AnalysisResult | _AnalysisContext:
         """Shared setup for sync and async analysis paths.
@@ -480,6 +485,7 @@ class AgenticSchemaAnalyzer:
             min_type_value_count=min_type_value_count,
             nested_field_depth=nested_field_depth,
             property_sample_limit=property_sample_limit,
+            allowed_value_limit=allowed_value_limit,
         )
         snapshot["generated_at"] = now_iso()
         fingerprint = fingerprint_physical_schema(snapshot, include_samples=False)
@@ -673,6 +679,7 @@ class AgenticSchemaAnalyzer:
         min_type_value_count: int = 0,
         nested_field_depth: int = 0,
         property_sample_limit: int | None = None,
+        allowed_value_limit: int | None = None,
         _snapshot: dict[str, Any] | None = None,
     ) -> AnalysisResult:
         prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso())
@@ -690,6 +697,7 @@ class AgenticSchemaAnalyzer:
             min_type_value_count=min_type_value_count,
             nested_field_depth=nested_field_depth,
             property_sample_limit=property_sample_limit,
+            allowed_value_limit=allowed_value_limit,
             _snapshot=_snapshot,
         )
         if isinstance(prep, AnalysisResult):
@@ -803,6 +811,7 @@ class AgenticSchemaAnalyzer:
         min_type_value_count: int = 0,
         nested_field_depth: int = 0,
         property_sample_limit: int | None = None,
+        allowed_value_limit: int | None = None,
         _snapshot: dict[str, Any] | None = None,
     ) -> AnalysisResult:
         """Async version of analyze_physical_schema. Requires provider with agenerate()."""
@@ -821,6 +830,7 @@ class AgenticSchemaAnalyzer:
             min_type_value_count=min_type_value_count,
             nested_field_depth=nested_field_depth,
             property_sample_limit=property_sample_limit,
+            allowed_value_limit=allowed_value_limit,
             _snapshot=_snapshot,
         )
         if isinstance(prep, AnalysisResult):

@@ -608,9 +608,14 @@ def redact_snapshot_for_egress(
 ) -> dict[str, Any]:
     """Return a redacted deep copy of ``snapshot`` for LLM egress.
 
-    When ``options`` is ``None`` or inactive, returns the snapshot unchanged
-    (same object) to preserve byte-identical prompts and avoid needless copies.
+    Observed allowed-value lists (PRD §3.2, issue #93) are always removed,
+    whatever the redaction settings. When ``options`` is ``None`` or inactive
+    and the snapshot holds no lists, returns the snapshot unchanged (same
+    object) to preserve byte-identical prompts and avoid needless copies.
     """
+    from .allowed_values import without_allowed_values
+
+    snapshot = without_allowed_values(snapshot)
     if options is None or not options.active:
         return snapshot
 
