@@ -125,7 +125,9 @@ def _merge_repeated_relationship_types(data: dict[str, Any]) -> None:
     ``UNRESOLVED_ENDPOINT``, as the baseline writes a type spanning several entity types,
     and a warning in ``metadata.warnings`` lists the pairs. Properties are merged by name.
     Raises ``VALIDATION_ERROR`` when the rows disagree on a property's definition or on
-    any other key, rather than pick one. Only well-formed rows are merged (an object with
+    any other key, rather than pick one. A key a row omits is unstated there, not a
+    competing value: a ``description`` or ``reference`` only some rows give is kept, as
+    properties only some rows give are. Only well-formed rows are merged (an object with
     a non-empty string ``type``, string endpoints, and ``properties`` absent or a list of
     objects with a string ``name``); others are left for validation. A schema with one
     row per type is left unchanged.

@@ -129,6 +129,48 @@ def test_other_keys_that_disagree_are_refused_and_ones_that_agree_are_kept():
     assert err.value.code == "VALIDATION_ERROR"
 
 
+# A key one row omits is unstated there, not a competing value: the only value given is
+# kept, as properties one row omits are kept. Rows that state different values still refuse.
+
+
+def test_a_description_every_row_agrees_on_is_kept():
+    rels, _ = _merged([_rel("Paper", "Paper", description="cites"), _rel("Paper", "Dataset", description="cites")])
+    assert rels[0]["description"] == "cites"
+
+
+def test_descriptions_that_differ_are_refused():
+    data = _data([_rel("Paper", "Paper", description="cites"), _rel("Paper", "Dataset", description="uses")])
+    before = copy.deepcopy(data)
+    with pytest.raises(SchemaAnalyzerError, match="different 'description'") as err:
+        _merge_repeated_relationship_types(data)
+    assert err.value.code == "VALIDATION_ERROR"
+    assert data == before
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("description", "cites"), ("reference", {"fromCollection": "papers", "fromFields": ["cited_id"]})],
+)
+def test_a_key_only_one_row_states_is_kept(key, value, first):
+    rows = [_rel("Paper", "Paper"), _rel("Paper", "Dataset")]
+    rows[0 if first else 1][key] = value
+    rels, _ = _merged(rows)
+    assert len(rels) == 1
+    assert rels[0][key] == value
+
+
+def test_properties_only_one_row_states_are_kept_and_others_merge_by_name():
+    rels, _ = _merged(
+        [
+            _rel("Paper", "Paper", properties=[{"name": "year"}]),
+            _rel("Paper", "Dataset"),
+            _rel("Paper", "Person", properties=[{"name": "year"}, {"name": "role"}]),
+        ]
+    )
+    assert rels[0]["properties"] == [{"name": "role"}, {"name": "year"}]
+
+
 def test_different_types_stay_separate_and_in_place():
     rels, warnings = _merged(
         [_rel("Paper", "Paper"), _rel("Person", "Paper", "WROTE"), _rel("Paper", "Dataset"), _rel("A", "B", "X")]
