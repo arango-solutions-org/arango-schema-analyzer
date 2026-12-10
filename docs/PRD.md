@@ -927,7 +927,14 @@ descriptions refused), `tests/test_relationship_type_merge.py:155` (description 
 reference given by one row kept), `tests/test_relationship_type_merge.py:163` (properties
 merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
 `tests/test_relationship_uniqueness.py:101` (`to_csi`), `tests/test_relationship_uniqueness.py:142`
-(older documents readable).
+(older documents readable), `conceptual.py:156-160` (disagreeing endpoints become
+`Any`), `conceptual.py:168-183` (warning in `metadata.warnings`),
+`tests/test_relationship_type_merge.py:78` and `:93` (endpoints generalized, warning),
+`analyzer.py:535-545` (cached analysis that cannot be merged is ignored),
+`analyzer.py:768-772` (incremental prior that cannot be merged is re-analyzed),
+`incremental.py:133` (`revalidated_copy` merges the prior), `incremental.py:176`
+(`refresh_statistics` uses it), `tests/test_relationship_type_merge.py:385`, `:397`,
+`:431`, `:448` and `:456` (cached reuse, incremental, `refresh_statistics` refusal).
 
 #### **6.1. Additional Mapping Styles**
 - `TRIPLE` — _Shipped in 0.7.0_ as an additive annotation
