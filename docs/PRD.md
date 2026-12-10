@@ -889,6 +889,53 @@ a column to an ontology-term IRI is a separate contract, not this field. **Imple
 `csi/naming.py` (references follow renames; name collisions refused),
 `tests/test_csi_column_property.py`.
 
+**Relationship type uniqueness (issue #53).** Each published CSI document must contain
+at most one conceptual relationship row for each relationship type.
+
+During LLM analysis normalization, multiple rows sharing a relationship type are
+consolidated into one conceptual relationship. If their source or target endpoints
+disagree, the corresponding endpoint is represented as `Any`, following the existing
+baseline convention. The analysis records a warning identifying the original endpoint
+pairs and the information generalized.
+
+The same normalization applies when the analyzer reuses an analysis produced by an
+earlier release or uses it as the basis for incremental analysis. An analysis that
+cannot be normalized is not reused; the analyzer falls back to a fresh full analysis.
+Direct calls to `refresh_statistics` with an analysis that cannot be normalized raise
+`VALIDATION_ERROR`; the full-analysis fallback applies to the analyzer's incremental
+workflow.
+
+Physical relationship mappings and their underlying edge information remain preserved.
+
+Other relationship fields are consolidated by presence. When repeated rows supply
+matching `description` or `reference` values, the value is preserved. When only one row
+supplies a `description` or `reference`, that value is preserved in the merged
+relationship; a row that omits the field does not compete with it. When supplied values
+conflict, the merge is refused with `VALIDATION_ERROR`. Properties continue to merge by
+name, and conflicting definitions of one property are refused. This is analyzer-time
+normalization of an analysis; it is separate from, and does not relax, the strict CSI
+relationship-type uniqueness validation below.
+
+Direct CSI validation and export continue to reject duplicate relationship types. Older
+CSI documents remain readable, and previous documents remain subject to the existing
+identity carry-forward rules. **Implementation**: `conceptual.py:119`
+(`_merge_repeated_relationship_types`), `csi/__init__.py:761`
+(`_relationship_uniqueness_issues`), `csi/__init__.py:315` (`to_csi` refuses duplicate
+types), `csi/__init__.py:809` (`validate_csi`), `tests/test_relationship_type_merge.py:136`
+(agreeing description kept), `tests/test_relationship_type_merge.py:141` (conflicting
+descriptions refused), `tests/test_relationship_type_merge.py:155` (description or
+reference given by one row kept), `tests/test_relationship_type_merge.py:163` (properties
+merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
+`tests/test_relationship_uniqueness.py:101` (`to_csi`), `tests/test_relationship_uniqueness.py:142`
+(older documents readable), `conceptual.py:156-160` (disagreeing endpoints become
+`Any`), `conceptual.py:168-183` (warning in `metadata.warnings`),
+`tests/test_relationship_type_merge.py:78` and `:93` (endpoints generalized, warning),
+`analyzer.py:535-545` (cached analysis that cannot be merged is ignored),
+`analyzer.py:768-772` (incremental prior that cannot be merged is re-analyzed),
+`incremental.py:133` (`revalidated_copy` merges the prior), `incremental.py:176`
+(`refresh_statistics` uses it), `tests/test_relationship_type_merge.py:385`, `:397`,
+`:431`, `:448` and `:456` (cached reuse, incremental, `refresh_statistics` refusal).
+
 #### **6.1. Additional Mapping Styles**
 - `TRIPLE` — _Shipped in 0.7.0_ as an additive annotation
   (`physicalMapping[*].triple = {"style":"TRIPLE"}` + `tripleCandidate`) driven
