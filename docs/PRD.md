@@ -296,6 +296,21 @@ and their counts come from the counting pass. **Implementation**: `snapshot.py`
 (`_extract_properties`, `untyped_documents_from_snapshot`), `tool.py`
 (`propertySampleLimit`).
 
+**Edge collections sharing a relationship type (#53) — _shipped_.** Because
+`physicalMapping.relationships` is keyed by relationship type, two edge collections
+(generic or dedicated) producing the same type must not overwrite each other. The first
+edge collection by name keeps the plain type; each subsequent colliding one is qualified
+`<type>_VIA_<COLLECTION>` (then `_<n>`), matching foreign-key qualification
+(`fk_inference._qualified_name`), in both `conceptualSchema.relationships` and
+`physicalMapping.relationships` while keeping the stored `typeValue` unchanged so names
+do not depend on collection order. In CSI, `to_csi` refuses (`INVALID_REQUEST`) a
+`FOREIGN_KEY` relationship that matches several conceptual relationships of its type
+rather than guess which one receives `reference`, and `from_csi` refuses (`ValueError`)
+restoring a `reference` that would overwrite an existing relationship mapping of that
+type. **Implementation**: `baseline.py` (`infer_baseline_from_snapshot`),
+`fk_inference.py` (`_qualified_name`), `csi/__init__.py`
+(`_lift_attribute_references`, `_restore_attribute_references`).
+
 The automatic discriminator heuristic must be **overridable**: on a pure-PG schema
 (one collection per type) whose collections carry a plausible-looking but
 non-discriminating field (e.g. a high-cardinality `region` attribute), auto
