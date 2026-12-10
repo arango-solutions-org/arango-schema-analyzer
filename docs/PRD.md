@@ -889,28 +889,6 @@ a column to an ontology-term IRI is a separate contract, not this field. **Imple
 `csi/naming.py` (references follow renames; name collisions refused),
 `tests/test_csi_column_property.py`.
 
-**Relationship type uniqueness (issue #53).** Each published CSI document must contain
-at most one conceptual relationship row for each relationship type.
-
-During LLM analysis normalization, multiple rows sharing a relationship type are
-consolidated into one conceptual relationship. If their source or target endpoints
-disagree, the corresponding endpoint is represented as `Any`, following the existing
-baseline convention. The analysis records a warning identifying the original endpoint
-pairs and the information generalized.
-
-The same normalization applies when the analyzer reuses an analysis produced by an
-earlier release or uses it as the basis for incremental analysis. An analysis that
-cannot be normalized is not reused; the analyzer falls back to a fresh full analysis.
-Direct calls to `refresh_statistics` with an analysis that cannot be normalized raise
-`VALIDATION_ERROR`; the full-analysis fallback applies to the analyzer's incremental
-workflow.
-
-Physical relationship mappings and their underlying edge information remain preserved.
-
-Direct CSI validation and export continue to reject duplicate relationship types. Older
-CSI documents remain readable, and previous documents remain subject to the existing
-identity carry-forward rules.
-
 #### **6.1. Additional Mapping Styles**
 - `TRIPLE` — _Shipped in 0.7.0_ as an additive annotation
   (`physicalMapping[*].triple = {"style":"TRIPLE"}` + `tripleCandidate`) driven
