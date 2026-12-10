@@ -907,9 +907,27 @@ workflow.
 
 Physical relationship mappings and their underlying edge information remain preserved.
 
+Other relationship fields are consolidated by presence. When repeated rows supply
+matching `description` or `reference` values, the value is preserved. When only one row
+supplies a `description` or `reference`, that value is preserved in the merged
+relationship; a row that omits the field does not compete with it. When supplied values
+conflict, the merge is refused with `VALIDATION_ERROR`. Properties continue to merge by
+name, and conflicting definitions of one property are refused. This is analyzer-time
+normalization of an analysis; it is separate from, and does not relax, the strict CSI
+relationship-type uniqueness validation below.
+
 Direct CSI validation and export continue to reject duplicate relationship types. Older
 CSI documents remain readable, and previous documents remain subject to the existing
-identity carry-forward rules.
+identity carry-forward rules. **Implementation**: `conceptual.py:119`
+(`_merge_repeated_relationship_types`), `csi/__init__.py:761`
+(`_relationship_uniqueness_issues`), `csi/__init__.py:315` (`to_csi` refuses duplicate
+types), `csi/__init__.py:809` (`validate_csi`), `tests/test_relationship_type_merge.py:136`
+(agreeing description kept), `tests/test_relationship_type_merge.py:141` (conflicting
+descriptions refused), `tests/test_relationship_type_merge.py:155` (description or
+reference given by one row kept), `tests/test_relationship_type_merge.py:163` (properties
+merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
+`tests/test_relationship_uniqueness.py:101` (`to_csi`), `tests/test_relationship_uniqueness.py:142`
+(older documents readable).
 
 #### **6.1. Additional Mapping Styles**
 - `TRIPLE` — _Shipped in 0.7.0_ as an additive annotation
