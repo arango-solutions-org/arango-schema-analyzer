@@ -861,10 +861,14 @@ def apply_to_analysis(
 
 def _relationship_type(to_entity: str, fields: list[str], taken: set[str]) -> str:
     """``HAS_ARTIST``, qualified by field only when two references share a target."""
-    base = f"HAS_{singularize(to_entity).upper()}"
+    return _qualified_name(f"HAS_{singularize(to_entity).upper()}", fields[0], taken)
+
+
+def _qualified_name(base: str, qualifier: str, taken: set[str]) -> str:
+    """*base* if free, else ``<base>_VIA_<QUALIFIER>``, else that with the smallest free ``_<n>``."""
     if base not in taken:
         return base
-    qualified = f"{base}_VIA_{fields[0].upper()}"
+    qualified = f"{base}_VIA_{qualifier.upper()}"
     if qualified not in taken:
         return qualified
     index = 2
