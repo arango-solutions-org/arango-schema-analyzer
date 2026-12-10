@@ -3,6 +3,40 @@
 ## Unreleased
 
 ### Added
+- **A text property can report its observed allowed values, opt-in (issue #93).** Before,
+  nothing told a consumer that `status` holds only `ACTIVE`, `SUSPENDED` and `CLOSED`.
+  - **Turn it on** with `allowed_value_limit=N` (`snapshot_physical_schema`,
+    `analyze_physical_schema`, sync and async) or `analysisOptions.allowedValueLimit`
+    (1 to 1,000). Off by default: the lists hold real data values.
+  - **Written on the conceptual property:** `allowedValues: {values: [{value, count}],
+    complete}`, most frequent first. It is written only for a `string` property with at
+    most N distinct values in the sample whose values repeat (twice as many values read
+    as distinct ones). A list's elements count as its values, and lists are per record
+    type in a shared collection.
+  - **`complete`** is true only when the sample read every document of the entity.
+    The list is observed, not enforced; no export turns it into a closed range.
+  - **Never sent to an LLM**, whatever the redaction settings. The limit is part of
+    the snapshot fingerprint, so a cached analysis made without lists is not reused.
+  - **CSI:** the schema defines `allowedValues` on a conceptual property, additive on
+    every `csiVersion`.
+- **Mapping ids follow their physical location (issue #52).** With a publisher URI,
+  `to_csi(previous=…)` / `outputOptions.csiPrevious` published under the same URI now
+  also carries mapping ids: an entity, relationship, property or foreign-key reference at
+  the same physical location (collection or relation, edge collection, field, path or
+  column, join keys) keeps its id whatever it is now called. A property with neither
+  `path` nor `field` is stored under its key (CSI 1.1), so a new key is a new attribute.
+  - **Never reused:** an id the previous document used, or another entry carries, is not
+    minted for a different location; that entry gets `<id>/<n>`, the smallest free
+    `n >= 2`. Only the immediately previous document is consulted.
+  - **Refused (`INVALID_REQUEST`), nothing carried:** two entries sharing a location the
+    other document also has, an id that contradicts its location's old one, a previous
+    document with invalid ids, or a different `provenance.source` (`kind`, `ref`, or a
+    `kind` or `ref` on one side only). Without a `ref` on either side, supplying `previous` with
+    the same URI is the caller's attestation that it is the predecessor publication;
+    a wrong one cannot be detected. `source.fingerprint` is not used.
+  - **Output change:** only when `previous` and a publisher URI are both given. A
+    collision that was refused now gets `<id>/<n>`, and an id that left its location is
+    no longer reused by another one. r2g's mirrored minting must adopt the same rule.
 - **Property types come from the stored values (issues #21, #86).** Every property used to
   be typed `string`, whatever it held, so CDF refused ORDER BY / DISTINCT on ArangoDB
   properties, arango-sparql-py refused joins, and a translator could not trust a type.

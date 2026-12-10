@@ -184,6 +184,8 @@ def _snapshot_kwargs(analysis_options: dict[str, Any]) -> dict[str, Any]:
         # Documents counted per collection for its attributes (PRD §3.4); unset keeps
         # the default, ``PROPERTY_SAMPLE_LIMIT``.
         "property_sample_limit": analysis_options.get("propertySampleLimit"),
+        # Observed allowed values of text attributes (PRD §3.2, issue #93); unset is off.
+        "allowed_value_limit": analysis_options.get("allowedValueLimit"),
     }
 
 

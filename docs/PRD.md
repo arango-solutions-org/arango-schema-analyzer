@@ -96,6 +96,8 @@ property needs to tell "observed to be an integer" from "not looked at".
   type) keeps that `datatype` and source. When this run's sample supports a different
   datatype, the document lists it in `provenance.datatypeConflicts`
   (`owner`, `property`, `declared`, `sampled`) rather than keep or drop it silently.
+  With a publisher URI the same document also carries mapping ids (#52; see "CSI
+  relational mappings and mapping ids").
 - **Exports.** The OWL and JSON-LD exports take `rdfs:range` from `datatype` when a
   property has one, else from `type` as before. In CSI, `datatype`, `datatypeSource` and
   `typeEvidence` are additive on conceptual properties, and `type` is already allowed on
@@ -107,6 +109,48 @@ property needs to tell "observed to be an integer" from "not looked at".
 (`_COUNT_ATTRIBUTES` kinds), `baseline.py` (`unknown` default), `enrichment.py`
 (`_apply_field_types`, both paths), `csi/__init__.py` (`previous`, conflicts),
 `owl_export.py` (range from `datatype`).
+
+**Allowed values, observed (opt-in, #93).** A text property that holds a short list of
+values, such as `status` holding only `ACTIVE`, `SUSPENDED` and `CLOSED`, can report
+that list, so a query writer, an LLM or a person picks a value instead of guessing its
+spelling. The list holds real data values, so it is **off unless the caller asks**:
+`snapshot_physical_schema(allowed_value_limit=…)`,
+`analyze_physical_schema(allowed_value_limit=…)` (sync and async), and
+`analysisOptions.allowedValueLimit` (1 to 1,000) in the tool contract. The number is the
+most distinct values a list may have.
+
+- **Read.** One extra pass, run only when the option is set, over the same documents
+  the §3.4 counting pass reads (the first `property_sample_limit`, per type value as
+  there), counts each distinct text value of each top-level attribute. A list
+  contributes its first 50 elements, as for `type`. System attributes are not read.
+- **Reported when the evidence supports a list.** A property gets one only when its
+  `type` is `string` (every non-null value is text; all dates is `date`, not a list), it has at
+  most `allowedValueLimit` distinct values in the sample, and the values repeat: at
+  least twice as many values were read as there are distinct ones. Without that last
+  rule, five documents with five different names would look like a list of five.
+- **Written on** the conceptual property, from both analysis paths:
+  `allowedValues: {"values": [{"value": "ACTIVE", "count": 812}, …], "complete": b}`,
+  most frequent first. `complete` is true only when the sample read every document of
+  the owner: the whole collection, or every document with that type value. Otherwise
+  the list is what the sample held, and other values may exist. The list is
+  **observed, not enforced**: nothing rejects a value outside it, and no export turns
+  it into a closed range (the OWL export emits no `owl:oneOf`). In CSI it is an
+  additive key on a conceptual property, defined in the CSI schema, with no
+  `csiVersion` change.
+- **Kept from the LLM.** The lists are removed from every copy of the snapshot sent to
+  a model, whatever the redaction settings; the model does not need them to map the
+  schema. The snapshot keeps them under `observed_fields.allowed_values` /
+  `allowed_values_by_type`, so they are part of the fingerprint and the cache key, and
+  an analysis cached without them is not reused when they are asked for.
+- **Consent.** Under a consent declaration (#70), the pass reads documents through the
+  same projection as every other document read, so an attribute the declaration
+  withholds is never read. Whichever of this and the consent work merges second
+  carries that projection over.
+
+**Implementation**: `allowed_values.py` (qualifying rules, writing),
+`snapshot.py` (`_ALLOWED_VALUES` pass), `enrichment.py` (`_apply_allowed_values`, both
+paths), `redaction.py` (removed from model egress), `tool.py`
+(`allowedValueLimit`).
 
 #### **3.3. Physical Mapping Generation**
 
@@ -753,9 +797,35 @@ a physical mapping nor a `reference` is not a mapping entry and gets no id. The 
 an absolute http(s) URI without query or fragment, and is the namespace of **one**
 published CSI document: the publisher gives each document its own, so no two documents
 share an id. Ids are minted from conceptual names only when missing; an id already present
-is never replaced. An id is stable across a `from_csi` round trip, and not across a fresh
-analysis that renames an entity or property; carrying ids forward across a rename is #52.
-There is no id registry. A relationship with no mapping entry getting an id is #53.
+is never replaced. An id is stable across a `from_csi` round trip. **Ids follow the
+physical location (#52):** given `previous` (`to_csi(previous=…)`, tool
+`outputOptions.csiPrevious`) published under the URI of this export, an entry at the same
+physical location keeps its id there, whatever it is now called. Locations: an entity's
+`relation` (`kind`, `schema`, `name`), else its `collectionName` with the `LABEL`
+(`typeField`/`typeValue`) or `LABELS` (`labelsField`/`labelValue`) discriminator; a
+relationship's `relation`, else its `edgeCollectionName` with `typeField`/`typeValue` for
+`GENERIC_WITH_TYPE`; a property's `path`, else `field`, else the stored attribute its key
+names (CSI 1.1: with neither, the key is the attribute name; OWL naming records `field`
+whenever it renames, so a new key without a `field` is a different attribute), or on a
+relational entry the column whose `property` names it (no such column, no match); a foreign-key
+`reference`'s `fromCollection`, `fromFields`, `toCollection`, `toKeyFields`, in order. An
+unmatched entry is minted, but never with an id `previous` used or another entry carries:
+it gets `<id>/<n>`, the smallest free `n >= 2` (a name is percent-encoded, so no
+name-built id contains that `/`; r2g's mirror must allocate the same way). Refused
+(`INVALID_REQUEST`), carrying nothing: two entries on either side sharing a location the
+other side has, an entry whose id differs from its location's old one, a `previous` with
+invalid ids, and a `previous` whose `provenance.source` differs: a different `kind` or
+`ref`, or a `kind` or `ref` stated on one side only. **Source continuity:** a publisher URI names
+one document's namespace, not a database; passing `previous` with this export's URI is
+the caller's attestation that it is the immediate predecessor publication. When both
+documents state `source.ref`, that is checked too. When neither does (the analyzer's
+default), a wrong `previous` published under the same URI cannot be detected from the
+documents. `source.fingerprint` is not used: it hashes the schema snapshot and changes
+with any schema change, so it names a state, not a source. A `previous` under another
+URI carries and reserves nothing (a deliberate publisher move). Only the immediately
+previous document is consulted: there is no id registry, so an id retired two
+publications back can be minted again. A relationship with no mapping entry getting an
+id is #53.
 `id` and `propertyIds` on a mapping entry, and `id` on a foreign-key `reference`, are
 reserved for mapping ids; `to_csi` refuses an analysis that uses them otherwise. **Alias:** with a
 publisher URI, `to_csi` also writes `physicalMapping`, equal to `arangoPhysicalMapping`,
