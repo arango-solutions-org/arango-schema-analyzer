@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.23.0 — 2026-12-11
+
+A minor version because analysis output and the CSI contract change. Properties are now
+typed from their sampled values instead of always `string` (the snapshot format moves to 4,
+so cached analyses recompute), `validate_csi` and `to_csi` refuse a relationship type that
+two relationships share, and foreign-key inference finds target collections behind a
+prefix. The rest is additive: mapping ids that follow their physical location, a relational
+column that names its property, foreign-key locations in the OWL export, and opt-in allowed
+values.
 
 ### Added
 - **A text property can report its observed allowed values, opt-in (issue #93).** Before,
