@@ -118,6 +118,16 @@
           "default": false,
           "description": "When detectForeignKeys is set, additionally confirm each candidate by sampling values against the target collection's keys (bounded probe budget). Off by default because it issues extra AQL; raises confidence and vetoes coincidental name matches."
         },
+        "discoverTaxonomy": {
+          "type": "boolean",
+          "default": false,
+          "description": "Propose class hierarchies (PRD §6.3): abstract classes over entities that share properties or a type field, and rdfs:subClassOf proposals, via the optional conceptual-taxonomy library. Additive: existing entities are never rewritten, and abstract classes have no physical mapping by design. Reported in metadata.taxonomyStatus ('unavailable' when the library is not installed). Snapshot-only unless measureKeyContainment is set."
+        },
+        "measureKeyContainment": {
+          "type": "boolean",
+          "default": false,
+          "description": "When discoverTaxonomy is set, additionally measure which collections' _key sets are contained in another's (the document analogue of class-table inheritance), as evidence for subclass proposals. Off by default because it issues extra AQL across collections (bounded probe budget)."
+        },
         "declaredReferences": {
           "type": "object",
           "additionalProperties": false,
