@@ -269,18 +269,28 @@ def llm_cache_segment(*, provider: str, model: str, prompt_version: str | None, 
     return "\x00".join((provider.strip().lower(), model.strip(), prompt_version or "", system_prompt))
 
 
-def analysis_cache_storage_key(physical_fingerprint: str, *, llm_cache_segment: str | None) -> str:
+def analysis_cache_storage_key(
+    physical_fingerprint: str,
+    *,
+    llm_cache_segment: str | None,
+    options_segment: str | None = None,
+) -> str:
     """
     Filesystem-safe cache filename stem.
 
-    Baseline / no-LLM analysis is keyed only by the physical schema fingerprint.
-    LLM runs also incorporate the segment built by :func:`llm_cache_segment`
-    (provider, model, prompt version and effective system prompt) so cache
-    entries do not collide when any of those differ.
+    Baseline / no-LLM analysis with default options is keyed only by the physical
+    schema fingerprint. LLM runs also incorporate the segment built by
+    :func:`llm_cache_segment` (provider, model, prompt version and effective system
+    prompt), and an analysis with any result-changing option set away from its default
+    incorporates ``options_segment``, so cache entries do not collide when any of
+    those differ. Each segment is added only when present, so keys computed without
+    one are unchanged.
     """
-    if not llm_cache_segment:
-        return physical_fingerprint
-    return sha256_hex(f"{physical_fingerprint}\n{llm_cache_segment}")
+    if not options_segment:
+        if not llm_cache_segment:
+            return physical_fingerprint
+        return sha256_hex(f"{physical_fingerprint}\n{llm_cache_segment}")
+    return sha256_hex(f"{physical_fingerprint}\n{llm_cache_segment or ''}\noptions\n{options_segment}")
 
 
 def singularize(name: str) -> str:

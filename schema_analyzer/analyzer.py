@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -414,6 +415,40 @@ class AgenticSchemaAnalyzer:
     def _effective_system_prompt(self) -> str:
         return self.system_prompt if self.system_prompt else _default_system_prompt()
 
+    def _options_cache_segment(self, entity_strategy: str) -> str | None:
+        """The analysis options that change a result, for the cache key.
+
+        Without them a cached ``auto`` analysis was served for an
+        ``entity_strategy="collection"`` request, and a cached plain analysis for one
+        asking for foreign keys or a taxonomy. Only options set away from their default
+        are recorded, so an analysis with every option at its default keeps its key.
+        """
+        redaction = self.redaction if self.redaction is not None and self.redaction.active else None
+        screen = redaction.screen_field_values if redaction is not None else None
+        options = {
+            "entityStrategy": None if entity_strategy == "auto" else entity_strategy,
+            "detectForeignKeys": self.detect_foreign_keys or None,
+            "sampleForeignKeyOverlap": self.sample_fk_overlap or None,
+            "declaredReferences": self.declared_references or None,
+            "discoverTaxonomy": self.discover_taxonomy or None,
+            "measureKeyContainment": self.measure_key_containment or None,
+            "goldReference": self.gold_reference or None,
+            "domainContext": self.domain_context or None,
+            "redaction": None
+            if redaction is None
+            else {
+                "stripSamples": redaction.strip_samples,
+                "maskFieldValues": redaction.mask_field_values,
+                "maskFieldNames": redaction.mask_field_names,
+                # A caller's screening function has no value to hash; its name stands in.
+                "screen": None if screen is None else f"{screen.__module__}.{screen.__qualname__}",
+            },
+        }
+        present = {name: value for name, value in options.items() if value is not None}
+        if not present:
+            return None
+        return json.dumps(present, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
     def _repair_limit(self) -> int:
         return self.max_repair_attempts if self.max_repair_attempts is not None else MAX_REPAIR_ATTEMPTS
 
@@ -500,7 +535,11 @@ class AgenticSchemaAnalyzer:
             logger.debug("shape/counts fingerprint probe failed: %s", exc)
 
         api_key = self.api_key or (_api_key_from_env(self.llm_provider) if self.llm_provider else None)
-        use_llm = bool(self.llm_provider and api_key)
+        llm_configured = bool(self.llm_provider and api_key)
+        # entity_strategy="collection" is deterministic and LLM-free (PRD §3.4): one entity
+        # per document collection, one relationship per edge collection, whatever a model
+        # would have proposed.
+        use_llm = llm_configured and entity_strategy != "collection"
         system_effective = self._effective_system_prompt()
         llm_segment: str | None = None
         model: str | None = None
@@ -515,7 +554,11 @@ class AgenticSchemaAnalyzer:
                 prompt_version=self.prompt_version,
                 system_prompt=system_effective,
             )
-        cache_storage_key = analysis_cache_storage_key(fingerprint, llm_cache_segment=llm_segment)
+        cache_storage_key = analysis_cache_storage_key(
+            fingerprint,
+            llm_cache_segment=llm_segment,
+            options_segment=self._options_cache_segment(entity_strategy),
+        )
 
         if use_cache and self.cache is not None:
             cached = self.cache.get(cache_storage_key)
@@ -562,7 +605,11 @@ class AgenticSchemaAnalyzer:
             logger.info("Domain %s=%s (confidence=%.2f)", source, domain_hint.domain, domain_hint.confidence)
 
         if not use_llm:
-            logger.info("No LLM provider configured; falling back to baseline inference")
+            if llm_configured:
+                baseline_warning = "entityStrategy 'collection' is deterministic; the LLM was not used"
+            else:
+                baseline_warning = "LLM provider not configured; returning deterministic baseline inference"
+            logger.info("%s", baseline_warning)
             baseline = _infer_baseline(snapshot, entity_strategy)
             stats_holder: dict[str, Any] = {
                 "physicalMapping": baseline.get("physicalMapping", {}),
@@ -597,7 +644,7 @@ class AgenticSchemaAnalyzer:
                 entity_type_caps=baseline.get("entityTypeCaps") or None,
                 relationship_type_caps=baseline.get("relationshipTypeCaps") or None,
                 untyped_documents=baseline.get("untypedDocuments") or None,
-                warnings=["LLM provider not configured; returning deterministic baseline inference"],
+                warnings=[baseline_warning],
                 foreign_key_status=baseline_fk_status,
                 declared_reference_status=baseline_declared_status,
                 taxonomy_status=baseline_taxonomy_status,

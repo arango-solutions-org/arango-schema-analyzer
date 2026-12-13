@@ -3,6 +3,20 @@
 ## Unreleased
 
 ### Fixed
+- **`entityStrategy: "collection"` holds when an LLM is configured.** PRD §3.4 promises one
+  entity per document collection and one relationship per edge collection, decided without
+  the model. With a provider configured, the model wrote the mapping anyway and could still
+  split a shared collection into one entity per type value. `collection` now takes the
+  deterministic baseline path whatever is configured, and says so in `metadata.warnings`.
+  `auto` and `labels` still use the model.
+- **A cached analysis is no longer served for a request with different options.** The
+  cache key held only the schema fingerprint (and, with an LLM, the model and prompt).
+  So a cached `auto` analysis came back for a `collection` request, and a cached plain one
+  for a request asking for foreign keys or a taxonomy. The key now also covers the entity
+  strategy, foreign-key detection and sampling, declared references, taxonomy discovery
+  and key containment, the gold reference, the domain context and active redaction. Each
+  is added only when set away from its default, so caches written with default options
+  are still hit.
 - **`discoverTaxonomy` and `measureKeyContainment` work through the tool contract.**
   `run_tool` read both options, but the request schema did not declare them, so any
   request that set either was rejected as having an unexpected property. Class-hierarchy
