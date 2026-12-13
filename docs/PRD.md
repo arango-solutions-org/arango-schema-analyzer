@@ -190,8 +190,8 @@ one label, maps each primary label to `{"style": "LABELS", "collectionName",
 one label stays `LABEL`. `LABELS` is an ordinary label; arango-query-core's
 `MULTI_LABEL` is a parent type over the same storage, and the two share one field set
 (`labelsField` + `labelValue`, #36). The conceptual output is the same as under `auto`,
-and `auto` keeps emitting `LABEL`. Like `collection`, the strategy governs baseline
-inference (no LLM, or LLM fallback). `metadata.statistics` counts each `LABELS` (and
+and `auto` keeps emitting `LABEL`. The strategy governs baseline inference (no LLM, or
+LLM fallback); unlike `collection`, it does not bypass a configured LLM. `metadata.statistics` counts each `LABELS` (and
 `MULTI_LABEL`) entity by its own label, a `UNION` supertype as the sum of its members,
 and a relationship endpoint that lists several labels as the sum over them; the SPARQL vocabulary export, the Cypher resolution index and the OWL
 export (`phys:labelsField`, `phys:labelValue`) carry both fields. The shape is shared
@@ -318,10 +318,12 @@ detection can shatter each collection into value-classes. Callers must be able t
 pass `entity_strategy="collection"` to `analyze_physical_schema` (sync and async)
 to skip discriminator inference entirely and map one entity per document
 collection (`COLLECTION`) and one relationship per edge collection
-(`DEDICATED_COLLECTION`), deterministically and without LLM involvement. The
+(`DEDICATED_COLLECTION`), deterministically and without LLM involvement. This holds
+when an LLM provider is configured too: the model is not asked, the analysis takes the
+baseline path, and `metadata.warnings` says why. The
 default `entity_strategy="auto"` preserves the detection behavior above.
 
-**Implementation**: Baseline heuristic inference in `baseline.py` (`infer_baseline_from_snapshot()`); `entity_strategy` override in `analyzer.py` (`analyze_physical_schema`, threaded via `_prepare_analysis` to `infer_baseline_from_snapshot(collection_per_entity=…)`, which skips discriminator selection in its entity and relationship branches); cap sampling/reporting in `snapshot.py` (`_detect_type_fields_via_collect`) and `baseline.py` (`type_value_caps_from_snapshot`).
+**Implementation**: Baseline heuristic inference in `baseline.py` (`infer_baseline_from_snapshot()`); `entity_strategy` override in `analyzer.py` (`analyze_physical_schema`; `_prepare_analysis` skips the LLM for `collection` and threads the strategy to `infer_baseline_from_snapshot(collection_per_entity=…)`, which skips discriminator selection in its entity and relationship branches); cap sampling/reporting in `snapshot.py` (`_detect_type_fields_via_collect`) and `baseline.py` (`type_value_caps_from_snapshot`).
 
 #### **3.5. Agentic Semantic Enrichment (LLM)**
 
@@ -617,6 +619,13 @@ Full **edge-interval time travel** for every conceptual entity (AOE-style `creat
 #### **4.1. Caching**
 
 - Default cache is filesystem-based, keyed by physical schema fingerprint (SHA-256 of normalized snapshot).
+  The key also covers the LLM segment (provider, model, prompt version, effective system
+  prompt) when a model answers. It also covers every analysis option that changes the
+  result, when set away from its default: entity strategy, foreign-key detection and
+  sampling, declared references, taxonomy discovery and key containment, gold reference,
+  domain context, and active redaction. A cached result is served only to a request that
+  would have produced it, and an analysis with default options keeps its key
+  (`analysis_cache_storage_key`, `AgenticSchemaAnalyzer._options_cache_segment`).
 - The cache interface (`get` / `set` / `invalidate`) is storage-agnostic; deployments MAY substitute alternate backends (collection-backed, Redis, object store, etc.). Any substitute MUST be tolerant to missing entries, corrupt documents, and stale cache-document schema versions.
 - When using a database-resident cache (e.g. an ArangoDB collection in the same database being analyzed), the cache collection MUST be excluded from shape-fingerprint computation (`fingerprint_physical_shape(db, exclude_collections={...})`) to prevent self-invalidation on its own writes.
 - Cache documents SHOULD carry a `cache_schema_version` field so loading code can refuse-and-discard documents whose shape it no longer understands.
