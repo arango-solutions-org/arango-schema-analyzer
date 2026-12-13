@@ -432,12 +432,12 @@ Three surfaces:
 
 The system includes a domain-based evaluation framework:
 
-- **Domain packs** (in `domains/`): ground-truth conceptual models for healthcare, financial fraud detection, insurance, intelligence, and network asset management.
+- **Domain packs** (in `schema_analyzer/domains/`): ground-truth conceptual models for healthcare, financial fraud detection, insurance, intelligence, and network asset management. They live inside the package so the wheel and sdist ship them: the harness and automatic domain detection (`domain_detect.py`, which supplies LLM prompt priors) both read them, and on an installed package a pack outside the package directory is invisible to both.
 - **Physical schema generator**: materializes multiple physical schema variants (PG + LPG) from each domain spec with seeded sample data.
 - **Scoring**: entity F1, relationship F1, domain/range F1, mapping style accuracy.
 - **Report comparison**: diff two eval reports to track quality regressions/improvements.
 
-**Implementation**: `eval/` package (`domain_loader.py`, `generator.py`, `runner.py`, `scoring.py`).
+**Implementation**: `eval/` package (`domain_loader.py`, `generator.py`, `runner.py`, `scoring.py`); packs and their location (`DOMAINS_DIR`) in `schema_analyzer/domains/`.
 
 #### **3.11. MCP Server (optional integration surface)**
 
