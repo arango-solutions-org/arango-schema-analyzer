@@ -180,7 +180,8 @@ mapping's `aliases` list and copied into the transpiler-facing blocks of the
 `cypher` export and `build_cypher_resolution_index`, so a query author who
 writes the real data value resolves the entity without downstream
 normalization heuristics (see
-`docs/cypher-vocabulary-fidelity-bug-report.md` issue #1).
+`docs/cypher-vocabulary-fidelity-bug-report.md` issue #1). This holds on every analysis path, whoever named the entity: an LLM-named
+`LABEL` or `LABELS` mapping gets the alias too, kept alongside any aliases the model gave.
 
 **`LABELS` style (opt-in) — _shipped_ (0.18.0).** `analysisOptions.entityStrategy:
 "labels"` (Python `entity_strategy="labels"`) behaves as `auto`, except that a
@@ -200,7 +201,7 @@ with arango-query-core and arango-gql-gateway. Not yet covered: taxonomy discove
 (`infer_baseline_from_snapshot(multi_label=True)`), `mapping.py` (`aql_entity_match`),
 `statistics.py`, `exports.py::_ENTITY_RESOLUTION_KEYS`, `owl_export.py`.
 
-**Implementation**: `PhysicalMapping` dataclass in `mapping.py`, with `aql_entity_match()` and `aql_relationship_traversal()` helper methods that produce injection-safe AQL fragments; alias derivation in `baseline.py` (LABEL branch of `infer_baseline_from_snapshot`), export propagation via `exports.py::_ENTITY_RESOLUTION_KEYS`.
+**Implementation**: `PhysicalMapping` dataclass in `mapping.py`, with `aql_entity_match()` and `aql_relationship_traversal()` helper methods that produce injection-safe AQL fragments; alias derivation in `baseline.py` (`add_label_alias`, used by `infer_baseline_from_snapshot` and by the `_apply_label_aliases` pass that every analysis path runs, `enrichment.py`), export propagation via `exports.py::_ENTITY_RESOLUTION_KEYS`.
 
 #### **3.4. Hybrid Pattern Detection**
 
