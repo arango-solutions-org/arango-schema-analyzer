@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Fixed
+- **The domain packs ship with the package.** The five domain packs sat at the repository
+  root, outside the wheel and the sdist. So a PyPI install had none: `eval` found no
+  domains to run, and automatic domain detection, which supplies domain priors to the
+  LLM prompt, lost its specs and fell back to its built-in keywords. Neither said so,
+  because both treat a missing directory as "no packs". The packs now live in
+  `schema_analyzer/domains/`, and both read them from there. Contributors add a pack at
+  `schema_analyzer/domains/<name>/domain.json`.
 - **`entityStrategy: "collection"` holds when an LLM is configured.** PRD §3.4 promises one
   entity per document collection and one relationship per edge collection, decided without
   the model. With a provider configured, the model wrote the mapping anyway and could still
