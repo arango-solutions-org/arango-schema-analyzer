@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **A label an LLM renamed keeps its raw value as an alias.** When a `LABEL` (or `LABELS`)
+  entity's name differs from the discriminator value in the data (`FIN_METRIC` named
+  `FinMetric`), the raw value goes in the mapping's `aliases`, so the Cypher export and
+  `build_cypher_resolution_index` resolve the label a query author actually writes (PRD
+  §3.3). Only the deterministic baseline added it. An LLM names entities too, and its
+  mappings came back with no alias. It is now added on every analysis path, kept
+  alongside any aliases the model gave.
+
 ## 0.23.1 — 2026-12-13
 
 A patch release: four fixes, no new features. A PyPI install now ships the domain packs,

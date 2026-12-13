@@ -21,6 +21,7 @@ from typing import Any
 
 from .allowed_values import apply_allowed_values
 from .arango_products import detect_arango_products
+from .baseline import add_label_aliases
 from .field_types import apply_field_types
 from .graph_membership import compute_graph_membership
 from .graphrag import detect_graphrag
@@ -107,6 +108,18 @@ def _apply_reconciliation(
         len(backfilled),
         backfilled,
     )
+
+
+def _apply_label_aliases(data: dict[str, Any]) -> None:
+    """Every ``LABEL`` / ``LABELS`` mapping carries its raw discriminator as an alias (PRD §3.3).
+
+    The baseline names its own entities and adds them as it goes; an LLM names entities
+    too (``FIN_METRIC`` → ``FinMetric``), and its mappings never got one, so a query
+    author writing the label from the data could not resolve the entity.
+    """
+    entities = (data.get("physicalMapping") or {}).get("entities")
+    if isinstance(entities, dict):
+        add_label_aliases(entities)
 
 
 def _apply_nested_fields(data: dict[str, Any], snapshot: dict[str, Any]) -> None:
