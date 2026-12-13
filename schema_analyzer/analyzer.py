@@ -38,6 +38,7 @@ from .enrichment import (
     _apply_field_types,
     _apply_graph_membership,
     _apply_graphrag,
+    _apply_label_aliases,
     _apply_list_values,
     _apply_multitenancy,
     _apply_nested_fields,
@@ -95,6 +96,7 @@ def _apply_snapshot_passes(db: Any, data: dict[str, Any], snapshot: dict[str, An
     so a pass added here reaches every caller. The no-LLM path used to keep its own
     copy, which lacked ``_apply_tenant_scope``. Tenant scope runs before statistics.
     """
+    _apply_label_aliases(data)
     _apply_nested_fields(data, snapshot)
     _apply_list_values(data, snapshot)
     _apply_field_types(data, snapshot)

@@ -408,6 +408,35 @@ def _extract_indexes_for_mapping(col: dict[str, Any]) -> list[dict[str, Any]]:
     return result
 
 
+def add_label_alias(name: str, mapping: dict[str, Any]) -> bool:
+    """Keep a label's raw discriminator value as an alias when its entity name differs (PRD §3.3).
+
+    PascalCase collapses separators (``FIN_METRIC`` → ``FINMETRIC``), so the raw value —
+    the label a query author actually sees in the data — is kept in ``aliases``. Applies
+    to ``LABEL`` (``typeValue``) and ``LABELS`` (``labelValue``) mappings, whoever named
+    the entity, and merges into aliases already present. Returns whether it added one.
+    """
+    style = mapping.get("style")
+    raw = mapping.get("typeValue") if style == "LABEL" else mapping.get("labelValue") if style == "LABELS" else None
+    if not isinstance(raw, str) or not raw or raw == name:
+        return False
+    aliases = mapping.get("aliases")
+    current = [a for a in aliases if isinstance(a, str)] if isinstance(aliases, list) else []
+    if raw in current:
+        return False
+    mapping["aliases"] = [*current, raw]
+    return True
+
+
+def add_label_aliases(entities: dict[str, Any]) -> int:
+    """:func:`add_label_alias` over every entity mapping; returns how many aliases it added."""
+    return sum(
+        add_label_alias(name, mapping)
+        for name, mapping in entities.items()
+        if isinstance(name, str) and isinstance(mapping, dict)
+    )
+
+
 def _add_indexes_and_properties(
     mapping: dict[str, Any], indexes: list[dict[str, Any]], props: list[dict[str, Any]]
 ) -> None:
@@ -567,11 +596,7 @@ def infer_baseline_from_snapshot(
                         # styles share one field set (#36).
                         "labelValue": raw,
                     }
-                # PascalCase collapses separators (FIN_METRIC → FINMETRIC),
-                # so the raw discriminator value — the label a Cypher author
-                # actually sees in the data — is kept as an accepted alias.
-                if raw != ent_name:
-                    ent_mapping["aliases"] = [raw]
+                add_label_alias(ent_name, ent_mapping)
                 _add_indexes_and_properties(ent_mapping, col_indexes, props)
                 pm.entities[ent_name] = ent_mapping
                 collection_to_entities.setdefault(collection_name, []).append(ent_name)
