@@ -69,9 +69,10 @@ schema_analyzer/
 ├── validation.py        # LLM output validation schema
 ├── workflow.py          # Generate → validate → repair loop
 ├── py.typed             # PEP 561 marker
+├── domains/             # Domain packs (<name>/domain.json), shipped in the wheel
 ├── eval/
 │   ├── __init__.py
-│   ├── domain_loader.py # Load domain specs from domains/
+│   ├── domain_loader.py # Load domain specs from schema_analyzer/domains/
 │   ├── generator.py     # Physical schema generator (PG + LPG variants)
 │   ├── runner.py        # Eval orchestration and reporting
 │   └── scoring.py       # F1, domain/range, mapping style scoring
@@ -109,8 +110,9 @@ schema_analyzer/
 
 ## Adding a new domain pack
 
-1. Create `domains/<name>/domain.json` with entities and relationships
-2. The eval harness auto-discovers domains via `list_domains()`
+1. Create `schema_analyzer/domains/<name>/domain.json` with entities and relationships
+2. The eval harness auto-discovers domains via `list_domains()`, and domain detection
+   scores against them; both read the packaged directory, so the pack ships in the wheel
 3. Run `arangodb-schema-analyzer eval --domains <name>` to test
 
 ## Ad-hoc dev scripts
