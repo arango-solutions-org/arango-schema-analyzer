@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.23.1 — 2026-12-13
+
+A patch release: four fixes, no new features. A PyPI install now ships the domain packs,
+so `eval` and automatic domain detection find them. `entityStrategy: "collection"` no
+longer asks a configured LLM, as PRD §3.4 promised. A cached analysis is served only to a
+request with the same options. And `discoverTaxonomy` / `measureKeyContainment` are
+accepted through the tool contract. If you use `collection` with an LLM configured, you
+now get the deterministic mapping instead of the model's.
 
 ### Fixed
 - **The domain packs ship with the package.** The five domain packs sat at the repository
