@@ -70,3 +70,32 @@ def test_foreign_key_options_are_declared_and_valid() -> None:
         "analysisOptions": {"detectForeignKeys": True, "sampleForeignKeyOverlap": True},
     }
     assert validate_request_v1(req) == [], "FK options must validate against the v1 request schema"
+
+
+def _analyze_request(options: dict) -> dict:
+    return {
+        "contractVersion": "1",
+        "operation": "analyze",
+        "connection": {"url": "http://localhost:8529", "database": "d", "username": "root", "password": "x"},
+        "analysisOptions": options,
+    }
+
+
+def test_taxonomy_options_are_declared_and_valid() -> None:
+    """discoverTaxonomy / measureKeyContainment must be declared in the contract (PRD §4.7, §6.3).
+
+    tool.py reads both; until the schema declared them a request setting either was
+    rejected as an unexpected property, so class-hierarchy discovery was unreachable
+    through the contract.
+    """
+    from schema_analyzer.tool_contract_v1 import validate_request_v1
+
+    req = _analyze_request({"discoverTaxonomy": True, "measureKeyContainment": True})
+    assert validate_request_v1(req) == [], "taxonomy options must validate against the v1 request schema"
+
+
+@pytest.mark.parametrize("option", ["discoverTaxonomy", "measureKeyContainment"])
+def test_taxonomy_options_are_booleans(option: str) -> None:
+    from schema_analyzer.tool_contract_v1 import validate_request_v1
+
+    assert validate_request_v1(_analyze_request({option: "yes"})) != []

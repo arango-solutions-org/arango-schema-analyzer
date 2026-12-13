@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **`discoverTaxonomy` and `measureKeyContainment` work through the tool contract.**
+  `run_tool` read both options, but the request schema did not declare them, so any
+  request that set either was rejected as having an unexpected property. Class-hierarchy
+  discovery (PRD §6.3) was reachable only from Python. Both are now declared in both
+  schema copies, as booleans that default to `false`.
+
 ## 0.23.0 — 2026-12-11
 
 A minor version because analysis output and the CSI contract change. Properties are now
