@@ -249,6 +249,14 @@
           "properties": {
             "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
             "timestamp": { "type": "string" },
+            "libraryVersion": {
+              "type": ["string", "null"],
+              "description": "Version of arangodb-schema-analyzer that produced this result (PRD 3.13.1). Re-stamped on cache hits and incremental revalidation, so it names the run that returned the result. Null only on a result saved by an earlier version and loaded without re-running."
+            },
+            "contractVersion": {
+              "type": ["string", "null"],
+              "description": "Tool-contract version of the library that produced this result (PRD 3.13.1); matches tooling.contractVersion on the response that returns it."
+            },
             "analyzedCollectionCounts": {
               "type": "object",
               "additionalProperties": false,
