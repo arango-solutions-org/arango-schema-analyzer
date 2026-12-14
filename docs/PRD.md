@@ -687,7 +687,7 @@ Tunable defaults are centralized in `defaults.py`:
 
 #### **4.7. Tool contract fidelity**
 
-Fields in `docs/tool-contract/v1/request.schema.json` **must either be implemented** in `tool.py` / `AgenticSchemaAnalyzer` **or be explicitly marked deferred** in this PRD and in schema descriptions. Implemented: **`connection.verifyTls`** (maps to python-arango `verify_override`), **`analysisOptions.maxRepairAttempts`**, **`llm.systemPrompt`**, **`llm.promptVersion`** (participates in LLM cache key with the effective system prompt), **`domainContext`** (caller-supplied domain priors → `AgenticSchemaAnalyzer.domain_context`), **`analysisOptions.entityStrategy`** (`auto` | `collection` | `labels`, validated by the request schema in `tool.py` → `analyze_physical_schema(entity_strategy=…)`; see §3.4/§3.8), **`analysisOptions.detectForeignKeys`** / **`analysisOptions.sampleForeignKeyOverlap`** (booleans → `AgenticSchemaAnalyzer.detect_foreign_keys` / `sample_fk_overlap`; see §3.8/§6.2), **`analysisOptions.discoverTaxonomy`** / **`analysisOptions.measureKeyContainment`** (booleans → `AgenticSchemaAnalyzer.discover_taxonomy` / `measure_key_containment`; see §6.3), **`input.previousAnalysis`** (the pre-existing shared field, also required by `diff`, → `analyze_incremental`; the contract path to §3.13.5 fingerprint-continuity valid time; `--prior-run FILE` on the CLI), and redaction modes (`analysisOptions.redaction`). Drift between schema and code undermines agent workflows that rely on the contract — e.g. these two FK options were read by `tool.py` but absent from the schema, so with `additionalProperties: false` a request setting them was rejected at validation and the feature was unreachable through the contract until the schema declared them. The two taxonomy options had the same gap through 0.23.0.
+Fields in `docs/tool-contract/v1/request.schema.json` **must either be implemented** in `tool.py` / `AgenticSchemaAnalyzer` **or be explicitly marked deferred** in this PRD and in schema descriptions. Implemented: **`connection.verifyTls`** (maps to python-arango `verify_override`), **`analysisOptions.maxRepairAttempts`**, **`llm.systemPrompt`**, **`llm.promptVersion`** (participates in LLM cache key with the effective system prompt), **`domainContext`** (caller-supplied domain priors → `AgenticSchemaAnalyzer.domain_context`), **`analysisOptions.entityStrategy`** (`auto` | `collection` | `labels`, validated by the request schema in `tool.py` → `analyze_physical_schema(entity_strategy=…)`; see §3.4/§3.8), **`analysisOptions.detectForeignKeys`** / **`analysisOptions.sampleForeignKeyOverlap`** (booleans → `AgenticSchemaAnalyzer.detect_foreign_keys` / `sample_fk_overlap`; see §3.8/§6.2), **`analysisOptions.discoverTaxonomy`** / **`analysisOptions.measureKeyContainment`** (booleans → `AgenticSchemaAnalyzer.discover_taxonomy` / `measure_key_containment`; see §6.3), **`analysisOptions.measureDenormalization`** (boolean → `AgenticSchemaAnalyzer.measure_denormalization`; see §6.2), **`input.previousAnalysis`** (the pre-existing shared field, also required by `diff`, → `analyze_incremental`; the contract path to §3.13.5 fingerprint-continuity valid time; `--prior-run FILE` on the CLI), and redaction modes (`analysisOptions.redaction`). Drift between schema and code undermines agent workflows that rely on the contract — e.g. these two FK options were read by `tool.py` but absent from the schema, so with `additionalProperties: false` a request setting them was rejected at validation and the feature was unreachable through the contract until the schema declared them. The two taxonomy options had the same gap through 0.23.0.
 
 ---
 
@@ -1025,6 +1025,27 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
     underlying `DEDICATED_COLLECTION` / `GENERIC_WITH_TYPE` mapping
     so consumers (transpilers, planners) can choose the optimised
     traversal.
+
+    Detection is snapshot-only: a field qualifies when the edge and an
+    endpoint vertex collection both carry it. A shared name is not a
+    copy (`name`, `createdAt`), so the **duplication fraction** is
+    measured against the data, and only on request
+    (`analysisOptions.measureDenormalization`, off by default, for the
+    same cross-collection cost reason as foreign-key sampling). For each
+    duplicated field, endpoint vertex collection and side (`_from` /
+    `_to`), it reads up to 100 edges holding a non-null value and counts
+    those whose value equals the same field on the vertex they point to.
+    It reports `duplication: [{sourceCollection, endpoint, sampledEdges,
+    matchingEdges, duplicationFraction}]` on the `duplicatedFields`
+    entry. `duplicationFraction` is absent when no sampled edge held the
+    field. At most 64 probes run per analysis.
+    `metadata.vci.denormalizationStatus` carries the accounting and says
+    `degraded` when the budget ran out or a probe failed.
+    **Implementation:** `schema_analyzer/vci.py`
+    (`_denormalized_fields`, `measure_denormalization`);
+    `analyzer.py` (`_measure_denormalization`);
+    `tests/test_vci_duplication.py`,
+    `tests/integration/test_vci_duplication_live.py`.
 - **Sharding-pattern detection.** _Shipped in 0.5.0_ — see
   `schema_analyzer/sharding_profile.py` and CHANGELOG 0.5.0. Inspects
   `db.properties()`,
