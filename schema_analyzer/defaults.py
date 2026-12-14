@@ -340,3 +340,10 @@ FK_PROBE_SAMPLE_SIZE = 50
 # exhaustion the run reports `metadata.foreignKeyStatus = "degraded"` rather than
 # silently truncating.
 FK_MAX_PROBES = 200
+
+# Denormalization measurement (PRD §6.2, opt-in via ``measureDenormalization``): edges
+# read per probe, and probes per analysis. One probe covers one edge field against one
+# endpoint vertex collection on one side (``_from`` / ``_to``); past the cap the run
+# reports ``metadata.vci.denormalizationStatus = "degraded"`` instead of going quiet.
+DENORMALIZATION_SAMPLE_SIZE = 100
+DENORMALIZATION_MAX_PROBES = 64

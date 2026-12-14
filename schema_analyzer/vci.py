@@ -41,9 +41,24 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from ._arango import aql_first
+from .defaults import DENORMALIZATION_MAX_PROBES, DENORMALIZATION_SAMPLE_SIZE
 from .utils import SYSTEM_FIELDS, collections_by_name, observed_field_names
 
 logger = logging.getLogger(__name__)
+
+# Of the first @sample edges that hold a non-null @field and point into @vertices on
+# @side, how many hold the same value as the vertex they point to. Field names are bind
+# parameters read with [] so a dotted or reserved-word name is one literal attribute.
+_DUPLICATION_AQL = """
+FOR e IN @@edges
+  FILTER e[@field] != null AND IS_SAME_COLLECTION(@vertices, e[@side])
+  LIMIT @sample
+  LET v = DOCUMENT(e[@side])
+  COLLECT AGGREGATE sampled = COUNT(1), matched = SUM(v != null AND v[@field] == e[@field] ? 1 : 0)
+  RETURN {sampled, matched}
+"""
+_SIDES = (("_from", "from_collections"), ("_to", "to_collections"))
 
 _EDGE_ROOTS = ("_from", "_to")
 _ARRAY_EXPANSION_RISK = "ARRAY_EXPANSION_DUPLICATES_TRAVERSAL_ROWS"
@@ -119,6 +134,103 @@ def _denormalized_fields(
             by_field.setdefault(f, set()).add(cname)
 
     return [{"field": f, "sourceCollections": sorted(srcs)} for f, srcs in sorted(by_field.items())]
+
+
+def measure_denormalization(
+    db: Any,
+    data: dict[str, Any],
+    snapshot: dict[str, Any],
+    *,
+    sample_size: int = DENORMALIZATION_SAMPLE_SIZE,
+    max_probes: int = DENORMALIZATION_MAX_PROBES,
+) -> dict[str, Any] | None:
+    """Measure how often each denormalized edge field copies its endpoint vertex (PRD §6.2).
+
+    :func:`detect_vci` finds edge fields that share a name with an endpoint vertex's field,
+    from the snapshot alone. A shared name is not a copy (``name``, ``createdAt``), so this
+    reads up to ``sample_size`` edges per field, endpoint collection and side, and records
+    under each ``duplicatedFields`` entry a ``duplication`` list of
+    ``{sourceCollection, endpoint, sampledEdges, matchingEdges, duplicationFraction}``.
+    ``duplicationFraction`` is absent when no sampled edge held the field.
+
+    Opt-in (``measureDenormalization``): it issues one query per probe, capped at
+    ``max_probes``. Returns the status for ``metadata.vci.denormalizationStatus``, or
+    ``None`` when nothing was there to measure.
+    """
+    rels = (data.get("physicalMapping") or {}).get("relationships")
+    if not isinstance(rels, dict):
+        return None
+    collections = collections_by_name(snapshot)
+    probes = unmeasured = failed = 0
+
+    for mapping in rels.values():
+        if not isinstance(mapping, dict):
+            continue
+        denorm = (mapping.get("vci") or {}).get("denormalization") or {}
+        duplicated = denorm.get("duplicatedFields")
+        edge_name = mapping.get("edgeCollectionName")
+        if not isinstance(duplicated, list) or not isinstance(edge_name, str):
+            continue
+        raw_endpoints = (collections.get(edge_name) or {}).get("edge_endpoints")
+        endpoints = raw_endpoints if isinstance(raw_endpoints, dict) else {}
+
+        for entry in duplicated:
+            if not isinstance(entry, dict) or not isinstance(entry.get("field"), str):
+                continue
+            sources = set(entry.get("sourceCollections") or [])
+            measured: list[dict[str, Any]] = []
+            for side, key in _SIDES:
+                for vertices in endpoints.get(key) or []:
+                    if vertices not in sources:
+                        continue
+                    if probes >= max_probes:
+                        unmeasured += 1
+                        continue
+                    probes += 1
+                    row = aql_first(
+                        db,
+                        _DUPLICATION_AQL,
+                        {
+                            "@edges": edge_name,
+                            "field": entry["field"],
+                            "vertices": vertices,
+                            "side": side,
+                            "sample": sample_size,
+                        },
+                        log=logger,
+                        what=f"denormalization probe for {edge_name}.{entry['field']} vs {vertices} ({side})",
+                        level=logging.WARNING,
+                    )
+                    if not isinstance(row, dict):
+                        failed += 1
+                        continue
+                    sampled = int(row.get("sampled") or 0)
+                    matched = int(row.get("matched") or 0)
+                    result: dict[str, Any] = {
+                        "sourceCollection": vertices,
+                        "endpoint": side,
+                        "sampledEdges": sampled,
+                        "matchingEdges": matched,
+                    }
+                    if sampled:
+                        result["duplicationFraction"] = round(matched / sampled, 4)
+                    measured.append(result)
+            if measured:
+                entry["duplication"] = measured
+
+    if probes == 0 and unmeasured == 0:
+        return None
+    status: dict[str, Any] = {
+        "status": "degraded" if unmeasured or failed else "ok",
+        "probes": probes,
+        "maxProbes": max_probes,
+        "sampleSize": sample_size,
+    }
+    if unmeasured:
+        status["unmeasured"] = unmeasured
+    if failed:
+        status["failed"] = failed
+    return status
 
 
 def detect_vci(data: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any] | None:
