@@ -16,6 +16,14 @@
     accounting, and says `degraded` when the budget ran out or a probe failed.
   - The option is declared in both request-schema copies, the new fields in both
     response-schema copies, and it is part of the analysis cache key.
+- **Every analysis result records the library and contract versions that produced it.**
+  `metadata.libraryVersion` and `metadata.contractVersion` are set on every path: a fresh
+  run, an LLM run, a cache hit and an incremental refresh (PRD §3.13.1). Until now only
+  the tool response's `tooling` block carried them, so a result from the Python API, or
+  one saved to disk, could not say what made it. A cache hit or incremental refresh is
+  stamped with the version that returned it, not the one that filled the cache. Both
+  fields are declared in both response-schema copies; a result saved by an earlier
+  version still loads, with both fields empty.
 
 ### Fixed
 - **A label an LLM renamed keeps its raw value as an alias.** When a `LABEL` (or `LABELS`)

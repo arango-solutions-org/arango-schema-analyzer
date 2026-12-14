@@ -52,6 +52,10 @@ class AnalysisMetadata(BaseModel):
     incremental_refresh: str | None = Field(default=None, alias="incrementalRefresh")
     cache_hit: bool = Field(default=False, alias="cacheHit")
     prompt_version: str | None = Field(default=None, alias="promptVersion")
+    # The library and tool-contract versions that produced this result (PRD §3.13.1),
+    # stamped on every path so a saved or cached result says what made it.
+    library_version: str | None = Field(default=None, alias="libraryVersion")
+    contract_version: str | None = Field(default=None, alias="contractVersion")
     detected_domain: str | None = Field(default=None, alias="detectedDomain")
     detected_domain_confidence: float | None = Field(default=None, alias="detectedDomainConfidence")
     # Populated by the post-LLM reconciliation step (issue #5) when the
