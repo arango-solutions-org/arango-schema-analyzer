@@ -529,12 +529,14 @@ Inspired by **AOE** (`arango-ontoextract`): multi-signal confidence, structural 
 > are emitted via `metadata`. The 3.13.3 change-state contract, stats-only
 > refresh, and diff all shipped (change-state + refresh via
 > `schema_analyzer.incremental` / `analyze_incremental`; diff via
-> `diff_analyses`). Element-level provenance (3.13.2) shipped.
+> `diff_analyses`). Element-level provenance (3.13.2) shipped. Library +
+> contract version on the result: `provenance.producer_versions()`, stamped
+> by `_stamp_metadata` and the incremental `revalidated_copy`.
 
 | Element | Requirement |
 |---|---|
 | **Analysis run identity** | Each `analyze` produces a stable **run id** (UUID) and records **ISO-8601 timestamps** for start/end (or single `completed_at` if synchronous). |
-| **Physical schema linkage** | Persist **snapshot fingerprint** (existing SHA-256, §4.1) and **library + contract version** on the result object. |
+| **Physical schema linkage** | Persist **snapshot fingerprint** (existing SHA-256, §4.1) and **library + contract version** on the result object: `AnalysisResult.metadata.libraryVersion` / `contractVersion`, stamped on every path (fresh, LLM, cache hit, incremental refresh) with the versions of the run that returned the result, not the run that filled the cache. The tool response's `tooling` block repeats them. A result saved before the fields existed loads with both empty. |
 | **LLM lineage** | When LLM is used: `provider`, `model`, optional **`promptVersion`** / **system prompt hash** (no raw prompt in logs by default). |
 | **Reproducibility** | Cache hits remain keyed by fingerprint; run records distinguish “served from cache at time T” vs “fresh LLM at time T”. |
 
