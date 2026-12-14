@@ -353,6 +353,19 @@
                           "message": { "type": "string" }
                         }
                       }
+                    },
+                    "denormalizationStatus": {
+                      "description": "Probe accounting for analysisOptions.measureDenormalization (PRD §6.2). 'degraded' when the probe budget ran out (unmeasured) or a probe failed (failed).",
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "status": { "type": "string", "enum": ["ok", "degraded"] },
+                        "probes": { "type": "integer", "minimum": 0 },
+                        "maxProbes": { "type": "integer", "minimum": 0 },
+                        "sampleSize": { "type": "integer", "minimum": 1 },
+                        "unmeasured": { "type": "integer", "minimum": 0 },
+                        "failed": { "type": "integer", "minimum": 0 }
+                      }
                     }
                   }
                 }
@@ -760,7 +773,23 @@
                 "additionalProperties": true,
                 "properties": {
                   "field": { "type": "string" },
-                  "sourceCollections": { "type": "array", "items": { "type": "string" } }
+                  "sourceCollections": { "type": "array", "items": { "type": "string" } },
+                  "duplication": {
+                    "description": "Present only when analysisOptions.measureDenormalization was set (PRD §6.2): per endpoint vertex collection and side, how many sampled edges holding the field carry the same value as the vertex they point to.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "required": ["sourceCollection", "endpoint", "sampledEdges", "matchingEdges"],
+                      "properties": {
+                        "sourceCollection": { "type": "string" },
+                        "endpoint": { "type": "string", "enum": ["_from", "_to"] },
+                        "sampledEdges": { "type": "integer", "minimum": 0 },
+                        "matchingEdges": { "type": "integer", "minimum": 0 },
+                        "duplicationFraction": { "type": "number", "minimum": 0, "maximum": 1 }
+                      }
+                    }
+                  }
                 }
               }
             }

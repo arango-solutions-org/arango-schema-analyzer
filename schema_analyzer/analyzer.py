@@ -406,6 +406,10 @@ class AgenticSchemaAnalyzer:
     # which probes for the Arango analogue of class-table inheritance.
     discover_taxonomy: bool = False
     measure_key_containment: bool = False
+    # Measure how often each denormalized edge field (a VCI signal, PRD §6.2) holds the same
+    # value as its endpoint vertex. Detection is snapshot-only; measuring reads edges and
+    # their vertices, so it is opt-in like the other cross-collection probes.
+    measure_denormalization: bool = False
 
     def __post_init__(self) -> None:
         # Set for the duration of an analysis so enrichment can probe; the analyzer itself
@@ -434,6 +438,7 @@ class AgenticSchemaAnalyzer:
             "declaredReferences": self.declared_references or None,
             "discoverTaxonomy": self.discover_taxonomy or None,
             "measureKeyContainment": self.measure_key_containment or None,
+            "measureDenormalization": self.measure_denormalization or None,
             "goldReference": self.gold_reference or None,
             "domainContext": self.domain_context or None,
             "redaction": None
@@ -625,6 +630,7 @@ class AgenticSchemaAnalyzer:
             baseline_fk_status = self._detect_attribute_relationships(stats_holder, snapshot)
             baseline_declared_status = self._apply_declared_references(stats_holder)
             baseline_taxonomy_status = self._discover_taxonomy(stats_holder)
+            self._measure_denormalization(stats_holder, snapshot)
 
             baseline_conceptual, baseline_physical = _schema_json(stats_holder)
             baseline_payload = {
@@ -1006,6 +1012,21 @@ class AgenticSchemaAnalyzer:
             )
         return apply_reference_overlay(data, self.declared_references, containment=aql_containment(self._db))
 
+    def _measure_denormalization(self, data: dict[str, Any], snapshot: dict[str, Any]) -> None:
+        """Duplication fractions for denormalized edge fields, on request (PRD §6.2).
+
+        Writes ``duplication`` onto each measured ``duplicatedFields`` entry and the probe
+        accounting to ``metadata.vci.denormalizationStatus``.
+        """
+        if not self.measure_denormalization or self._db is None:
+            return
+        from .vci import measure_denormalization
+
+        status = measure_denormalization(self._db, data, snapshot)
+        summary = (data.get("metadata") or {}).get("vci")
+        if status is not None and isinstance(summary, dict):
+            summary["denormalizationStatus"] = status
+
     def _discover_taxonomy(self, data: dict[str, Any]) -> dict[str, Any] | None:
         """Class abstractions, via the shared ``conceptual-taxonomy`` library (PRD §6.3)."""
         if not self.discover_taxonomy:
@@ -1075,6 +1096,7 @@ class AgenticSchemaAnalyzer:
         fk_status = self._detect_attribute_relationships(data, snapshot)
         declared_status = self._apply_declared_references(data)
         taxonomy_status = self._discover_taxonomy(data)
+        self._measure_denormalization(data, snapshot)
 
         annotate_provenance(data, used_baseline=bool(errors))
         stamp_temporal_provenance(data, now=now_iso())

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+- **VCI detection can measure how much a denormalized edge field is really copied,
+  opt-in.** Detection names edge fields that share a name with an endpoint vertex's field,
+  from the snapshot alone. A shared name is not a copy (`name`, `createdAt`), and PRD §6.2
+  asks for the duplication fraction too.
+  - **Turn it on** with `analysisOptions.measureDenormalization` (or
+    `AgenticSchemaAnalyzer.measure_denormalization`). Off by default: it reads edges and
+    their vertices, at most 64 probes of 100 edges each.
+  - **Result:** each `duplicatedFields` entry gains `duplication`, one row per endpoint
+    collection and side: `{sourceCollection, endpoint, sampledEdges, matchingEdges,
+    duplicationFraction}`. `metadata.vci.denormalizationStatus` reports the probe
+    accounting, and says `degraded` when the budget ran out or a probe failed.
+  - The option is declared in both request-schema copies, the new fields in both
+    response-schema copies, and it is part of the analysis cache key.
+
 ### Fixed
 - **A label an LLM renamed keeps its raw value as an alias.** When a `LABEL` (or `LABELS`)
   entity's name differs from the discriminator value in the data (`FIN_METRIC` named
