@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.24.0 — 2026-12-19
+
+A minor release: two opt-in or additive features and one fix. Every analysis result now
+records the library and contract versions that produced it (`metadata.libraryVersion`,
+`metadata.contractVersion`), including Python API, cached and incrementally refreshed
+results. VCI detection can measure how much a denormalized edge field is really copied
+when you ask (`measureDenormalization`); it is off by default. And a label an LLM renamed
+keeps its raw value as an alias, so Cypher exports resolve it. Nothing changes for an
+existing caller except the two new metadata fields.
 
 ### Added
 - **VCI detection can measure how much a denormalized edge field is really copied,
