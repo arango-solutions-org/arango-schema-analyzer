@@ -28,16 +28,14 @@ import copy
 import json
 import re
 from collections import Counter
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _pkg_version
 from typing import Any, cast
 from urllib.parse import quote
 
 from jsonschema import Draft202012Validator
 
-from ..defaults import FALLBACK_LIBRARY_VERSION
 from ..errors import SchemaAnalyzerError
 from ..field_types import DECLARED, SAMPLED
+from ..provenance import library_version
 from ..utils import meta_get as _meta_get
 from ..utils import normalize_analysis_dict
 
@@ -72,13 +70,6 @@ PROPERTY_DESCRIPTIVE_KEYS = (
 _MAPPING_ID_RE = re.compile(r"^https?://[^\s?#]+$")
 
 
-def _library_version() -> str:
-    try:
-        return _pkg_version("arangodb-schema-analyzer")
-    except PackageNotFoundError:  # pragma: no cover - source checkout without install
-        return FALLBACK_LIBRARY_VERSION
-
-
 def build_provenance(
     metadata: dict[str, Any] | None,
     *,
@@ -99,7 +90,7 @@ def build_provenance(
     fingerprint = _meta_get(meta, "physicalSchemaFingerprint", "physical_schema_fingerprint")
     prov: dict[str, Any] = {
         "producer": producer,
-        "producerVersion": producer_version or _library_version(),
+        "producerVersion": producer_version or library_version(),
         "direction": direction,
         "source": source if isinstance(source, dict) and source else {"kind": "arangodb", "fingerprint": fingerprint},
         "generatedAt": _meta_get(meta, "analysisCompletedAt", "analysis_completed_at", "timestamp"),

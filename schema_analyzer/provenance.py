@@ -25,7 +25,12 @@ long-lived entity keeps the timestamp of the run that first discovered it.
 
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
 from typing import Any
+
+from .defaults import FALLBACK_LIBRARY_VERSION
+from .tool_contract_v1 import CONTRACT_VERSION
 
 SOURCE_LLM = "llm"
 SOURCE_BASELINE = "baseline"
@@ -214,3 +219,21 @@ def prior_valid_from(metadata: Any) -> str | None:
             return frm
     completed = getattr(metadata, "analysis_completed_at", None)
     return completed if isinstance(completed, str) else None
+
+
+def library_version() -> str:
+    """The installed ``arangodb-schema-analyzer`` version (a fallback in a bare source checkout)."""
+    try:
+        return _pkg_version("arangodb-schema-analyzer")
+    except PackageNotFoundError:  # pragma: no cover - source checkout without install
+        return FALLBACK_LIBRARY_VERSION
+
+
+def producer_versions() -> dict[str, str]:
+    """The library and tool-contract versions that produced a result (PRD §3.13.1).
+
+    Returned as ``AnalysisMetadata`` field names so every stamping site
+    (fresh run, cache hit, incremental revalidation) can merge it into its
+    ``model_copy(update=...)`` and stay in step.
+    """
+    return {"library_version": library_version(), "contract_version": CONTRACT_VERSION}

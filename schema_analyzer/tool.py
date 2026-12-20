@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import logging
 import os
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as pkg_version
 from typing import TYPE_CHECKING, Any, Literal
 
 from arango import ArangoClient
@@ -21,13 +19,13 @@ from .defaults import (
     DEFAULT_EXPORT_TARGET,
     DEFAULT_REVIEW_THRESHOLD,
     DEFAULT_TIMEOUT_MS,
-    FALLBACK_LIBRARY_VERSION,
 )
 from .diff import diff_analyses
 from .docs import generate_schema_docs
 from .errors import SchemaAnalyzerError
 from .exports import build_cypher_resolution_index, export_mapping
 from .owl_export import export_conceptual_model_as_jsonld, export_conceptual_model_as_owl_turtle
+from .provenance import library_version
 from .redaction import RedactionOptions
 from .snapshot import fingerprint_physical_schema, snapshot_physical_schema
 from .tool_contract_v1 import CONTRACT_VERSION, validate_request_v1, validate_response_v1
@@ -44,13 +42,6 @@ _CSI_OPTION_NAMES = {
     "property_overrides": "outputOptions.csiPropertyOverrides",
     "owl_naming": "outputOptions.csiOwlNaming=false",
 }
-
-
-def _library_version() -> str:
-    try:
-        return pkg_version("arangodb-schema-analyzer")
-    except PackageNotFoundError:
-        return FALLBACK_LIBRARY_VERSION
 
 
 def _env(name: str) -> str | None:
@@ -156,7 +147,7 @@ def _tooling_block(
         tooling["snapshotVersion"] = int(raw_ver or 0) if str(raw_ver or "").isdigit() else raw_ver
         if include_snapshot_fingerprint:
             tooling["snapshotFingerprint"] = fingerprint_physical_schema(snapshot, include_samples=False)
-    tooling["libraryVersion"] = _library_version()
+    tooling["libraryVersion"] = library_version()
     return tooling
 
 

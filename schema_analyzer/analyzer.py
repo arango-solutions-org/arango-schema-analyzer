@@ -66,6 +66,7 @@ from .provenance import (
     annotate_provenance,
     carry_forward_first_seen,
     compute_valid_time,
+    producer_versions,
     stamp_temporal_provenance,
 )
 from .providers import create_provider, get_default_model, get_provider_env_var
@@ -170,6 +171,10 @@ _PROVENANCE_CACHE_STRIP = (
     "valid_time",
     "valid_time_source",
     "predecessor_fingerprint",
+    # The producing library/contract versions (§3.13.1) describe this run, not
+    # the run that filled the cache, so a cache hit after an upgrade is re-stamped.
+    "library_version",
+    "contract_version",
 )
 
 
@@ -490,6 +495,7 @@ class AgenticSchemaAnalyzer:
                 "predecessor_fingerprint": predecessor,
                 "cache_hit": cache_hit,
                 "prompt_version": self.prompt_version,
+                **producer_versions(),
             }
         )
 

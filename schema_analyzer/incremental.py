@@ -26,7 +26,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from .conceptual import _merge_repeated_relationship_types
-from .provenance import compute_valid_time, prior_valid_from, stamp_temporal_provenance
+from .provenance import compute_valid_time, prior_valid_from, producer_versions, stamp_temporal_provenance
 from .snapshot import fingerprint_physical_counts, fingerprint_physical_shape
 from .statistics import STATISTICS_STATUS_SKIPPED_NO_DB, compute_statistics
 from .types import AnalysisMetadata, AnalysisResult, now_iso
@@ -145,6 +145,8 @@ def revalidated_copy(pr: AnalysisResult) -> tuple[dict[str, Any], dict[str, Any]
         "valid_time": valid_time,
         "valid_time_source": valid_time_source,
         "predecessor_fingerprint": predecessor,
+        # This run revalidated the result, so it is the producer on record (§3.13.1).
+        **producer_versions(),
     }
     if merged["metadata"]["warnings"] != pr.metadata.warnings:
         update["warnings"] = merged["metadata"]["warnings"]
