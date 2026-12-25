@@ -106,6 +106,17 @@
           "maximum": 1000,
           "description": "Opt-in (PRD §3.2, issue #93): list each text attribute's observed values, with counts, when it has at most this many distinct values in the sample and the values repeat. The lists are real data values: absent means off, and they are never sent to an LLM."
         },
+        "sampling": {
+          "type": "string",
+          "enum": ["auto", "first"],
+          "default": "auto",
+          "description": "Which documents the sampled reads take (PRD §3.4, 'Which documents are read'): the type-field probe, the attribute and allowed-value counts, the nested-field read, per-type-value reads and sampleLimitPerCollection samples. 'auto' takes a seeded random sample where the server has COLLECTION_SAMPLE (ArangoDB 4.0) and the first documents elsewhere; 'first' takes the first documents on any server, as before. Type detection's value counts and edge endpoints always read every document. Reported in metadata.sampling."
+        },
+        "samplingSeed": {
+          "type": "string",
+          "pattern": "^[0-9]{1,20}$",
+          "description": "Seed for the random sample: decimal digits, an unsigned 64-bit integer (at most 18446744073709551615). The same seed and the same documents give the same sample; a different seed draws another, to check a result does not hinge on one draw. Default DEFAULT_SAMPLING_SEED."
+        },
         "includeSamplesInSnapshot": { "type": "boolean", "default": false },
         "entityStrategy": { "type": "string", "enum": ["auto", "collection", "labels"], "default": "auto" },
         "detectForeignKeys": {

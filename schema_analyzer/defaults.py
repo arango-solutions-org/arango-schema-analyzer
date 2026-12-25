@@ -301,7 +301,13 @@ TYPE_FIELD_PROBE_DOCS: int = 1000
 # it with ``property_sample_limit``; the tool contract allows 1 to 1,000,000).
 PROPERTY_SAMPLE_LIMIT: int = 10000
 # A type value the counting pass does not reach is read on its own, up to this many.
+# With random sampling, so is one the sample holds fewer than this many of.
 PROPERTY_SAMPLE_PER_UNREACHED_TYPE: int = 100
+# Seed for ``COLLECTION_SAMPLE`` and the per-type-value read order (PRD §3.4, "Which
+# documents are read"). Fixed so the same database analyzed twice reads the same
+# documents; a decimal string because the server takes an unsigned 64-bit integer as
+# text. Callers pick another with ``sampling_seed`` (``analysisOptions.samplingSeed``).
+DEFAULT_SAMPLING_SEED: str = "20261225"
 
 # OWL Turtle export
 # Default IRIs used by ``export_conceptual_model_as_owl_turtle``.

@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Random document sampling where the server can take one (ArangoDB 4.0).** Every
+  sampled read used to take the first documents ArangoDB returns, which is storage
+  order, roughly oldest first. A collection loaded one type at a time was judged by the
+  first type loaded. An attribute only newer documents carry could be missed entirely.
+  On a server with `COLLECTION_SAMPLE`, these reads now take a seeded random sample of
+  the whole collection: the type-field probe, the attribute and allowed-value counts,
+  the nested-field read, the per-type-value reads and the optional snapshot samples
+  (PRD §3.4, "Which documents are read").
+  - **3.x is unchanged.** The analyzer asks the server once per snapshot instead of
+    reading its version. Without the function, every read is the first documents, and
+    the snapshot and its fingerprint are exactly what they were.
+  - **Still exact:** type detection's value counts and relationship endpoint types read
+    every document, as before. The opt-in foreign-key, key-containment and
+    duplication probes keep their own reads.
+  - **One draw per collection,** and every read takes a prefix of it, so all reads see
+    the same documents. Draw failures fall back per collection, with a warning.
+  - **Rare type values are topped up.** A type value with fewer than 100 documents in
+    the sample (and more in the collection) is read on its own, up to 100 documents, in
+    a repeatable random order (`MD5(seed + "/" + _key)`).
+  - **Settings:** `analysisOptions.sampling` (`"auto"`, the default, or `"first"`) and
+    `analysisOptions.samplingSeed` (decimal digits; default `DEFAULT_SAMPLING_SEED`).
+    The Python API takes `sampling` / `sampling_seed` on `snapshot_physical_schema`
+    and `analyze_physical_schema` (sync and async).
+  - **Recorded:** `metadata.sampling` (`method`, `seed`, `fallbackReason`,
+    `fallbackCollections`) and `metadata.serverVersion`, both re-stamped on cache hits.
+    A random snapshot records its method and seed, so random and first-documents
+    analyses never share a cached result.
+  - The settings are declared in both request-schema copies and the metadata fields in
+    both response-schema copies.
+
 ## 0.24.0 — 2026-12-19
 
 A minor release: two opt-in or additive features and one fix. Every analysis result now

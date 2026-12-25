@@ -56,6 +56,12 @@ class AnalysisMetadata(BaseModel):
     # stamped on every path so a saved or cached result says what made it.
     library_version: str | None = Field(default=None, alias="libraryVersion")
     contract_version: str | None = Field(default=None, alias="contractVersion")
+    # Which documents the sampled reads took (PRD §3.4, "Which documents are read"):
+    # ``{"method": "random" | "first", "seed"?, "fallbackReason"?, "fallbackCollections"?}``,
+    # and the ArangoDB version string, as provenance (§3.13.1). Both describe the run
+    # that returned the result, so a cache hit is re-stamped.
+    sampling: dict[str, Any] | None = Field(default=None, alias="sampling")
+    server_version: str | None = Field(default=None, alias="serverVersion")
     detected_domain: str | None = Field(default=None, alias="detectedDomain")
     detected_domain_confidence: float | None = Field(default=None, alias="detectedDomainConfidence")
     # Populated by the post-LLM reconciliation step (issue #5) when the

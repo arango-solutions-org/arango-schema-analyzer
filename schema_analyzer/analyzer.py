@@ -77,6 +77,7 @@ from .redaction import (
     redact_snapshot_for_egress,
     unmask_field_names,
 )
+from .sampling import Sampler, report_from_snapshot
 from .snapshot import (
     fingerprint_physical_counts,
     fingerprint_physical_schema,
@@ -175,6 +176,10 @@ _PROVENANCE_CACHE_STRIP = (
     # the run that filled the cache, so a cache hit after an upgrade is re-stamped.
     "library_version",
     "contract_version",
+    # Which documents were read and on what server describe this run too (§3.4); a
+    # random snapshot's method and seed are already in the fingerprint, so the key.
+    "sampling",
+    "server_version",
 )
 
 
@@ -371,6 +376,10 @@ class _ProvenanceStamp:
     # (§3.13.3) and stamped onto the result metadata by _stamp_metadata.
     shape_fingerprint: str | None = None
     counts_fingerprint: str | None = None
+    # What the snapshot's sampled reads took and the server it ran on (PRD §3.4),
+    # filled in during _prepare_analysis and stamped by _stamp_metadata.
+    sampling: dict[str, Any] | None = None
+    server_version: str | None = None
 
 
 @dataclass
@@ -495,6 +504,8 @@ class AgenticSchemaAnalyzer:
                 "predecessor_fingerprint": predecessor,
                 "cache_hit": cache_hit,
                 "prompt_version": self.prompt_version,
+                "sampling": prov.sampling,
+                "server_version": prov.server_version,
                 **producer_versions(),
             }
         )
@@ -515,7 +526,10 @@ class AgenticSchemaAnalyzer:
         nested_field_depth: int = 0,
         property_sample_limit: int | None = None,
         allowed_value_limit: int | None = None,
+        sampling: str = "auto",
+        sampling_seed: str | None = None,
         _snapshot: dict[str, Any] | None = None,
+        _sampler: Sampler | None = None,
     ) -> AnalysisResult | _AnalysisContext:
         """Shared setup for sync and async analysis paths.
 
@@ -524,6 +538,8 @@ class AgenticSchemaAnalyzer:
         """
         started = time.time()
 
+        if _snapshot is None and _sampler is None:
+            _sampler = Sampler(sampling, sampling_seed)
         snapshot = _snapshot or snapshot_physical_schema(
             db,
             sample_limit_per_collection=sample_limit_per_collection,
@@ -534,8 +550,16 @@ class AgenticSchemaAnalyzer:
             nested_field_depth=nested_field_depth,
             property_sample_limit=property_sample_limit,
             allowed_value_limit=allowed_value_limit,
+            _sampler=_sampler,
         )
         snapshot["generated_at"] = now_iso()
+        # A sampler the snapshot used knows why it fell back and the server version; a
+        # snapshot handed in without one still says whether it was random.
+        if _sampler is not None and _sampler.started:
+            prov.sampling = _sampler.report()
+            prov.server_version = _sampler.server_version
+        else:
+            prov.sampling = report_from_snapshot(snapshot)
         fingerprint = fingerprint_physical_schema(snapshot, include_samples=False)
 
         # Cheap change-detection probes (§3.13.3), stamped onto the result so a
@@ -741,7 +765,10 @@ class AgenticSchemaAnalyzer:
         nested_field_depth: int = 0,
         property_sample_limit: int | None = None,
         allowed_value_limit: int | None = None,
+        sampling: str = "auto",
+        sampling_seed: str | None = None,
         _snapshot: dict[str, Any] | None = None,
+        _sampler: Sampler | None = None,
     ) -> AnalysisResult:
         prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso())
         self._db = db
@@ -759,7 +786,10 @@ class AgenticSchemaAnalyzer:
             nested_field_depth=nested_field_depth,
             property_sample_limit=property_sample_limit,
             allowed_value_limit=allowed_value_limit,
+            sampling=sampling,
+            sampling_seed=sampling_seed,
             _snapshot=_snapshot,
+            _sampler=_sampler,
         )
         if isinstance(prep, AnalysisResult):
             return prep
@@ -873,7 +903,10 @@ class AgenticSchemaAnalyzer:
         nested_field_depth: int = 0,
         property_sample_limit: int | None = None,
         allowed_value_limit: int | None = None,
+        sampling: str = "auto",
+        sampling_seed: str | None = None,
         _snapshot: dict[str, Any] | None = None,
+        _sampler: Sampler | None = None,
     ) -> AnalysisResult:
         """Async version of analyze_physical_schema. Requires provider with agenerate()."""
         prov = _ProvenanceStamp(run_id=str(uuid.uuid4()), started_at=now_iso())
@@ -892,7 +925,10 @@ class AgenticSchemaAnalyzer:
             nested_field_depth=nested_field_depth,
             property_sample_limit=property_sample_limit,
             allowed_value_limit=allowed_value_limit,
+            sampling=sampling,
+            sampling_seed=sampling_seed,
             _snapshot=_snapshot,
+            _sampler=_sampler,
         )
         if isinstance(prep, AnalysisResult):
             return prep
