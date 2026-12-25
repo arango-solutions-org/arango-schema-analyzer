@@ -120,9 +120,9 @@ spelling. The list holds real data values, so it is **off unless the caller asks
 most distinct values a list may have.
 
 - **Read.** One extra pass, run only when the option is set, over the same documents
-  the §3.4 counting pass reads (the first `property_sample_limit`, per type value as
-  there), counts each distinct text value of each top-level attribute. A list
-  contributes its first 50 elements, as for `type`. System attributes are not read.
+  the §3.4 counting pass reads (up to `property_sample_limit`, chosen as §3.4 "Which
+  documents are read" says, per type value as there), counts each distinct text value
+  of each top-level attribute. A list contributes its first 50 elements, as for `type`. System attributes are not read.
 - **Reported when the evidence supports a list.** A property gets one only when its
   `type` is `string` (every non-null value is text; all dates is `date`, not a list), it has at
   most `allowedValueLimit` distinct values in the sample, and the values repeat: at
@@ -262,8 +262,9 @@ detection against a live database._
 collection's types and fields from must not hinge on a few documents:
 
 - **The type field is looked for across many documents.** Candidate type fields come
-  from the first 1,000 documents (`TYPE_FIELD_PROBE_DOCS`), not one. A field is judged
-  by its value in the first document that holds it. A document without a type field no
+  from 1,000 documents (`TYPE_FIELD_PROBE_DOCS`), not one, chosen as "Which documents
+  are read" below says. A field is judged by its value in the first document that
+  holds it. A document without a type field no
   longer hides the field from the whole collection: before, one such document stored
   first made a Person/Company collection a single entity, with `type` listed as an
   ordinary property.
@@ -291,11 +292,78 @@ collection's types and fields from must not hinge on a few documents:
 The new snapshot keys name fields and type values, so redaction masks them as it masks
 `observed_fields` (`maskFieldNames`, `maskFieldValues`), and the snapshot format moves
 to 3 so cached analyses recompute. With `nestedFieldDepth` > 0, nested paths are still
-read from the first 10 documents per collection or type value; top-level attributes
-and their counts come from the counting pass. **Implementation**: `snapshot.py`
+read from 10 documents per collection or type value (chosen as "Which documents are
+read" below says); top-level attributes and their counts come from the counting pass. **Implementation**: `snapshot.py`
 (`_probe_type_field_sample`, `_count_attributes`), `baseline.py`
 (`_extract_properties`, `untyped_documents_from_snapshot`), `tool.py`
 (`propertySampleLimit`).
+
+**Which documents are read: a random sample where the server can take one — _target_.**
+Every sampled read above takes the first documents ArangoDB returns (`FOR d IN c LIMIT
+n`). That is storage order, roughly oldest first, not a sample: a collection whose
+documents changed shape over time is judged by its oldest ones, and a collection loaded
+one type value at a time is judged by whichever type was loaded first. Measured on a
+million documents loaded `Device`, then `Port`, then `Site`, the first 10,000 were all
+`Device`, and a `Device` attribute held by the newest 11% was seen 0 times. ArangoDB 4.0
+adds `COLLECTION_SAMPLE(collection, n, seed)`: `n` keys drawn uniformly at random from
+the whole collection, the same keys for the same documents and seed. The analyzer uses
+it where the server has it:
+
+- **Where it applies.** The reads this section and §3.2 describe: the type-field probe
+  (`TYPE_FIELD_PROBE_DOCS`), the counting pass (`property_sample_limit`) and the
+  allowed-values pass over the same documents, the nested-field read, the per-type-value
+  reads below, and the optional snapshot samples (`sample_limit_per_collection`), on
+  document and edge collections alike. Not here, and unchanged: type detection's value
+  counts and the per-relationship endpoint types (§3.4, §6.2) still read every document
+  or edge, because a missed type value or endpoint pair is a wrong schema, not a less
+  precise count. The opt-in probes (foreign-key overlap §6.2, key containment §6.3,
+  duplication fraction §6.2) keep their own bounded reads; moving them is a separate
+  change.
+- **One sample per collection.** The collection's keys are drawn once with the run's
+  seed, and every read takes a prefix of them: the probe the first 1,000, the counting
+  pass the first `property_sample_limit`, the nested read the first 10. A smaller draw
+  with the same seed is a prefix of a larger one, so every read sees the same documents.
+- **Type values the sample under-represents.** A random sample holds each type value in
+  proportion to its size: 10,000 documents from that million held 11 `Site`s. A type
+  value with fewer than `PROPERTY_SAMPLE_PER_UNREACHED_TYPE` (100) documents in the
+  sample, and more than that in the collection, is read on its own: up to 100 of its
+  documents, in the order of `MD5(seed + "/" + _key)`, so they too are a repeatable
+  random choice rather than the oldest. That read replaces the sample's documents of
+  that value, so each value's counts come from one read. (A faster hash with the seed
+  first, `FNV64(seed + key)`, returned 100 consecutive keys in testing and is not
+  acceptable.) A label array (`LABELS`) is matched by membership; a document counts
+  toward every label it carries.
+- **Where the server cannot.** On a server without the function (every 3.x release),
+  each read is the first documents, exactly as today, so a 3.x analysis is unchanged.
+  The analyzer finds out by asking: one `COLLECTION_SAMPLE` call at the start of the
+  snapshot; an unknown-function error (AQL 1540) means first documents for the whole
+  run. It does not read the version number, which a nightly or a backport would make
+  wrong. A sample that fails for one collection falls back to first documents for that
+  collection, with a warning.
+- **Repeatable.** The seed is fixed (`DEFAULT_SAMPLING_SEED`), so the same database
+  analyzed twice gives the same result, and a cached result stays the right answer.
+  Any insert or delete changes the keys and so may change the sample; the counts
+  fingerprint changes with it.
+- **Recorded.** `metadata.sampling` says what was done: `{"method": "random" | "first",
+  "seed": "…"}` (seed with `random` only), plus `fallbackReason` when random was asked
+  for and not available, and the collections that fell back on their own.
+  `metadata.serverVersion` records the ArangoDB version string, as provenance (§3.13.1);
+  it does not decide the method. The method and the seed are part of the analysis cache
+  key, so a random and a first-documents analysis of the same database never share a
+  cached result. Per-collection and per-type-value read counts (`sampled`,
+  `sampled_by_type`) are reported as today.
+- **Settings.** `analysisOptions.sampling`: `"auto"` (default; random where available)
+  or `"first"` (first documents, as before, on any server).
+  `analysisOptions.samplingSeed`: the seed, a string of decimal digits (an unsigned
+  64-bit integer, as the server requires); a different seed draws a different sample, to
+  check a result does not hinge on one draw. Both are declared in both request-schema
+  copies and mirrored on `snapshot_physical_schema` / `analyze_physical_schema` (sync
+  and async); the two `metadata` fields in both response-schema copies.
+- **Cost.** Measured on one server, one million documents: drawing 10,000 keys takes
+  about 70 ms and 100,000 about 120 ms; reading the 10,000 documents they name, about
+  240 ms, against 4 ms for the first 10,000. A per-type-value read takes about 4 ms with
+  an index on the type field and about 360 ms without. Sampling across a sharded
+  collection is not yet measured.
 
 **Edge collections sharing a relationship type (#53) — _shipped_.** Because
 `physicalMapping.relationships` is keyed by relationship type, two edge collections
@@ -679,6 +747,7 @@ Tunable defaults are centralized in `defaults.py`:
 | `SAMPLE_VALUE_TOP_K` | 20 | Max distinct values per candidate type field |
 | `TYPE_FIELD_PROBE_DOCS` | 1000 | Documents read to find a collection's candidate type fields |
 | `PROPERTY_SAMPLE_LIMIT` | 10000 | Documents counted per collection for its attributes (§3.4) |
+| `DEFAULT_SAMPLING_SEED` | a fixed unsigned 64-bit integer | Seed for `COLLECTION_SAMPLE` and the per-type-value order (§3.4, "Which documents are read") |
 
 #### **4.6. Testing**
 
