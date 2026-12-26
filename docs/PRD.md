@@ -540,7 +540,12 @@ The system includes a domain-based evaluation framework:
   generic `run`/`run_json` tools and the five typed per-operation tools above.
   Remote transports are gated by a bearer token (`SCHEMA_ANALYZER_MCP_TOKEN`;
   missing/invalid → `401 UNAUTHENTICATED`, constant-time compared) and inherit
-  the `run_tool` allowlist/cache-root trust boundary uniformly.
+  the `run_tool` allowlist/cache-root trust boundary uniformly. Without a token,
+  a remote transport starts only on a loopback address (`127.0.0.0/8`, `::1`,
+  or `localhost`), with a warning, for use on the same machine. Bound to any
+  other address (`0.0.0.0`, a LAN address, a hostname) it refuses to start, with
+  an error naming the variable: an open server there lets anyone who can reach
+  it drive the analyzer against arbitrary databases.
 
 **Reference:** AOE documents a full MCP surface for ontology library and extraction (`arango-ontoextract` PRD §6.10); this project scopes MCP to **schema reverse-engineering and mapping** only.
 
