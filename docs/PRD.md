@@ -326,13 +326,16 @@ it where the server has it:
 - **Type values the sample under-represents.** A random sample holds each type value in
   proportion to its size: 10,000 documents from that million held 11 `Site`s. A type
   value with fewer than `PROPERTY_SAMPLE_PER_UNREACHED_TYPE` (100) documents in the
-  sample, and more than that in the collection, is read on its own: up to 100 of its
-  documents, in the order of `MD5(seed + "/" + _key)`, so they too are a repeatable
-  random choice rather than the oldest. That read replaces the sample's documents of
-  that value, so each value's counts come from one read. (A faster hash with the seed
+  sample, and more in the collection than the sample holds, is read on its own: up to
+  100 of its documents, in the order of `MD5(seed + "/" + _key)`, so they too are a
+  repeatable random choice rather than the oldest. (A value with 50 documents of which
+  the sample held 5 is read whole.) That read replaces the sample's documents of that
+  value, so each value's counts come from one read. (A faster hash with the seed
   first, `FNV64(seed + key)`, returned 100 consecutive keys in testing and is not
-  acceptable.) A label array (`LABELS`) is matched by membership; a document counts
-  toward every label it carries.
+  acceptable.) A label array is matched on its first label, as every other read
+  groups it: a type value is a first label, and a document whose first label is
+  another value belongs to that value's entity, so matching by membership would count
+  a `Device` that also carries `Port` as a `Port`.
 - **Where the server cannot.** On a server without the function (every 3.x release),
   each read is the first documents, exactly as today, so a 3.x analysis is unchanged.
   The analyzer finds out by asking: one `COLLECTION_SAMPLE` call at the start of the
