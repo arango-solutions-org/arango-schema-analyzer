@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.25.0 — 2026-12-25
+
+A minor release with one feature. On ArangoDB 4.0, which has `COLLECTION_SAMPLE`, the
+analyzer now reads a seeded random sample of each collection instead of the first
+documents the server returns. A collection whose documents changed shape over time, or
+that was loaded one type at a time, is no longer judged by its oldest documents. On 3.x
+nothing changes: the same reads, the same snapshot and fingerprint. Two new metadata
+fields, `metadata.sampling` and `metadata.serverVersion`, say what was done. To keep the
+old behaviour on 4.0, pass `analysisOptions.sampling: "first"`.
+
 ### Added
 - **Random document sampling where the server can take one (ArangoDB 4.0).** Every
   sampled read used to take the first documents ArangoDB returns, which is storage
