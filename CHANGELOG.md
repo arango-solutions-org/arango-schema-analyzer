@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Changed
+- **The remote MCP server needs a token to serve beyond this machine.** With
+  `SCHEMA_ANALYZER_MCP_TOKEN` unset, `--transport sse` or `streamable-http` used to
+  start with no authentication on any address, logging only a warning, so anyone who
+  could reach it could drive the analyzer against arbitrary databases. It now starts
+  without a token only on a loopback address (`127.0.0.1`, the default, `::1`, or
+  `localhost`), still with the warning. On any other address (`0.0.0.0`, a LAN
+  address, a hostname) it refuses to start and says which variable to set (PRD
+  §3.11). `serve()` raises `SchemaAnalyzerError` (`INVALID_ARGUMENT`); the
+  `arangodb-schema-analyzer-mcp` command exits with the message.
+  - **Who this affects:** anyone serving over SSE or HTTP on a non-loopback address
+    without a token, including inside a container, which has to bind `0.0.0.0`. Set
+    the token. stdio and loopback use are unchanged.
+
 ## 0.25.0 — 2026-12-25
 
 A minor release with one feature. On ArangoDB 4.0, which has `COLLECTION_SAMPLE`, the
