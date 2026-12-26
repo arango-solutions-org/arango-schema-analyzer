@@ -34,14 +34,17 @@ Four independent, composable modes are supported:
   ``sample_field_distinct_counts`` / ``sample_field_present_counts`` keys,
   ``observed_fields.fields`` / ``list_fields`` / ``by_type`` value lists, the
   ``field_counts`` / ``field_kinds`` keys (whole and by type), ``indexes[*].fields``, ``label_cooccurrence`` keys,
-  and sample-document keys),
+  ``edge_endpoints.endpoint_type_fields``, and sample-document keys at any depth),
   excluding ArangoDB system fields (``_key`` / ``_from`` / ``_to`` / …). The
   caller (:class:`AgenticSchemaAnalyzer`) applies the map to the prompt snapshot
   and then calls :func:`unmask_field_names` on the model's response so the
   conceptual schema and physical mapping carry the real names again. Because the
   token pattern ``redacted_field_<int>`` is un-masked by exact regex match, it is
   robust to the tokens appearing standalone (property names) or embedded in prose
-  (descriptions).
+  (descriptions). What can name a field but tells the model nothing it needs is
+  withheld instead: a collection's server ``properties`` (shard keys, validation schema,
+  computed values), a graph's ``smartGraphAttribute``, and every index setting outside
+  ``_INDEX_KEYS_WITHOUT_NAMES`` (its name, stored values, sort).
 * ``screen_field_values`` — the per-field form of ``mask_field_values``. The
   caller passes a function ``(collection, field, values) -> bool``; it is asked
   once per field that has sampled values in a collection, and a field it picks
@@ -81,6 +84,11 @@ REDACTED_KEY_TOKEN = "<redacted-key>"
 FIELD_NAME_TOKEN_PREFIX = "redacted_field_"
 
 _SAMPLE_KEYS = ("sample_documents", "sample_edges")
+
+#: The index settings that cannot name a field. With field names masked, an index keeps
+#: these and its masked ``fields``; an allowlist, so a setting a later server adds is
+#: withheld until someone checks it.
+_INDEX_KEYS_WITHOUT_NAMES = ("type", "unique", "sparse", "deduplicate", "vci")
 
 # ArangoDB system / structural fields that are not sensitive user data and must
 # stay intact so the LLM (and downstream reconciliation) can reason about edges.
@@ -398,7 +406,7 @@ def build_field_name_map(collections: list[Any]) -> dict[str, str]:
     Gathers names from every field-bearing location in the snapshot
     (``candidate_type_fields``, ``sample_field_value_counts`` keys,
     ``observed_fields.fields`` / ``by_type`` value lists, ``indexes[*].fields``,
-    and sample-document keys), excluding ArangoDB system fields. Sorting before
+    ``edge_endpoints.endpoint_type_fields``, and sample-document keys), excluding ArangoDB system fields. Sorting before
     token assignment keeps the mapping stable across runs.
     """
     names: set[str] = set()
@@ -406,6 +414,15 @@ def build_field_name_map(collections: list[Any]) -> dict[str, str]:
     def _add(name: Any) -> None:
         if isinstance(name, str) and name and name not in _SYSTEM_FIELD_NAMES:
             names.add(name)
+
+    def _add_keys(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, nested in value.items():
+                _add(key)
+                _add_keys(nested)
+        elif isinstance(value, list):
+            for item in value:
+                _add_keys(item)
 
     for entry in collections:
         if not isinstance(entry, dict):
@@ -451,16 +468,25 @@ def build_field_name_map(collections: list[Any]) -> dict[str, str]:
             for idx in indexes:
                 if isinstance(idx, dict) and isinstance(idx.get("fields"), list):
                     for f in idx["fields"]:
-                        _add(f)
+                        _add(_index_field_name(f))
+        for f in _endpoint_type_fields(entry).values():
+            _add(f)
         for sk in _SAMPLE_KEYS:
-            docs = entry.get(sk)
-            if isinstance(docs, list):
-                for doc in docs:
-                    if isinstance(doc, dict):
-                        for k in doc:
-                            _add(k)
+            _add_keys(entry.get(sk))
 
     return {name: f"{FIELD_NAME_TOKEN_PREFIX}{i}" for i, name in enumerate(sorted(names))}
+
+
+def _index_field_name(field: Any) -> Any:
+    """The name in one ``indexes[*].fields`` item; an inverted index lists ``{"name", ...}``."""
+    return field.get("name") if isinstance(field, dict) else field
+
+
+def _endpoint_type_fields(entry: dict[str, Any]) -> dict[str, Any]:
+    """The edge attributes naming each endpoint's type, by side (``from`` / ``to``)."""
+    endpoints = entry.get("edge_endpoints")
+    fields = endpoints.get("endpoint_type_fields") if isinstance(endpoints, dict) else None
+    return fields if isinstance(fields, dict) else {}
 
 
 def _field_count_maps(observed: dict[str, Any]) -> list[dict[str, Any]]:
@@ -519,7 +545,26 @@ def _mask_name(name: Any, name_map: dict[str, str]) -> Any:
     return name_map.get(name, name) if isinstance(name, str) else name
 
 
+def _mask_keys(value: Any, name_map: dict[str, str]) -> Any:
+    """*value* with every dict key masked, at any depth."""
+    if isinstance(value, dict):
+        return {_mask_name(k, name_map): _mask_keys(v, name_map) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_keys(v, name_map) for v in value]
+    return value
+
+
+def _mask_index(index: dict[str, Any], name_map: dict[str, str]) -> dict[str, Any]:
+    masked = {key: index[key] for key in _INDEX_KEYS_WITHOUT_NAMES if key in index}
+    fields = index.get("fields")
+    if isinstance(fields, list):
+        masked["fields"] = [_mask_name(_index_field_name(f), name_map) for f in fields]
+    return masked
+
+
 def _mask_field_names_in_entry(entry: dict[str, Any], name_map: dict[str, str]) -> None:
+    entry.pop("properties", None)
+
     for names_key in ("candidate_type_fields", "list_type_fields"):
         names = entry.get(names_key)
         if isinstance(names, list):
@@ -564,16 +609,15 @@ def _mask_field_names_in_entry(entry: dict[str, Any], name_map: dict[str, str]) 
 
     indexes = entry.get("indexes")
     if isinstance(indexes, list):
-        for idx in indexes:
-            if isinstance(idx, dict) and isinstance(idx.get("fields"), list):
-                idx["fields"] = [_mask_name(f, name_map) for f in idx["fields"]]
+        entry["indexes"] = [_mask_index(idx, name_map) for idx in indexes if isinstance(idx, dict)]
+
+    endpoint_fields = _endpoint_type_fields(entry)
+    for side, field in endpoint_fields.items():
+        endpoint_fields[side] = _mask_name(field, name_map)
 
     for sk in _SAMPLE_KEYS:
-        docs = entry.get(sk)
-        if isinstance(docs, list):
-            entry[sk] = [
-                {_mask_name(k, name_map): v for k, v in doc.items()} if isinstance(doc, dict) else doc for doc in docs
-            ]
+        if sk in entry:
+            entry[sk] = _mask_keys(entry[sk], name_map)
 
 
 def unmask_field_names(obj: Any, name_map: dict[str, str]) -> Any:
@@ -668,6 +712,10 @@ def redact_snapshot_for_egress(
             if isinstance(endpoints, dict):
                 _mask_edge_endpoints(endpoints, token_map)
             _mask_label_cooccurrence(entry, token_map)
-        if options.mask_field_names and name_map:
+        if options.mask_field_names:
             _mask_field_names_in_entry(entry, name_map)
+    if options.mask_field_names:
+        for graph in redacted.get("graphs_detailed") or []:
+            if isinstance(graph, dict):
+                graph.pop("smartGraphAttribute", None)
     return redacted

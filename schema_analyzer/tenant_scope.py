@@ -44,6 +44,7 @@ from .defaults import (
     TENANT_SCOPE_FIELD_REGEX,
     TENANT_SCOPE_MAX_HOPS,
     TENANT_SCOPE_ROOT_NAMES,
+    UNRESOLVED_ENDPOINT,
 )
 from .utils import entity_property_names
 
@@ -130,9 +131,10 @@ def _endpoint_label(endpoint: Any) -> str | None:
 def _build_relationship_graph(cs: dict[str, Any]) -> dict[str, set[str]]:
     """Undirected adjacency across the conceptual relationships.
 
-    Tolerates both flat-string and dict endpoint shapes, and both the
-    historical ``sourceEntity`` / ``targetEntity`` keys and the newer
-    ``from`` / ``to`` keys.
+    Reads the contract's ``fromEntity`` / ``toEntity``, and the ``from`` / ``source`` /
+    ``sourceEntity`` spellings (and their targets) for hand-built input; an endpoint may
+    be a flat string or a dict. An unresolved endpoint (``"Any"``) joins nothing: as a
+    node it would connect every entity that has one.
     """
     rels = cs.get("relationships") or []
     adj: dict[str, set[str]] = {}
@@ -142,12 +144,12 @@ def _build_relationship_graph(cs: dict[str, Any]) -> dict[str, set[str]]:
         if not isinstance(r, dict):
             continue
         src = _endpoint_label(
-            r.get("from") or r.get("source") or r.get("sourceEntity"),
+            r.get("fromEntity") or r.get("from") or r.get("source") or r.get("sourceEntity"),
         )
         dst = _endpoint_label(
-            r.get("to") or r.get("target") or r.get("targetEntity"),
+            r.get("toEntity") or r.get("to") or r.get("target") or r.get("targetEntity"),
         )
-        if not src or not dst:
+        if not src or not dst or UNRESOLVED_ENDPOINT in (src, dst):
             continue
         adj.setdefault(src, set()).add(dst)
         adj.setdefault(dst, set()).add(src)

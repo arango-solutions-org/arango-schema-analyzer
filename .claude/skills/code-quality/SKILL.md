@@ -177,3 +177,47 @@ positive examples, then anything checked and deliberately left alone.
   `statistics.py` re-dispatching on style instead of `aql_entity_match`
   (`MULTI_LABEL` disagreement), the unused `utils.index_edge_definitions_by_collection`,
   and the lower-reach items listed above.
+- **2026-12-26, second whole-repo audit** (`origin/main` at `c193192`; three parallel
+  reviewers, findings re-confirmed by command; the first five were fixed the same day,
+  next entry). Everything left
+  open by the first audit is fixed except `fk_inference._observed_field_names`, still a
+  copy of `utils.observed_field_names`. Most new defects have one cause: a reader
+  expects a shape its writer does not produce, and the tests hand-write the reader's shape.
+  Behaviour wrong today:
+  - Driver key names: `sharding_profile.py` / `multitenancy.py` read `shardKeys`,
+    `numberOfShards`, `isSmart`; python-arango returns `shard_fields`, `shard_count`, `smart`.
+  - `tenant_scope.py` reads `from` / `to`, not `fromEntity` / `toEntity`, so tenant data
+    reached by traversal is labelled `global`.
+  - `redaction.py`: `maskFieldNames` misses index `storedValues` / `name`, collection
+    `properties` (shard keys, `schema`, `computedValues`), `smartGraphAttribute`,
+    `endpoint_type_fields`.
+  - `incremental.py:89` tests `type == 3` where the driver returns `"edge"`.
+  - `tool.py:138` reads snake_case metadata: `tooling.usedBaseline` / `repairAttempts`
+    are always false / 0.
+  - `baseline.py` entities overwrite each other on a name clash (#53 fixed relationships
+    only); `reconcile.py` reports a collection backfilled when it added nothing, and
+    ignores `entityStrategy: "labels"`.
+  - The cache key misses `reviewThreshold` and kept samples.
+  - `LABEL` over an array type field (default strategy) matched with `==`, so counts were 0
+    (fixed the same day by #134).
+  - `multitenancy.py` discriminator coverage counts edge collections and lets the last
+    entity win; `fk_inference.existing_edge_relationships` never finds a pair;
+    `provenance.py` overwrites `baseline` / `declared` with `llm`.
+  - Exports: JSON-LD keeps one superclass; SPARQL `attribute` is the conceptual name;
+    FK mappings have no location there; `from_csi` drops valid time and source; CSI
+    renames skip `tenantScope.tenantEntity`; Turtle breaks on a newline.
+  Lower: a non-object request crashes `run_tool` / the CLI; CLI `--out` / `--pretty`
+  before a subcommand are ignored; taxonomy's probe limit is reported as `ok`; domain
+  detection misses plural names. Cleanup: the property walk ×4, two result builders in
+  `analyzer.py`, statistics re-counting what the snapshot holds, three overdue deprecated
+  `ConceptualSchema` methods, and dead `_iter_scalar_values`, `CSI_VERSIONS`,
+  `MIN_TYPE_VALUE_COUNT`, `list_fields_of`.
+- **2026-12-26, fixed five shape mismatches** from the second audit, checked live on a
+  3.12.12 cluster and by `tests/test_reader_writer_shapes.py`, whose input comes from
+  python-arango's formatters and the package's own analysis. Each fix was reverted in turn
+  and a test failed: tenant scope reads `fromEntity` / `toEntity`; shard properties go
+  through one `sharding_profile.shard_properties`; edge types through one
+  `_arango.is_edge_type`; `tooling` uses `utils.meta_get`; `maskFieldNames` keeps an
+  allowlist of index settings and withholds collection `properties`. When adding a reader,
+  test it on its writer's output, not on a hand-written dict. Everything else in the entry
+  above is still open.

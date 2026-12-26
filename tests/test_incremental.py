@@ -38,7 +38,8 @@ class _FakeDB:
         self._cols = cols or {"users": _Col(2, count=3), "follows": _Col(3, count=2)}
 
     def collections(self):
-        return [{"name": n, "type": c._t} for n, c in self._cols.items()]
+        # python-arango names the type here; only properties() gives the number.
+        return [{"name": n, "type": "edge" if c._t == 3 else "document"} for n, c in self._cols.items()]
 
     def collection(self, name):
         return self._cols[name]

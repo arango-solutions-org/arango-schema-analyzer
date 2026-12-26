@@ -25,6 +25,7 @@ import copy
 import logging
 from typing import TYPE_CHECKING, Any
 
+from ._arango import is_edge_type
 from .conceptual import _merge_repeated_relationship_types
 from .provenance import compute_valid_time, prior_valid_from, producer_versions, stamp_temporal_provenance
 from .snapshot import fingerprint_physical_counts, fingerprint_physical_shape
@@ -86,7 +87,7 @@ def _minimal_snapshot(db: StandardDatabase) -> dict[str, Any]:
         name = c.get("name")
         if not isinstance(name, str) or not name or name.startswith("_"):
             continue
-        entries.append({"name": name, "type": "edge" if c.get("type") == 3 else "document"})
+        entries.append({"name": name, "type": "edge" if is_edge_type(c.get("type")) else "document"})
     return {"collections": entries}
 
 

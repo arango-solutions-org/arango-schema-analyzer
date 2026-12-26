@@ -44,6 +44,31 @@
   - Databases whose type fields hold text are unaffected: same snapshot, fingerprint,
     mappings and queries. For the others the fingerprint changes, so a cached
     analysis with the wrong counts is not reused.
+- **`maskFieldNames` no longer sends real field names to the model.** Names still
+  reached the prompt through an index's `name`, `storedValues`, sort and (inverted)
+  `fields`, through a collection's shard keys, validation schema and computed values,
+  through a smart graph's attribute, through `endpoint_type_fields`, and through nested
+  keys in sample documents. Index fields, endpoint type fields and nested sample keys are
+  now masked like every other name. The rest is withheld: with field names masked, the
+  model gets no collection `properties` and only an index's type, fields and flags
+  (PRD §4.3). If you relied on this option, assume those names were sent to your provider.
+- **Tenant scope follows relationships again.** The annotator read `from` / `to`, but
+  analyses use `fromEntity` / `toEntity`, so an entity linked to the tenant only through
+  relationships was marked `global`, the role that means "do not filter by tenant". It is
+  now `tenant_scoped`. An unresolved endpoint (`Any`) connects nothing.
+- **Sharding and tenancy detection read what python-arango returns.** It renames the
+  server's properties (`shard_fields` for `shardKeys`), so on a real cluster shard-key
+  tenancy was never found, satellite and smart collections were counted as regular, and a
+  disjoint smart graph had no tenant key.
+- **A statistics-only refresh keeps edge collections marked `is_edge`.** It marked all of
+  them as document collections.
+- **`run_tool` reports `tooling.usedBaseline` and `tooling.repairAttempts`.** They were
+  always `false` and `0`, even when the LLM failed and the baseline was returned.
+
+**Cached analyses:** on a cluster the snapshot now carries the database's replication
+settings and a smart graph's attribute, so the fingerprint changes and the next run
+analyzes again. On a single server it does not change, so a cached analysis keeps its old
+`tenantScope` until the schema changes; clear the cache or pass `useCache: false`.
 
 ## 0.25.0 — 2026-12-25
 
