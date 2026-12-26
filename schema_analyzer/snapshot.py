@@ -469,6 +469,25 @@ def _detect_label_cooccurrence(db: StandardDatabase, collection_name: str, field
         return {}
 
 
+def _holds_lists(db: StandardDatabase, collection_name: str, field: str) -> bool:
+    """Whether any document holds an array in ``field``, over the whole collection.
+
+    Not read from the sample: a mapping that misses it matches none of those
+    documents (PRD §3.3), so a collection whose newer documents alone hold arrays
+    must be found too.
+    """
+    try:
+        cursor = aql_execute(
+            db,
+            "FOR d IN @@c FILTER IS_ARRAY(d[@field]) LIMIT 1 RETURN true",
+            bind_vars={"@c": collection_name, "field": field},
+        )
+        return list(cursor) == [True]
+    except Exception as exc:
+        logger.warning("could not check %s.%s for label lists: %s", collection_name, field, exc)
+        return False
+
+
 def _detect_type_fields_via_collect(
     db: StandardDatabase,
     collection_name: str,
@@ -913,7 +932,7 @@ def _detect_edge_endpoints(
             cursor = aql_execute(
                 db,
                 "FOR e IN @@ec "
-                "COLLECT relType = e[@relField], "
+                "COLLECT relType = " + _PRIMARY.format(x="e[@relField]") + ", "
                 "fromType = " + _PRIMARY.format(x="e[@fromField]") + ", "
                 "toType = " + _PRIMARY.format(x="e[@toField]") + " "
                 "RETURN {relType: relType, fromType: fromType, toType: toType}",
@@ -949,7 +968,7 @@ def _detect_edge_endpoints(
                     "FOR e IN @@ec "
                     "LET fromDoc = DOCUMENT(e._from) "
                     "LET toDoc = DOCUMENT(e._to) "
-                    "COLLECT relType = e[@relField], "
+                    "COLLECT relType = " + _PRIMARY.format(x="e[@relField]") + ", "
                     "fromType = " + _PRIMARY.format(x="fromDoc[@nodeTypeField]") + ", "
                     "toType = " + _PRIMARY.format(x="toDoc[@nodeTypeField]") + " "
                     "RETURN {relType: relType, fromType: fromType, toType: toType}",
@@ -970,7 +989,7 @@ def _detect_edge_endpoints(
         cursor = aql_execute(
             db,
             "FOR e IN @@ec "
-            "COLLECT relType = e[@relField], "
+            "COLLECT relType = " + _PRIMARY.format(x="e[@relField]") + ", "
             "fromCol = PARSE_IDENTIFIER(e._from).collection, "
             "toCol = PARSE_IDENTIFIER(e._to).collection "
             "RETURN {relType: relType, fromCol: fromCol, toCol: toCol}",
@@ -1453,6 +1472,10 @@ def snapshot_physical_schema(
             entry["sample_field_present_counts"] = present
         if overflow:
             entry["sample_field_value_overflow"] = overflow
+        # Every candidate, not the picked one alone: a model may choose another.
+        list_fields = [f for f in value_counts if _holds_lists(db, entry["name"], f)]
+        if list_fields:
+            entry["list_type_fields"] = sorted(list_fields)
 
     # ── Phase 3: Build doc type field map for edge endpoint resolution ──
     doc_type_info: dict[str, tuple[str, set[str]]] = {}
@@ -1482,7 +1505,7 @@ def snapshot_physical_schema(
             best_field = doc_type_fields[entry["name"]]
         type_values = _type_values_for_field(entry, best_field) if best_field else None
 
-        if not is_edge and best_field:
+        if not is_edge and best_field and best_field in entry.get("list_type_fields", ()):
             cooccurrence = _detect_label_cooccurrence(db, entry["name"], best_field)
             if cooccurrence:
                 entry["label_cooccurrence"] = {best_field: cooccurrence}

@@ -57,16 +57,19 @@ the index under `result.resolution` and the exports under `result.export`.
 
 1. **Node pattern** `(n:User)` → look up `entities["User"].aql`. Splice its `query`
    as the `FOR` clause and merge its `bindVars`. A `LABEL` entity's query already
-   includes its type filter, and a `LABELS` entity's its label filter. If a label is
-   not a key of `entities`, check each entry's `aliases`: they hold the raw data value
-   when the entity was named differently (`FIN_METRIC` → `FinMetric`).
+   includes its type filter, and a `LABELS` entity's its label filter. When the type
+   field holds a list of labels, the entry also has a `labelsField` equal to its
+   `typeField`, and the query compares the first label instead of the whole field.
+   If a label is not a key of `entities`, check each entry's `aliases`: they hold the
+   raw data value when the entity was named differently (`FIN_METRIC` → `FinMetric`).
 2. **Relationship pattern** `(a)-[r:WROTE]->(b)` → look up
    `relationships["WROTE"].aql`. The fragment starts from a document already bound to
    `a`, follows the relationship outbound, and binds the other endpoint to `b`.
    `edgeVariable` names the variable holding the edge document (`e`), where the
    relationship's own properties live:
    - `DEDICATED_COLLECTION` and `GENERIC_WITH_TYPE` read the edge collection;
-     `GENERIC_WITH_TYPE` adds a `FILTER e[@typeField] == @typeValue`.
+     `GENERIC_WITH_TYPE` adds a `FILTER e[@typeField] == @typeValue`, or the
+     first-label form of it when `labelsField` equals `typeField`.
    - `FOREIGN_KEY` looks the target up by its key. There is no edge document, so
      `edgeVariable` is `null`; check for that before reading a relationship property.
    - `JOIN_TABLE` reads the join collection, then the target; `edgeVariable` is the
@@ -124,11 +127,14 @@ Surface `error.message` as a diagnostic; do not synthesize a fallback query.
 
 1. **`?s rdf:type :User`** → `classes[].physical`. Iterate the matching
    collection; for a `LABEL` style add the `typeField == typeValue` filter
-   (mirrors the Cypher index above), and for a `LABELS` style the
+   (mirrors the Cypher index above; when the mapping also has a `labelsField`
+   equal to its `typeField`, the field holds a list of labels: compare its first
+   label, since a list never equals a text), and for a `LABELS` style the
    `labelValue IN doc[labelsField]` filter (`labelValue` defaults to the class name).
 2. **`?s :wrote ?o`** (predicate in `objectProperties`) → a graph traversal over
    `physical.edgeCollectionName`, from the `domain` class to the `range` class.
-   `GENERIC_WITH_TYPE` edges add a `typeField == typeValue` filter on the edge. For a
+   `GENERIC_WITH_TYPE` edges add a `typeField == typeValue` filter on the edge (by
+   first label when `labelsField` equals `typeField`, as for `LABEL`). For a
    `FOREIGN_KEY` relationship `physical` carries only the style; read the join
    (`fromCollection`, `fromFields`, `toCollection`, `toKeyFields`) from
    `physicalMapping.relationships[<label>]`.

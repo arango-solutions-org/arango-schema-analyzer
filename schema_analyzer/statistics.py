@@ -38,7 +38,7 @@ from .defaults import (
     STATISTICS_SELECTIVITY_ROUND,
 )
 from .errors import SchemaAnalyzerError
-from .mapping import PhysicalMapping
+from .mapping import PhysicalMapping, type_value_ref
 
 if TYPE_CHECKING:
     from arango.database import StandardDatabase
@@ -164,7 +164,7 @@ def compute_statistics(
         if style == "GENERIC_WITH_TYPE":
             type_field = rel_mapping.get("typeField")
             type_value = rel_mapping.get("typeValue")
-            edge_count = _safe_filtered_count(db, col, type_field, type_value)
+            edge_count = _safe_filtered_count(db, col, type_field, type_value, rel_mapping)
         else:
             edge_count = counts.get(col)
         if edge_count is None:
@@ -313,9 +313,10 @@ def _safe_filtered_count(
     collection: str,
     type_field: Any,
     type_value: Any,
+    mapping: dict[str, Any],
 ) -> int | None:
     """COLLECT WITH COUNT where ``d[type_field] == type_value`` (a ``GENERIC_WITH_TYPE``
-    relationship's edges).
+    relationship's edges), by first label when *mapping* says the field holds lists.
 
     Returns ``None`` on any AQL failure or when ``type_field`` /
     ``type_value`` are missing — the caller treats that as "this subset
@@ -327,7 +328,7 @@ def _safe_filtered_count(
         return None
     return _safe_count(
         db,
-        "FOR d IN @@c FILTER d[@field] == @val COLLECT WITH COUNT INTO c RETURN c",
+        f"FOR d IN @@c FILTER {type_value_ref('d[@field]', mapping)} == @val COLLECT WITH COUNT INTO c RETURN c",
         {"@c": collection, "field": type_field, "val": type_value},
         f"filtered COLLECT({collection}, {type_field}={type_value})",
     )

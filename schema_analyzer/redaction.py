@@ -29,7 +29,7 @@ Four independent, composable modes are supported:
 * ``mask_field_names`` — replace document *field names* with opaque, name-like
   ``redacted_field_N`` tokens before egress, then **round-trip** them back to the
   real names in the LLM output. A single snapshot-wide name→token map masks
-  every field-name occurrence (``candidate_type_fields``,
+  every field-name occurrence (``candidate_type_fields``, ``list_type_fields``,
   ``sample_field_value_counts`` / ``sample_field_value_overflow`` /
   ``sample_field_distinct_counts`` / ``sample_field_present_counts`` keys,
   ``observed_fields.fields`` / ``list_fields`` / ``by_type`` value lists, the
@@ -412,6 +412,8 @@ def build_field_name_map(collections: list[Any]) -> dict[str, str]:
             continue
         for f in entry.get("candidate_type_fields") or []:
             _add(f)
+        for f in entry.get("list_type_fields") or []:
+            _add(f)
         for svc_key in (
             "sample_field_value_counts",
             "sample_field_value_overflow",
@@ -518,9 +520,10 @@ def _mask_name(name: Any, name_map: dict[str, str]) -> Any:
 
 
 def _mask_field_names_in_entry(entry: dict[str, Any], name_map: dict[str, str]) -> None:
-    ctf = entry.get("candidate_type_fields")
-    if isinstance(ctf, list):
-        entry["candidate_type_fields"] = [_mask_name(f, name_map) for f in ctf]
+    for names_key in ("candidate_type_fields", "list_type_fields"):
+        names = entry.get(names_key)
+        if isinstance(names, list):
+            entry[names_key] = [_mask_name(f, name_map) for f in names]
 
     for svc_key in (
         "sample_field_value_counts",

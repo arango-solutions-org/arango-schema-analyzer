@@ -437,6 +437,35 @@ def add_label_aliases(entities: dict[str, Any]) -> int:
     )
 
 
+def mark_list_type_fields(physical_mapping: Any, snapshot: dict[str, Any]) -> None:
+    """Set ``labelsField`` to the type field on each mapping whose type field holds lists (PRD §3.3).
+
+    A ``LABEL`` entity or ``GENERIC_WITH_TYPE`` relationship is matched by
+    ``typeField == typeValue``, which a list never equals: the entity matched nothing
+    and was counted as 0. The marker makes readers match the first label instead. The
+    snapshot names the fields (``list_type_fields``); one made before it did still
+    shows a list where nodes carry several labels (``label_cooccurrence``).
+    """
+    if not isinstance(physical_mapping, dict):
+        return
+    lists: set[tuple[Any, str]] = set()
+    for col in snapshot.get("collections") or []:
+        if isinstance(col, dict):
+            fields = [*(col.get("list_type_fields") or []), *(col.get("label_cooccurrence") or {})]
+            lists.update((col.get("name"), f) for f in fields)
+    if not lists:
+        return
+    for section, style, collection_key in (
+        ("entities", "LABEL", "collectionName"),
+        ("relationships", "GENERIC_WITH_TYPE", "edgeCollectionName"),
+    ):
+        for mapping in (physical_mapping.get(section) or {}).values():
+            if not isinstance(mapping, dict) or mapping.get("style") != style:
+                continue
+            if (mapping.get(collection_key), mapping.get("typeField")) in lists:
+                mapping["labelsField"] = mapping["typeField"]
+
+
 def _add_indexes_and_properties(
     mapping: dict[str, Any], indexes: list[dict[str, Any]], props: list[dict[str, Any]]
 ) -> None:
@@ -731,9 +760,11 @@ def infer_baseline_from_snapshot(
         proposals = [pr for pr in label_subclass_proposals if pr["subClass"] not in entity_names]
         if proposals:
             conceptual_json["subClassOfProposals"] = proposals
+    physical = pm.to_json()
+    mark_list_type_fields(physical, snapshot)
     return {
         "conceptualSchema": conceptual_json,
-        "physicalMapping": pm.to_json(),
+        "physicalMapping": physical,
         "detectedPatterns": detected_patterns,
         "entityTypeCaps": entity_caps,
         "relationshipTypeCaps": relationship_caps,

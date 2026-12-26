@@ -27,6 +27,28 @@ RelationshipMappingStyle = Literal[
 ]
 
 
+def holds_label_list(mapping: dict[str, Any]) -> bool:
+    """True when a type-discriminated mapping's type field holds a list of labels.
+
+    Written as ``labelsField`` equal to ``typeField`` (PRD §3.3): the marker
+    arango-query-core and the transpilers already read on a ``LABEL`` entity. A
+    ``labelsField`` naming another field is a node's extra labels, kept beside a
+    scalar type field, and leaves the type test as it is.
+    """
+    type_field = mapping.get("typeField")
+    return bool(type_field) and mapping.get("labelsField") == type_field
+
+
+def type_value_ref(ref: str, mapping: dict[str, Any]) -> str:
+    """The AQL for the one type value of ``ref``, a document's type field.
+
+    ``ref`` itself, which an index on the field can serve, unless the field holds
+    lists: then the first label, a document's identity everywhere else in the
+    analysis. A document that holds a plain string is matched by it either way.
+    """
+    return f"(IS_ARRAY({ref}) ? FIRST({ref}) : {ref})" if holds_label_list(mapping) else ref
+
+
 @dataclass
 class PhysicalMapping:
     entities: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -105,7 +127,8 @@ class PhysicalMapping:
             bind_vars["typeField"] = type_field
             bind_vars["typeValue"] = type_value
             return {
-                "query": f"FOR {variable} IN @@collection FILTER {variable}[@typeField] == @typeValue",
+                "query": f"FOR {variable} IN @@collection "
+                f"FILTER {type_value_ref(f'{variable}[@typeField]', mapping)} == @typeValue",
                 "bind_vars": bind_vars,
             }
 
@@ -159,6 +182,7 @@ class PhysicalMapping:
 
         whole: list[str] = []
         filtered: dict[str, tuple[str, list[str]]] = {}
+        list_typed: dict[str, dict[str, Any]] = {}  # collection -> a realization whose type field holds lists
 
         for index, realization in enumerate(realizations):
             if not isinstance(realization, dict):
@@ -175,6 +199,8 @@ class PhysicalMapping:
                         f"LABEL realization {index} requires typeField and typeValue",
                         code="INVALID_MAPPING",
                     )
+                if holds_label_list(realization):
+                    list_typed[collection_name] = realization
                 existing = filtered.get(collection_name)
                 if existing is None:
                     filtered[collection_name] = (str(type_field), [str(type_value)])
@@ -205,7 +231,8 @@ class PhysicalMapping:
             bind_vars[f"@extent{index}"] = name
             bind_vars[f"typeField{index}"] = type_field
             bind_vars[f"typeValues{index}"] = sorted(type_values)
-            branches.append(f"(FOR d IN @@extent{index} FILTER d[@typeField{index}] IN @typeValues{index} RETURN d)")
+            typed = type_value_ref(f"d[@typeField{index}]", list_typed.get(name, {}))
+            branches.append(f"(FOR d IN @@extent{index} FILTER {typed} IN @typeValues{index} RETURN d)")
 
         if len(branches) == 1:
             query = f"FOR {variable} IN {branches[0]}"
@@ -276,7 +303,7 @@ class PhysicalMapping:
                 [
                     f"FOR {edge_variable} IN @@edgeCollection",
                     f"  FILTER {edge_variable}.{from_field} == {from_variable}._id",
-                    f"  FILTER {edge_variable}[@typeField] == @typeValue",
+                    f"  FILTER {type_value_ref(f'{edge_variable}[@typeField]', mapping)} == @typeValue",
                     f"  LET {to_variable} = DOCUMENT({edge_variable}.{to_field})",
                 ]
             )
