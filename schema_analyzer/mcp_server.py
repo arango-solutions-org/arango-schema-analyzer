@@ -18,8 +18,9 @@ they are gated:
 
 * **Bearer token** — set ``SCHEMA_ANALYZER_MCP_TOKEN`` and every HTTP request
   must carry ``Authorization: Bearer <token>`` (constant-time compared). When
-  unset, the server starts but logs a loud warning; do not expose an
-  unauthenticated remote server to untrusted networks.
+  unset, a remote transport starts only on a loopback address (``127.0.0.0/8``,
+  ``::1``, ``localhost``), with a loud warning; on any other address it refuses
+  to start (PRD §3.11).
 * **Connection allowlist / cache-root** — the existing ``run_tool`` trust
   boundary (``SCHEMA_ANALYZER_ALLOWED_HOSTS`` / ``SCHEMA_ANALYZER_CACHE_ROOT``)
   is enforced inside every operation, so it applies uniformly to stdio and
@@ -32,12 +33,15 @@ Environment fallbacks for the CLI flags: ``SCHEMA_ANALYZER_MCP_TRANSPORT``,
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import logging
 import os
 import secrets
 import sys
 from typing import Any
+
+from .errors import SchemaAnalyzerError
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +182,29 @@ def build_app(*, host: str | None = None, port: int | None = None):
     return mcp
 
 
+def is_loopback_host(host: str | None) -> bool:
+    """True when ``host`` is reachable only from this machine.
+
+    Accepts ``localhost`` and literal loopback addresses (``127.0.0.0/8``, ``::1``,
+    bracketed or not). Any other name or address, including ``0.0.0.0`` and a
+    hostname that might resolve to loopback, is not: the check fails closed.
+    """
+    if not host:
+        return False
+    name = host.strip().strip("[]").lower()
+    if name == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    # An IPv4-mapped IPv6 address (::ffff:127.0.0.1) is the IPv4 address. Python
+    # patch releases before the 2024 ipaddress fixes do not report it as loopback,
+    # so unwrap it to get the same answer on every interpreter.
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return (mapped or addr).is_loopback
+
+
 def serve(
     transport: str = "stdio",
     *,
@@ -188,7 +215,9 @@ def serve(
     """Run the MCP server on the chosen transport.
 
     stdio runs in-process; remote transports build the Starlette app, attach the
-    bearer-token gate when a token is configured, and serve via uvicorn.
+    bearer-token gate when a token is configured, and serve via uvicorn. Without a
+    token a remote transport serves only on a loopback address; on any other
+    address it raises ``SchemaAnalyzerError`` (``INVALID_ARGUMENT``) before binding.
     """
     app_obj = build_app(host=host, port=port)
 
@@ -199,14 +228,22 @@ def serve(
     if transport not in REMOTE_TRANSPORTS:
         raise ValueError(f"Unsupported transport: {transport!r}")
 
+    if not token and not is_loopback_host(app_obj.settings.host):
+        raise SchemaAnalyzerError(
+            f"Refusing to serve MCP over {transport} on {app_obj.settings.host}:{app_obj.settings.port} "
+            f"without an auth token: anyone who can reach it could drive the analyzer against arbitrary "
+            f"databases. Set {TOKEN_ENV_VAR}, or bind to 127.0.0.1 for use on this machine only.",
+            code="INVALID_ARGUMENT",
+        )
     if not token:
         logger.warning(
-            "Serving MCP over %s with no auth token (%s unset): anyone who can reach %s:%s can drive the "
-            "analyzer against arbitrary databases. Set %s before exposing this server.",
+            "Serving MCP over %s on %s:%s with no auth token (%s unset): any process on this machine can "
+            "drive the analyzer against arbitrary databases. Set %s to require one; it is required to "
+            "serve on any address other than loopback.",
             transport,
-            TOKEN_ENV_VAR,
             app_obj.settings.host,
             app_obj.settings.port,
+            TOKEN_ENV_VAR,
             TOKEN_ENV_VAR,
         )
 
@@ -246,12 +283,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
-    serve(
-        args.transport,
-        host=args.host,
-        port=args.port,
-        token=os.environ.get(TOKEN_ENV_VAR),
-    )
+    try:
+        serve(
+            args.transport,
+            host=args.host,
+            port=args.port,
+            token=os.environ.get(TOKEN_ENV_VAR),
+        )
+    except SchemaAnalyzerError as exc:
+        sys.exit(f"arangodb-schema-analyzer-mcp: {exc}")
 
 
 if __name__ == "__main__":

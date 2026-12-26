@@ -37,8 +37,9 @@ OpenRouter actually requires no extra SDK (uses stdlib `urllib`); the `[openrout
 ```bash
 python -m pip install -e ".[mcp]"
 arangodb-schema-analyzer-mcp                                   # stdio (local IDE)
-arangodb-schema-analyzer-mcp --transport sse --host 0.0.0.0 --port 8000        # remote
-arangodb-schema-analyzer-mcp --transport streamable-http --port 8000           # remote
+arangodb-schema-analyzer-mcp --transport streamable-http --port 8000           # this machine only
+SCHEMA_ANALYZER_MCP_TOKEN=... \
+  arangodb-schema-analyzer-mcp --transport sse --host 0.0.0.0 --port 8000      # remote: token required
 ```
 
 Exposes both generic tools (`arangodb_schema_analyzer_run` / `_run_json`) and
@@ -46,8 +47,10 @@ typed per-operation tools (`schema_analyzer_snapshot|analyze|export|docs|owl`).
 
 **Remote transports are security-gated.** Set `SCHEMA_ANALYZER_MCP_TOKEN` and
 every HTTP request must send `Authorization: Bearer <token>` (constant-time
-checked; missing/invalid → `401 UNAUTHENTICATED`). If unset, the server still
-starts but logs a loud warning — never expose an unauthenticated remote server.
+checked; missing/invalid → `401 UNAUTHENTICATED`). Without a token the server
+starts only on a loopback address (`127.0.0.1`, the default, `::1` or `localhost`),
+with a loud warning; bound to any other address, such as `0.0.0.0`, it refuses to
+start.
 The `run_tool` trust boundary (`SCHEMA_ANALYZER_ALLOWED_HOSTS` /
 `SCHEMA_ANALYZER_CACHE_ROOT`) is enforced for every transport. Flags fall back
 to `SCHEMA_ANALYZER_MCP_TRANSPORT` / `_HOST` / `_PORT`.
