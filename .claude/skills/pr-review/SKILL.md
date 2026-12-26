@@ -32,12 +32,12 @@ is itself a wrong finding.
 
 ## This repo's shape — read before anything
 
-**Dual mirror.** `origin` fetches from **`arango-solutions/arango-schema-analyzer`**
+**Dual mirror.** `origin` fetches from **`arango-solutions-org/arango-schema-analyzer`**
 (primary) and every push goes to BOTH that and **`ArthurKeen/arango-schema-analyzer`**
-(secondary). `gh` defaults to the arango-solutions repo; pass `--repo` explicitly.
+(secondary). `gh` defaults to the arango-solutions-org repo; pass `--repo` explicitly.
 
 **The same PR number is a DIFFERENT pull request on each mirror.** `#10` is the
-naming fix on arango-solutions and a long-merged fingerprint PR on ArthurKeen.
+naming fix on arango-solutions-org and a long-merged fingerprint PR on ArthurKeen.
 Always resolve which mirror the user means first, and name that repo in every
 `gh` call and in the draft. When unsure, check both and say which you reviewed.
 
@@ -56,7 +56,7 @@ scripts.
 ### 0. Load the context before reading the diff
 
 ```sh
-R=arango-solutions/arango-schema-analyzer   # or ArthurKeen/... — confirm which
+R=arango-solutions-org/arango-schema-analyzer   # or ArthurKeen/... — confirm which
 gh pr view N --repo $R \
   --json title,author,headRefName,baseRefName,headRefOid,isDraft,mergeStateStatus,files,body,reviews,comments
 gh pr checks N --repo $R
@@ -149,9 +149,9 @@ you actually ran them.
 - **Secrets never land.** `.env` holds `PYPI_TOKEN`/`ARANGO_PASSWORD`/LLM keys
   and is gitignored — a committed credential, or a token in a fixture or log, is
   a must-fix. Publishing is outward-facing and irreversible.
-- **PROJECT_ID stays `arango-schema-mapper`** in `CLAUDE.md` even though the repo
-  renamed — it keys shared-memory state. A PR "fixing" it to match the new name
-  orphans that state; flag it.
+- **PROJECT_ID is `arango-schema-analyzer`** in `CLAUDE.md` (it was
+  `arango-schema-mapper` before the repo rename). It keys shared-memory state, so a PR
+  that changes it orphans that state; flag it.
 
 ### 5. `recheck` — after the author pushes
 
@@ -194,7 +194,7 @@ the verdict is informational. After a subsequent merge, **sync the other mirror*
 - `git fetch origin <short-sha>` → "couldn't find remote ref". Fetch the branch.
 - Bare `pytest`/`mypy`/`ruff` may hit the stale-path venv shebang — use
   `.venv/bin/python -m <tool>`.
-- `gh` defaults to arango-solutions; pass `--repo` for anything on the ArthurKeen
+- `gh` defaults to arango-solutions-org; pass `--repo` for anything on the ArthurKeen
   mirror.
 - PyPI's `/pypi/<name>/json` is CDN-cached and lags minutes; verify a published
   version on the simple index instead.

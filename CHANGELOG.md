@@ -16,6 +16,16 @@
     without a token, including inside a container, which has to bind `0.0.0.0`. Set
     the token. stdio and loopback use are unchanged.
 
+### Fixed
+- **The transpiler guide matches what the exports write.** `docs/transpiler-integration.md`
+  showed AQL fragments, bind keys and an error code the library does not produce, and said
+  bind keys carry the variable name so fragments can be combined as they are. They do not:
+  the keys are fixed (`@collection`, `typeField`, …), so a transpiler has to rename them
+  before combining two fragments. The guide also now covers `aliases`, `FOREIGN_KEY` and
+  `JOIN_TABLE`, property types, and where a renamed property's stored field is
+  (`physicalMapping`, not the SPARQL export's `attribute`). Documentation only; no output
+  changes.
+
 ## 0.25.0 — 2026-12-25
 
 A minor release with one feature. On ArangoDB 4.0, which has `COLLECTION_SAMPLE`, the
