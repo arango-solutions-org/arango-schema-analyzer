@@ -298,7 +298,7 @@ read" below says); top-level attributes and their counts come from the counting 
 (`_extract_properties`, `untyped_documents_from_snapshot`), `tool.py`
 (`propertySampleLimit`).
 
-**Which documents are read: a random sample where the server can take one — _target_.**
+**Which documents are read: a random sample where the server can take one — _shipped_.**
 Every sampled read above takes the first documents ArangoDB returns (`FOR d IN c LIMIT
 n`). That is storage order, roughly oldest first, not a sample: a collection whose
 documents changed shape over time is judged by its oldest ones, and a collection loaded
