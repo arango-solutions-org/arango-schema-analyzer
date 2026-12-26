@@ -113,6 +113,7 @@ ANALYSIS_OUTPUT_SCHEMA: dict[str, Any] = {
                             "edgeCollectionName": {"type": "string"},
                             "typeField": {"type": "string"},
                             "typeValue": {"type": "string"},
+                            "labelsField": {"type": "string"},
                             "indexes": _INDEXES_SCHEMA,
                             "properties": {
                                 "type": "object",

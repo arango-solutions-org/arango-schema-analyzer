@@ -98,11 +98,14 @@ Surface `error.message` as a diagnostic; do not synthesize a fallback query.
 
 1. **`?s rdf:type :User`** → `classes[].physical`. Iterate the matching
    collection; for a `LABEL` style add the `typeField == typeValue` filter
-   (mirrors the Cypher index above), and for a `LABELS` style the
+   (mirrors the Cypher index above; when the mapping also has a `labelsField`
+   equal to its `typeField`, the field holds a list of labels: compare its first
+   label, since a list never equals a text), and for a `LABELS` style the
    `labelValue IN doc[labelsField]` filter (`labelValue` defaults to the class name).
 2. **`?s :wrote ?o`** (predicate in `objectProperties`) → a graph traversal over
    `physical.edgeCollectionName`, from the `domain` class to the `range` class.
-   `GENERIC_WITH_TYPE` edges add a `typeField == typeValue` filter on the edge.
+   `GENERIC_WITH_TYPE` edges add a `typeField == typeValue` filter on the edge
+   (by first label when `labelsField` equals `typeField`, as for `LABEL`).
 3. **`?s :email ?o`** (predicate in `datatypeProperties`) → **not** a traversal:
    it's a document-field access. Read `physical.attribute` (the field name) on the
    `domain` class's collection — `RETURN s.email`, or `FILTER s.email == @v` for a

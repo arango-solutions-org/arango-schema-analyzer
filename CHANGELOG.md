@@ -16,6 +16,27 @@
     without a token, including inside a container, which has to bind `0.0.0.0`. Set
     the token. stdio and loopback use are unchanged.
 
+### Fixed
+- **Entities and relationships whose type field holds a list of labels were counted as
+  0 and matched nothing.** For nodes stored as `labels: ["Device"]`, the default
+  mapping compared the whole list with `"Device"`, which is never true. Every entity
+  of such a collection got `estimated_count: 0`, its generated AQL returned no
+  documents, and relationship cardinality was computed from those zeros, while
+  `metadata.statistics.status` said `ok`. `entityStrategy: "labels"` had the same
+  problem when each list held one label, and so did edges with a list as their type.
+  - **Now** such a `LABEL` or `GENERIC_WITH_TYPE` mapping also carries `labelsField`,
+    equal to its `typeField`, and is matched and counted by its first label (PRD
+    §3.3). It is set on every analysis path, model-written mappings included, and
+    carried by the Cypher and OWL exports.
+  - **Transpilers:** arango-cypher-py already reads `labelsField` on `LABEL`
+    entities, so Cypher queries over them return rows without a change there. It does
+    not read it on relationships yet.
+  - The check reads the whole collection, so lists held only by newer documents are
+    found. Relationship endpoints are resolved for list-typed edges too.
+  - Databases whose type fields hold text are unaffected: same snapshot, fingerprint,
+    mappings and queries. For the others the fingerprint changes, so a cached
+    analysis with the wrong counts is not reused.
+
 ## 0.25.0 — 2026-12-25
 
 A minor release with one feature. On ArangoDB 4.0, which has `COLLECTION_SAMPLE`, the
