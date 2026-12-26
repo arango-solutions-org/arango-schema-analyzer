@@ -27,6 +27,7 @@ from .exports import build_cypher_resolution_index, export_mapping
 from .owl_export import export_conceptual_model_as_jsonld, export_conceptual_model_as_owl_turtle
 from .provenance import library_version
 from .redaction import RedactionOptions
+from .sampling import Sampler
 from .snapshot import fingerprint_physical_schema, snapshot_physical_schema
 from .tool_contract_v1 import CONTRACT_VERSION, validate_request_v1, validate_response_v1
 
@@ -177,6 +178,10 @@ def _snapshot_kwargs(analysis_options: dict[str, Any]) -> dict[str, Any]:
         "property_sample_limit": analysis_options.get("propertySampleLimit"),
         # Observed allowed values of text attributes (PRD §3.2, issue #93); unset is off.
         "allowed_value_limit": analysis_options.get("allowedValueLimit"),
+        # Which documents the sampled reads take (PRD §3.4): random where the server
+        # has COLLECTION_SAMPLE unless "first"; the seed picks the sample.
+        "sampling": analysis_options.get("sampling") or "auto",
+        "sampling_seed": analysis_options.get("samplingSeed"),
     }
 
 
@@ -277,7 +282,11 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
                 domain_context=domain_context,
             )
 
-            snapshot = snapshot_physical_schema(db, **_snapshot_kwargs(analysis_options))
+            # One sampler for the snapshot and the analysis, so metadata.sampling says
+            # why a random sample fell back and metadata.serverVersion names the server.
+            snapshot_kwargs = _snapshot_kwargs(analysis_options)
+            sampler = Sampler(snapshot_kwargs.pop("sampling"), snapshot_kwargs.pop("sampling_seed"))
+            snapshot = snapshot_physical_schema(db, **snapshot_kwargs, _sampler=sampler)
 
             # Relational-pattern and taxonomy enrichment (PRD §6.2 / §6.3). Both default
             # off: candidate generation is snapshot-only, but the confirming probes are
@@ -309,6 +318,7 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
                 # Sampling options are not repeated here: ``_snapshot`` is always passed,
                 # so the analyzer never takes its own snapshot.
                 "_snapshot": snapshot,
+                "_sampler": sampler,
             }
             if prior_run:
                 analysis = analyzer.analyze_incremental(db, prior=prior_run, **analyze_kwargs)

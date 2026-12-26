@@ -56,7 +56,9 @@ def test_a_type_value_past_the_limit_is_read_on_its_own(fresh_database):
     db = fresh_database(f"{env('ARANGO_DB', 'schema_analyzer_it')}_shared_collection_limit")
     _seed(db)
 
-    snapshot = snapshot_physical_schema(db, property_sample_limit=11)
+    # First documents on any server: under random sampling (ArangoDB 4.0) both values,
+    # rare in an 11-document sample, would be read on their own.
+    snapshot = snapshot_physical_schema(db, property_sample_limit=11, sampling="first")
     observed = next(c for c in snapshot["collections"] if c["name"] == "things")["observed_fields"]
     # The first 11 documents are the untyped one and 10 Persons; Company is read alone.
     assert observed["sampled_by_type"] == {"Company": 30, "Person": 10}
