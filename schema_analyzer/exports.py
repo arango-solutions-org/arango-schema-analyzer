@@ -34,7 +34,7 @@ _ENTITY_RESOLUTION_KEYS = (
     "labelValue",
     "aliases",
 )
-_RELATIONSHIP_RESOLUTION_KEYS = ("style", "edgeCollectionName", "typeField", "typeValue")
+_RELATIONSHIP_RESOLUTION_KEYS = ("style", "edgeCollectionName", "typeField", "typeValue", "labelsField")
 
 
 def _physical_block(mapping: Any, keys: tuple[str, ...]) -> dict[str, Any]:

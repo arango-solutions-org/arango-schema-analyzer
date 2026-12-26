@@ -21,7 +21,7 @@ from typing import Any
 
 from .allowed_values import apply_allowed_values
 from .arango_products import detect_arango_products
-from .baseline import add_label_aliases
+from .baseline import add_label_aliases, mark_list_type_fields
 from .field_types import apply_field_types
 from .graph_membership import compute_graph_membership
 from .graphrag import detect_graphrag
@@ -120,6 +120,12 @@ def _apply_label_aliases(data: dict[str, Any]) -> None:
     entities = (data.get("physicalMapping") or {}).get("entities")
     if isinstance(entities, dict):
         add_label_aliases(entities)
+
+
+def _apply_list_type_fields(data: dict[str, Any], snapshot: dict[str, Any]) -> None:
+    """Mark every mapping whose type field holds a list of labels (PRD §3.3), whoever
+    wrote it. Runs before statistics, which count by it."""
+    mark_list_type_fields(data.get("physicalMapping"), snapshot)
 
 
 def _apply_nested_fields(data: dict[str, Any], snapshot: dict[str, Any]) -> None:

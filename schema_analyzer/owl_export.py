@@ -26,7 +26,8 @@ _ENTITY_ANNOTATIONS: tuple[tuple[str, str], ...] = (
     ("collectionName", "collectionName"),
     ("typeField", "typeField"),
     ("typeValue", "typeValue"),
-    # LABELS style: labelValue is one of the labels listed in labelsField.
+    # LABELS style: labelValue is one of the labels listed in labelsField. LABEL style:
+    # present, and equal to typeField, when the type field itself holds a list.
     ("labelsField", "labelsField"),
     ("labelValue", "labelValue"),
 )
@@ -38,6 +39,7 @@ _RELATIONSHIP_ANNOTATIONS: tuple[tuple[str, str], ...] = (
     ("edgeCollectionName", "edgeCollectionName"),
     ("typeField", "typeField"),
     ("typeValue", "typeValue"),
+    ("labelsField", "labelsField"),
 )
 
 #: Where a ``FOREIGN_KEY`` relationship lives, as ``(annotation local name, mapping key)``:
