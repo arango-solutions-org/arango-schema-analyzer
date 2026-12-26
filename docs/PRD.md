@@ -19,7 +19,7 @@ The system operates as:
 - A **Python library** (`AgenticSchemaAnalyzer`)
 - A **non-interactive CLI tool** (`arangodb-schema-analyzer`) using stdin/stdout JSON per the v1 tool contract
 - An **evaluation harness** for benchmarking analysis quality across domain packs
-- An **MCP stdio server** (`arangodb-schema-analyzer-mcp`, ships in the
+- An **MCP server** (`arangodb-schema-analyzer-mcp`; stdio, SSE and streamable HTTP; ships in the
   `[mcp]` extra; see §3.11) that exposes the same operations as MCP tools
   for AI agents and IDEs
 
@@ -241,7 +241,7 @@ transparent** (see `docs/cypher-vocabulary-fidelity-bug-report.md` issue #2):
   (sync + async) / `snapshot_physical_schema(sample_value_top_k=…)`; the
   discriminator acceptance bound (`MAX_TYPE_FIELD_DISTINCT_VALUES`) scales
   with the raised cap. The bound governs **tier-2** discriminator names only; tier-1
-  names are accepted on coverage alone (see §3.7 type-detection ownership), so a rich
+  names are accepted on coverage alone (see "Type-detection ownership" above), so a rich
   graph is mapped to its sampled top-K types with the rest reported in the caps rather
   than collapsed to one class. LLM-egress redaction masks the new snapshot keys the
   same way as their top-K counterparts.
@@ -432,7 +432,7 @@ The system produces multiple output formats:
 |---|---|---|
 | Analysis JSON | `analyze` | Conceptual schema + physical mapping + metadata |
 | Physical Snapshot | `snapshot` | Deterministic physical schema introspection |
-| Export JSON | `export` | Stable JSON for transpiler consumption (currently Cypher) |
+| Export JSON | `export` | Stable JSON for transpiler consumption (targets `cypher` and `sparql`, §3.8) |
 | Markdown Docs | `docs` | Human-readable schema documentation |
 | OWL (Turtle and JSON-LD) | `owl` | Conceptual schema + physical mapping as OWL 2 ontology with `phys:` annotation properties |
 
@@ -496,7 +496,7 @@ Three surfaces:
 
 1. **Tool mode** (default): `arangodb-schema-analyzer [--request FILE] [--pretty] [--out FILE] [-v]` — stdin/stdout JSON using the v1 contract.
 2. **Convenience subcommands**: `snapshot | analyze | docs | owl` with `--url --database --user --password|--password-env-var --out --pretty -v`; `analyze`/`docs`/`owl` add `--provider --model --api-key-env-var`; `analyze --prior-run FILE` (→ `input.previousAnalysis`, §3.8) and `analyze --declared-references FILE` (→ `analysisOptions.declaredReferences`, §6.2); `owl --format turtle|jsonld`. These build v1 requests and call `run_tool`.
-3. **Eval mode**: `arangodb-schema-analyzer eval [--url --user --password --database] [--provider NAME] [--model NAME] [--domains LIST] [--sample-limit N] [--timeout-ms N] [--scale N] [--report FILE] [--baseline FILE] [--fail-on-regression] [--no-cleanup]` — run evaluation benchmarks.
+3. **Eval mode**: `arangodb-schema-analyzer eval [--url --user --password --database] [--provider NAME] [--model NAME] [--domains LIST] [--sample-limit N] [--timeout-ms N] [--scale N] [--report FILE] [--baseline FILE] [--fail-on-regression] [--ignore-health] [--no-cleanup]` — run evaluation benchmarks.
 
 **Implementation**: `cli.py`.
 
@@ -587,7 +587,7 @@ Inspired by **AOE** (`arango-ontoextract`): multi-signal confidence, structural 
 - Eval metrics remain the **regression gate** for releases (CI compares reports to baselines).
   _Shipped:_ the Integration workflow runs the deterministic no-LLM eval and fails on any gated
   quality-metric drop vs the committed `eval/baselines/ci_no_llm_baseline.json`
-  (`schema-analyzer eval --fail-on-regression`, backed by `eval.report_regressions`;
+  (`arangodb-schema-analyzer eval --fail-on-regression`, backed by `eval.report_regressions`;
   confidence deltas are advisory, not gated).
 - Any new composite score must document **inputs, formula, and failure modes** (e.g. empty relationship set).
 - Production metrics must not require sending full snapshots to third parties unless explicitly configured.
@@ -724,7 +724,7 @@ Full **edge-interval time travel** for every conceptual entity (AOE-style `creat
 - API keys accepted via env vars (`passwordEnvVar`, `apiKeyEnvVar`) — preferred over inline secrets
 - Secrets are never logged or persisted by the library
 - AQL fragments use bind parameters exclusively — no string interpolation of collection names
-- **Trust boundary — LLM:** When a provider is configured, **physical schema snapshots** (and optional samples) may be transmitted to the vendor API. The PRD treats this as **customer-configured data egress**; documentation and the tool contract must make that explicit. Redaction modes are **shipped** via `analysisOptions.redaction`: `stripSamples` (drop sampled docs/edges), `maskFieldValues` (opaque data-value tokens, also in label co-occurrence), and `maskFieldNames` (opaque `redacted_field_N` field-name tokens **round-tripped** back to real names in the LLM output via `redaction.unmask_field_names`; system fields preserved). A fourth mode, **`screen_field_values`** (Python only, `RedactionOptions`), takes a caller function `(collection, field, sampled values) -> bool` asked once per field that has sampled values; a nested object or list is offered under its top-level field with every value inside it. The screen is also asked about each collection’s `_key`, with every key of it the samples show (documents’ own keys, and the key part of any sampled `_id`, `_from`, `_to` or other `<collection>/<key>` string). When it picks them, each such document gets a `<redacted-key>:N` token, numbered in the order first seen, as its `_key` and in place of every sample string that is exactly its id, keeping the collection prefix so the model still sees which documents connect. A bare key in an ordinary field is left to the screen’s per-field pick. A field it picks is masked as `maskFieldValues` masks every field (same tokens, including type-value keys, edge endpoints and label co-occurrence) and its values in sample documents become `<redacted>`, while every other value still reaches the model. A function cannot be expressed in a JSON request, so the mode is not reachable through the tool contract, CLI or MCP; When both are set, `maskFieldValues` tokens mask the value counts and the screen still withholds its fields and keys in sample documents (which `maskFieldValues` leaves as they are).
+- **Trust boundary — LLM:** When a provider is configured, **physical schema snapshots** (and optional samples) may be transmitted to the vendor API. The PRD treats this as **customer-configured data egress**; documentation and the tool contract must make that explicit. Redaction modes are **shipped** via `analysisOptions.redaction`: `stripSamples` (drop sampled docs/edges), `maskFieldValues` (opaque data-value tokens, also in label co-occurrence), and `maskFieldNames` (opaque `redacted_field_N` field-name tokens **round-tripped** back to real names in the LLM output via `redaction.unmask_field_names`; system fields preserved). A fourth mode, **`screen_field_values`** (Python only, `RedactionOptions`), takes a caller function `(collection, field, sampled values) -> bool` asked once per field that has sampled values; a nested object or list is offered under its top-level field with every value inside it. The screen is also asked about each collection’s `_key`, with every key of it the samples show (documents’ own keys, and the key part of any sampled `_id`, `_from`, `_to` or other `<collection>/<key>` string). When it picks them, each such document gets a `<redacted-key>:N` token, numbered in the order first seen, as its `_key` and in place of every sample string that is exactly its id, keeping the collection prefix so the model still sees which documents connect. A bare key in an ordinary field is left to the screen’s per-field pick. A field it picks is masked as `maskFieldValues` masks every field (same tokens, including type-value keys, edge endpoints and label co-occurrence) and its values in sample documents become `<redacted>`, while every other value still reaches the model. A function cannot be expressed in a JSON request, so the mode is not reachable through the tool contract, CLI or MCP. When both are set, `maskFieldValues` tokens mask the value counts and the screen still withholds its fields and keys in sample documents (which `maskFieldValues` leaves as they are).
 - **Untrusted structured output:** Conceptual and mapping payloads may originate from an LLM. Downstream use (e.g. AQL helpers) assumes **validated** mapping shapes; stricter validation (allowlists for collection names and attribute keys from the snapshot) is encouraged where security goals exceed “best effort.”
 - **Filesystem cache:** Cached analysis may contain sensitive schema metadata; deployments should restrict cache directory permissions and disk encryption as appropriate.
 - **Operator-side hardening for hosted MCP/RPC surfaces:** Two opt-in environment variables let operators tighten the trust boundary without modifying the contract:
@@ -766,7 +766,7 @@ Tunable defaults are centralized in `defaults.py`:
 
 #### **4.7. Tool contract fidelity**
 
-Fields in `docs/tool-contract/v1/request.schema.json` **must either be implemented** in `tool.py` / `AgenticSchemaAnalyzer` **or be explicitly marked deferred** in this PRD and in schema descriptions. Implemented: **`connection.verifyTls`** (maps to python-arango `verify_override`), **`analysisOptions.maxRepairAttempts`**, **`llm.systemPrompt`**, **`llm.promptVersion`** (participates in LLM cache key with the effective system prompt), **`domainContext`** (caller-supplied domain priors → `AgenticSchemaAnalyzer.domain_context`), **`analysisOptions.entityStrategy`** (`auto` | `collection` | `labels`, validated by the request schema in `tool.py` → `analyze_physical_schema(entity_strategy=…)`; see §3.4/§3.8), **`analysisOptions.detectForeignKeys`** / **`analysisOptions.sampleForeignKeyOverlap`** (booleans → `AgenticSchemaAnalyzer.detect_foreign_keys` / `sample_fk_overlap`; see §3.8/§6.2), **`analysisOptions.discoverTaxonomy`** / **`analysisOptions.measureKeyContainment`** (booleans → `AgenticSchemaAnalyzer.discover_taxonomy` / `measure_key_containment`; see §6.3), **`analysisOptions.measureDenormalization`** (boolean → `AgenticSchemaAnalyzer.measure_denormalization`; see §6.2), **`input.previousAnalysis`** (the pre-existing shared field, also required by `diff`, → `analyze_incremental`; the contract path to §3.13.5 fingerprint-continuity valid time; `--prior-run FILE` on the CLI), and redaction modes (`analysisOptions.redaction`). Drift between schema and code undermines agent workflows that rely on the contract — e.g. these two FK options were read by `tool.py` but absent from the schema, so with `additionalProperties: false` a request setting them was rejected at validation and the feature was unreachable through the contract until the schema declared them. The two taxonomy options had the same gap through 0.23.0.
+Fields in `docs/tool-contract/v1/request.schema.json` **must either be implemented** in `tool.py` / `AgenticSchemaAnalyzer` **or be explicitly marked deferred** in this PRD and in schema descriptions. Implemented: **`connection.verifyTls`** (maps to python-arango `verify_override`), **`analysisOptions.maxRepairAttempts`**, **`llm.systemPrompt`**, **`llm.promptVersion`** (participates in LLM cache key with the effective system prompt), **`domainContext`** (caller-supplied domain priors → `AgenticSchemaAnalyzer.domain_context`), **`analysisOptions.entityStrategy`** (`auto` | `collection` | `labels`, validated by the request schema in `tool.py` → `analyze_physical_schema(entity_strategy=…)`; see §3.4/§3.8), **`analysisOptions.detectForeignKeys`** / **`analysisOptions.sampleForeignKeyOverlap`** (booleans → `AgenticSchemaAnalyzer.detect_foreign_keys` / `sample_fk_overlap`; see §3.8/§6.2), **`analysisOptions.discoverTaxonomy`** / **`analysisOptions.measureKeyContainment`** (booleans → `AgenticSchemaAnalyzer.discover_taxonomy` / `measure_key_containment`; see §6.3), **`analysisOptions.measureDenormalization`** (boolean → `AgenticSchemaAnalyzer.measure_denormalization`; see §6.2), **`input.previousAnalysis`** (the pre-existing shared field, also required by `diff`, → `analyze_incremental`; the contract path to §3.13.5 fingerprint-continuity valid time; `--prior-run FILE` on the CLI), redaction modes (`analysisOptions.redaction`), **`analysisOptions.graphScope`** (→ `graph_scope`), **`analysisOptions.sampling`** / **`samplingSeed`** / **`propertySampleLimit`** (§3.4), **`analysisOptions.allowedValueLimit`** (§3.2), **`analysisOptions.nestedFieldDepth`** (§6.2), **`analysisOptions.declaredReferences`** (verified and merged by `declared_references.py`), **`analysisOptions.goldReference`** (§3.12.3), the run settings (`timeoutMs`, `sampleLimitPerCollection`, `includeSamplesInSnapshot`, `useCache`, `cache`, `cacheTtlSeconds`, `reviewThreshold`), and every `outputOptions` field (`includeSnapshot`, `includeSnapshotFingerprint`, `exportTarget`, `owlFormat`, and the `csi*` options of the CSI paragraphs in §6). Drift between schema and code undermines agent workflows that rely on the contract — e.g. these two FK options were read by `tool.py` but absent from the schema, so with `additionalProperties: false` a request setting them was rejected at validation and the feature was unreachable through the contract until the schema declared them. The two taxonomy options had the same gap through 0.23.0.
 
 ---
 
@@ -774,7 +774,7 @@ Fields in `docs/tool-contract/v1/request.schema.json` **must either be implement
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│   CLI       │  Tool API (run_tool)  │  MCP stdio server  │
+│   CLI       │  Tool API (run_tool)  │     MCP server     │
 │  (cli.py)   │      (tool.py)        │   (mcp_server.py)  │
 ├──────────────────────────────────────────────────────────┤
 │                  AgenticSchemaAnalyzer                   │
@@ -795,12 +795,12 @@ Fields in `docs/tool-contract/v1/request.schema.json` **must either be implement
 │   ConceptualSchema │ PhysicalMapping │ Cache + Validation │
 │   (conceptual.py)  │  (mapping.py)   │ (cache, validation)│
 ├──────────────────────────────────────────────────────────┤
-│       Exports: docs / cypher / owl turtle                │
-│     (docs.py / exports.py / owl_export.py)               │
+│       Exports: docs / cypher / sparql / owl / csi        │
+│     (docs.py / exports.py / owl_export.py / csi/)        │
 └──────────────────────────────────────────────────────────┘
 ```
 
-The CLI, the in-process `run_tool` API, and the MCP stdio server are all
+The CLI, the in-process `run_tool` API, and the MCP server are all
 peers that funnel into the same `AgenticSchemaAnalyzer` and the same v1
 contract. Operator-side hardening (`SCHEMA_ANALYZER_ALLOWED_HOSTS`,
 `SCHEMA_ANALYZER_CACHE_ROOT`) applies uniformly to every entrypoint
@@ -950,7 +950,7 @@ r2g `export-csi`) emit these keys in their own repositories. **Implementation**:
 `_identity_issues`, `from_csi`), `csi/naming.py` (`propertyIds` follow renames),
 `tool.py` (`csiPublisherUri`).
 
-**CSI column-to-property reference (issue #42 follow-up) — _confirmed_.** Additive on
+**CSI column-to-property reference (issue #42 follow-up) — _shipped_ (0.23.0).** Additive on
 every CSI version; `csiVersion` is unchanged. A `columns[]` entry on an entity or
 relationship mapping may carry `property`: the key in the sibling `properties` that the
 column feeds, under its final conceptual name. `name` stays the physical SQL column, so
@@ -1008,20 +1008,20 @@ relationship-type uniqueness validation below.
 Direct CSI validation and export continue to reject duplicate relationship types. Older
 CSI documents remain readable, and previous documents remain subject to the existing
 identity carry-forward rules. **Implementation**: `conceptual.py:119`
-(`_merge_repeated_relationship_types`), `csi/__init__.py:761`
-(`_relationship_uniqueness_issues`), `csi/__init__.py:315` (`to_csi` refuses duplicate
-types), `csi/__init__.py:809` (`validate_csi`), `tests/test_relationship_type_merge.py:136`
+(`_merge_repeated_relationship_types`), `csi/__init__.py:752`
+(`_relationship_uniqueness_issues`), `csi/__init__.py:306` (`to_csi` refuses duplicate
+types), `csi/__init__.py:800` (`validate_csi`), `tests/test_relationship_type_merge.py:136`
 (agreeing description kept), `tests/test_relationship_type_merge.py:141` (conflicting
 descriptions refused), `tests/test_relationship_type_merge.py:155` (description or
 reference given by one row kept), `tests/test_relationship_type_merge.py:163` (properties
 merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
 `tests/test_relationship_uniqueness.py:101` (`to_csi`), `tests/test_relationship_uniqueness.py:142`
 (older documents readable), `conceptual.py:156-160` (disagreeing endpoints become
-`Any`), `conceptual.py:168-183` (warning in `metadata.warnings`),
+`Any`), `conceptual.py:169-183` (warning in `metadata.warnings`),
 `tests/test_relationship_type_merge.py:78` and `:93` (endpoints generalized, warning),
-`analyzer.py:535-545` (cached analysis that cannot be merged is ignored),
-`analyzer.py:768-772` (incremental prior that cannot be merged is re-analyzed),
-`incremental.py:133` (`revalidated_copy` merges the prior), `incremental.py:176`
+`analyzer.py:615-625` (cached analysis that cannot be merged is ignored),
+`analyzer.py:859-864` (incremental prior that cannot be merged is re-analyzed),
+`incremental.py:133` (`revalidated_copy` merges the prior), `incremental.py:178`
 (`refresh_statistics` uses it), `tests/test_relationship_type_merge.py:385`, `:397`,
 `:431`, `:448` and `:456` (cached reuse, incremental, `refresh_statistics` refusal).
 
@@ -1066,7 +1066,9 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
   "degraded"` with the count of unprobed candidates rather than truncating silently
   (the §3.4 transparency rule). Detection is deterministic, read-only, and
   LLM-independent; each confirmed reference is emitted as a `FOREIGN_KEY` mapping (§3.3).
-- RPT (RDF Topology) detection: `_triples` collections, `rdf:type` edges
+- RPT (RDF Topology) detection: `_triples` collections, `rdf:type` edges — _Shipped in
+  0.7.0_ as `metadata.rdfTopology` and the additive `TRIPLE` annotation (§6.1,
+  `schema_analyzer/rdf_topology.py`).
 - GraphRAG template matching — _Shipped in 0.9.0_ as `metadata.graphRag`
   (`schema_analyzer/graphrag.py`): brand-agnostic detection of text chunks
   (embedding/vector fields) + extracted entities + similarity / mention edges +
@@ -1298,9 +1300,11 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
     Both are off by default and reachable through the tool contract as
     `analysisOptions.discoverTaxonomy` and `analysisOptions.measureKeyContainment`
     (§4.7).
-- Property characteristics (`owl:functional`, `owl:inverseOf`)
-- Cardinality constraints
-- JSON-LD export format alongside Turtle
+- Property characteristics (`owl:FunctionalProperty`, `owl:InverseFunctionalProperty`,
+  `owl:inverseOf`) — _Shipped in 0.7.0_.
+- Cardinality constraints. Observed cardinality _shipped in 0.7.0_ as the
+  `phys:observedCardinality` annotation; `owl:cardinality` constraints remain future work.
+- JSON-LD export format alongside Turtle — _Shipped in 0.7.0_.
 - Integration with OWL reasoners for consistency checking
 
 #### **6.4. Transpiler Integration**
@@ -1414,7 +1418,7 @@ Deliberately **gated on a concrete SQL consumer** — not built speculatively.
   §3.13.3 change-state contract + stats-only refresh
   (`schema_analyzer.incremental`, `AgenticSchemaAnalyzer.analyze_incremental`).
 - Custom provider SDK support beyond OpenAI/Anthropic/OpenRouter
-- ~~**MCP packaging** — Standalone MCP server or module as in §3.11~~ _Shipped in 0.4.0_ as the `arangodb-schema-analyzer-mcp` stdio server (`[mcp]` extra; see §3.11).
+- ~~**MCP packaging** — Standalone MCP server or module as in §3.11~~ _Shipped in 0.3.0_ as the `arangodb-schema-analyzer-mcp` server (`[mcp]` extra; stdio first, SSE and streamable HTTP since 0.8.0; see §3.11).
 
 #### **6.6. Non-goals (decided out of scope)**
 
@@ -1450,7 +1454,7 @@ pending roadmap work**. Revisit only via an explicit scope change.
 - `anthropic ≥ 0.25.0` — Anthropic provider (`[anthropic]` extra)
 - OpenRouter — uses stdlib `urllib`; no extra SDK required (the `[openrouter]`
   extra exists only for feature discoverability)
-- `mcp ≥ 1.2.0` — MCP stdio server (`[mcp]` extra; enables
+- `mcp ≥ 1.2.0` — MCP server (`[mcp]` extra; enables
   `arangodb-schema-analyzer-mcp`)
 - `conceptual-taxonomy` — class-abstraction discovery (§6.3); when absent the
   taxonomy discovery pass is skipped (no failure), leaving OWL export unaffected
