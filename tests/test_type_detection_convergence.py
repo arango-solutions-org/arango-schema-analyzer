@@ -221,7 +221,7 @@ def test_edge_endpoints_fall_back_when_no_endpoint_fields(monkeypatch) -> None:
         [
             ("COLLECT fromCol = PARSE_IDENTIFIER", [{"fromCollection": "people", "toCollection": "people"}]),
             ("ATTRIBUTES(e, true)", [["_from", "_to", "type"]]),
-            ("COLLECT relType = e[@relField], fromCol", [{"relType": "KNOWS", "fromCol": "people", "toCol": "people"}]),
+            (", fromCol = PARSE_IDENTIFIER", [{"relType": "KNOWS", "fromCol": "people", "toCol": "people"}]),
         ],
     )
     result = snapshot_mod._detect_edge_endpoints(_FakeDb(), "knows", rel_type_field="type", doc_type_info={})

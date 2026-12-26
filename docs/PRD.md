@@ -159,10 +159,10 @@ The system must produce a **conceptual → physical mapping** describing how eac
 | Mapping Style | Entity/Relationship | Description |
 |---|---|---|
 | `COLLECTION` | Entity | One document collection per entity type |
-| `LABEL` | Entity | Shared collection filtered by `typeField == typeValue` |
+| `LABEL` | Entity | Shared collection filtered by `typeField == typeValue`; by the field's first label when it holds a list of labels (below) |
 | `LABELS` | Entity | Shared collection whose `labelsField` holds a list of labels; matches when `labelValue` (default: the entity key) is one of them (`labelValue IN doc[labelsField]`), so a node with several labels matches each. Opt-in via `entityStrategy: "labels"`. |
 | `DEDICATED_COLLECTION` | Relationship | One edge collection per relationship type |
-| `GENERIC_WITH_TYPE` | Relationship | Shared edge collection filtered by `typeField == typeValue` |
+| `GENERIC_WITH_TYPE` | Relationship | Shared edge collection filtered by `typeField == typeValue`; by the field's first label when it holds a list (below) |
 | `FOREIGN_KEY` | Relationship | Relationship carried by a scalar attribute on the source document that references a target document's key (SQL-style, never enforced by ArangoDB); compiled as a keyed document lookup, not an edge traversal. |
 | `JOIN_TABLE` | Relationship | Relationship reified as a document collection linking two entities (SQL-style junction table), optionally carrying its own properties; compiled as a two-hop traversal for a conceptually one-hop relationship. |
 
@@ -182,6 +182,23 @@ writes the real data value resolves the entity without downstream
 normalization heuristics (see
 `docs/cypher-vocabulary-fidelity-bug-report.md` issue #1). This holds on every analysis path, whoever named the entity: an LLM-named
 `LABEL` or `LABELS` mapping gets the alias too, kept alongside any aliases the model gave.
+
+**A type field that holds a list of labels.** Some databases store a node's type as a
+list (`labels: ["Device"]`, `labels: ["Device", "Managed"]`). A list never equals a
+text, so `typeField == typeValue` matches none of those documents. When any document of
+the collection holds a list in the type field, each `LABEL` or `GENERIC_WITH_TYPE`
+mapping on that field must also carry `labelsField`, equal to its `typeField`, on every
+analysis path, whoever wrote the mapping. A document then belongs to the mapping when
+the first label of its list, or the text itself, equals `typeValue`. The first label is
+the document's identity in every other count (§3.4), so each document belongs to one
+entity. The AQL ASA generates (`aql_entity_match`, `aql_relationship_traversal`,
+`aql_class_extent`) and `metadata.statistics` both match this way. The snapshot names
+such fields in `list_type_fields`, checked over the whole collection rather than the
+sample, and writes the key only when there is one, so a database whose type fields hold
+text keeps its snapshot, fingerprint, mappings and queries. `labelsField` on a `LABEL`
+entity is arango-query-core's marker and arango-cypher-py reads it; there a node matches
+each label it lists, as Cypher requires. A `labelsField` that names another field (extra
+labels beside a text type field) does not change the type test.
 
 **`LABELS` style (opt-in) — _shipped_ (0.18.0).** `analysisOptions.entityStrategy:
 "labels"` (Python `entity_strategy="labels"`) behaves as `auto`, except that a

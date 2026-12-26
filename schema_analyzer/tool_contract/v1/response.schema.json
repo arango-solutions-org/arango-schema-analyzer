@@ -133,7 +133,7 @@
                   "collectionName": { "type": "string" },
                   "typeField": { "type": "string" },
                   "typeValue": { "type": "string" },
-                  "labelsField": { "type": "string" },
+                  "labelsField": { "type": "string", "description": "LABELS: the field listing the document's labels. LABEL: equal to typeField when the type field itself holds a list of labels; match its first label, not the whole list (PRD §3.3)." },
                   "labelValue": { "type": "string" },
                   "indexes": {
                     "type": "array",
@@ -195,6 +195,7 @@
                   "edgeCollectionName": { "type": "string" },
                   "typeField": { "type": "string" },
                   "typeValue": { "type": "string" },
+                  "labelsField": { "type": "string", "description": "On a LABEL entity or GENERIC_WITH_TYPE relationship: equal to typeField when the type field itself holds a list of labels; match its first label, not the whole list (PRD §3.3)." },
                   "indexes": {
                     "type": "array",
                     "items": {
