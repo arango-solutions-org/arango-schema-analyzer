@@ -20,6 +20,11 @@
     the token. stdio and loopback use are unchanged.
 
 ### Fixed
+- **The MCP server exited at startup when installed with the `mcp` extra.** The extra
+  allowed `mcp>=1.2.0`, so a fresh install got mcp 2.x, which renamed `FastMCP` and moved
+  it out of `mcp.server.fastmcp`. `arangodb-schema-analyzer-mcp` printed "requires the
+  'mcp' package" and exited, although the package was installed. The extra is now
+  `mcp>=1.2.0,<2`.
 - **Entities and relationships whose type field holds a list of labels were counted as
   0 and matched nothing.** For nodes stored as `labels: ["Device"]`, the default
   mapping compared the whole list with `"Device"`, which is never true. Every entity
