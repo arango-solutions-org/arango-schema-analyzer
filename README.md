@@ -260,6 +260,9 @@ Exports (see `schema_analyzer/__init__.py`):
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full history. Highlights since 0.3.0:
 
+- **0.26.0** — the MCP server **refuses to serve off loopback without
+  `SCHEMA_ANALYZER_MCP_TOKEN`**; type fields holding a list of labels are matched by their
+  first label, where such entities used to count 0.
 - **0.25.0** — on ArangoDB 4.0, analysis reads a **seeded random sample** of each
   collection instead of its first documents (`analysisOptions.sampling` / `samplingSeed`,
   reported in `metadata.sampling`). Nothing changes on 3.x.

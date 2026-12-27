@@ -19,12 +19,16 @@
 #                    --test. Falls back to PYPI_TOKEN with a warning if unset
 #                    (a prod token will NOT authenticate against TestPyPI).
 #
+# An upload to PyPI is refused unless the commit is on the default branch of the public
+# repository named in pyproject.toml, with nothing uncommitted.
+#
 # The token is never printed and is passed to twine only via the environment
 # of the upload subprocess.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="${ENV_FILE:-$REPO_ROOT/.env}"
+PACKAGE_DIR="schema_analyzer"
 
 # Resolve a Python that has the build/publish deps. Bare `python` is often absent
 # (no `python` shim, or the venv isn't on PATH in this shell), so prefer an active
@@ -67,6 +71,50 @@ env_get() {
   line="${line%\'}"; line="${line#\'}"
   printf '%s' "$line"
 }
+
+# What goes to PyPI must already be public: the commit being published has to be on the
+# default branch of the repository the project's PyPI page links to. PyPI checks neither
+# that the repository exists nor that it holds the code, and an uploaded version can never
+# be replaced. (conceptual-taxonomy was on PyPI for four months with no repository.)
+require_public_source() {
+  local url changed
+  url="$(sed -n 's/^Repository *= *"\(.*\)".*/\1/p' "$REPO_ROOT/pyproject.toml" | head -1)"
+  if [ -z "$url" ]; then
+    echo "ERROR: pyproject.toml has no Repository link under [project.urls]." >&2
+    return 1
+  fi
+  if ! git -C "$REPO_ROOT" rev-parse --quiet --verify HEAD >/dev/null 2>&1; then
+    echo "ERROR: $REPO_ROOT has no Git commit to publish." >&2
+    return 1
+  fi
+  # A new file in the package is built into the wheel too, so untracked ones count there.
+  changed="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no
+    git -C "$REPO_ROOT" ls-files --others --exclude-standard -- "$PACKAGE_DIR")"
+  if [ -n "$changed" ]; then
+    echo "ERROR: uncommitted changes would be published:" >&2
+    printf '%s\n' "$changed" >&2
+    return 1
+  fi
+  # Without credentials, so a private repository fails as a missing one does: both are
+  # a dead link to anyone reading the PyPI page.
+  if ! GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true git -C "$REPO_ROOT" -c credential.helper= \
+    fetch --quiet --no-tags "$url" HEAD; then
+    echo "ERROR: cannot read $url without signing in." >&2
+    echo "       Create it, or make it public, before publishing." >&2
+    return 1
+  fi
+  if ! git -C "$REPO_ROOT" merge-base --is-ancestor HEAD FETCH_HEAD; then
+    echo "ERROR: this commit is not on the default branch of $url." >&2
+    echo "       Push or merge it there before publishing." >&2
+    return 1
+  fi
+}
+
+# --check uploads nothing and TestPyPI is for rehearsals, so only a PyPI upload is held to it.
+if [ "$UPLOAD" -eq 1 ] && [ "$TARGET" = "pypi" ]; then
+  echo ">> Checking that this commit is public"
+  require_public_source
+fi
 
 echo ">> Building sdist + wheel"
 rm -rf "$REPO_ROOT/dist"

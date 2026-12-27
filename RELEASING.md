@@ -113,6 +113,12 @@ scripts/publish.sh --test    # upload to TestPyPI  (uses TESTPYPI_TOKEN)
 scripts/publish.sh           # upload to PyPI      (uses PYPI_TOKEN)
 ```
 
+An upload to PyPI is refused unless the commit is on the default branch of the public
+repository that `pyproject.toml`'s `Repository` link names (today
+`ArthurKeen/arango-schema-analyzer`) and nothing is uncommitted. After a merge on
+`arango-solutions-org`, update that repository's `main` first. `--check` and `--test`
+do not need it.
+
 The token is read from `.env` without sourcing the file and is passed to
 `twine` only via the upload subprocess's environment (never printed, never in
 `~/.pypirc`, never committed). `.env` is gitignored; keep it that way.
