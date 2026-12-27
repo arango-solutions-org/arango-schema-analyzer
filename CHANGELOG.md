@@ -16,6 +16,10 @@
 - **The request schema says `input.snapshot` is deferred.** The field was accepted with no
   hint that no operation reads it. Its description, the contract README and PRD §4.7 now
   say so. Documentation only; the same requests are accepted.
+- **`scripts/publish.sh` could upload code to PyPI that is in no public repository.** It
+  never looked at Git. It now refuses a PyPI upload unless the commit is on the default
+  branch of the repository the PyPI page links to, that repository can be read without
+  signing in, and nothing is uncommitted. `--check` and `--test` are unchanged.
 
 ## 0.26.0 — 2026-12-26
 
@@ -50,10 +54,6 @@ extra stays below mcp 2, which the server cannot run on. The `taxonomy` extra no
   it out of `mcp.server.fastmcp`. `arangodb-schema-analyzer-mcp` printed "requires the
   'mcp' package" and exited, although the package was installed. The extra is now
   `mcp>=1.2.0,<2`.
-- **`scripts/publish.sh` could upload code to PyPI that is in no public repository.** It
-  never looked at Git. It now refuses a PyPI upload unless the commit is on the default
-  branch of the repository the PyPI page links to, that repository can be read without
-  signing in, and nothing is uncommitted. `--check` and `--test` are unchanged.
 - **Entities and relationships whose type field holds a list of labels were counted as
   0 and matched nothing.** For nodes stored as `labels: ["Device"]`, the default
   mapping compared the whole list with `"Device"`, which is never true. Every entity
