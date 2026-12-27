@@ -139,15 +139,15 @@ Surface `error.message` as a diagnostic; do not synthesize a fallback query.
    (`fromCollection`, `fromFields`, `toCollection`, `toKeyFields`) from
    `physicalMapping.relationships[<label>]`.
 3. **`?s :email ?o`** (predicate in `datatypeProperties`) → **not** a traversal:
-   it's a document-field access on the `domain` class's collection — `RETURN s.email`,
-   or `FILTER s.email == @v` for a bound object. This is the piece that lets
-   literal-valued patterns resolve; without it a SPARQL transpiler can only handle
-   entity/relationship patterns.
+   it's a document-field access. Read `attribute` (the stored field) on the `domain`
+   class's collection — `RETURN s.email`, or `FILTER s.email == @v` for a bound object.
+   This is the piece that lets literal-valued patterns resolve; without it a SPARQL
+   transpiler can only handle entity/relationship patterns.
 
-   `attribute` is the property's **conceptual** name. It equals the stored field unless
-   the property was renamed (an LLM may call `full_name` `fullName`), so read the stored
-   field from `physicalMapping.entities[<class label>].properties[<attribute>].field`
-   and fall back to `attribute` only when that is absent.
+   `label` is the property's conceptual name, and differs from `attribute` when the
+   property was renamed (an LLM may call `full_name` `fullName`). Up to 0.26.0
+   `attribute` held the conceptual name too; to support those releases, read
+   `physicalMapping.entities[<class label>].properties[<label>].field` first.
 
 A datatype property for a value inside a nested object also carries `path`, one
 name per level (`"path": ["address", "city"]`). Read it instead of `attribute`:

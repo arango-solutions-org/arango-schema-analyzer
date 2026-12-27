@@ -103,6 +103,12 @@ def _property_spec(mapping: Any, prop: str) -> dict[str, Any]:
     return spec if isinstance(spec, dict) else {}
 
 
+def _property_field(mapping: Any, prop: str) -> str:
+    """The stored attribute *prop* is read from: its mapped ``field``, else its own name."""
+    field = _property_spec(mapping, prop).get("field")
+    return field if isinstance(field, str) and field else prop
+
+
 def _property_path(mapping: Any, prop: str) -> list[str] | None:
     """The ``path`` of *prop* in an entity mapping, or ``None`` when it has none."""
     path = _property_spec(mapping, prop).get("path")
@@ -313,8 +319,7 @@ def _datatype_properties(
                 # attribute name: it travels as phys:attributePath instead.
                 entry["fields"].add(tuple(path) if len(path) > 1 else path[0])
                 continue
-            field = _property_spec(mapping, raw).get("field")
-            entry["fields"].add(field if isinstance(field, str) and field else raw)
+            entry["fields"].add(_property_field(mapping, raw))
 
     out: list[tuple[str, str, list[str], str | None, str | None, list[str] | None, bool]] = []
     for local, entry in sorted(by_local.items()):
