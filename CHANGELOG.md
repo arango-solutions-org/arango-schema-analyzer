@@ -13,6 +13,9 @@
     properties. When names were not changed, the output is the same. The conceptual name
     is still in `label`; code that used `attribute` as a key into
     `physicalMapping.entities[…].properties` should use `label`.
+- **The request schema says `input.snapshot` is deferred.** The field was accepted with no
+  hint that no operation reads it. Its description, the contract README and PRD §4.7 now
+  say so. Documentation only; the same requests are accepted.
 - **`scripts/publish.sh` could upload code to PyPI that is in no public repository.** It
   never looked at Git. It now refuses a PyPI upload unless the commit is on the default
   branch of the repository the PyPI page links to, that repository can be read without
