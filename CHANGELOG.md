@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Fixed
+- **The SPARQL export named the wrong field for a renamed property.**
+  `datatypeProperties[].attribute` held the property's conceptual name instead of the
+  document field it is stored in. For a field `full_name` that an LLM named `fullName`,
+  a transpiler reading `attribute` queried `fullName`, which no document has, and got no
+  values. It now holds `full_name`, the same field the OWL export writes as
+  `phys:attributeName`.
+  - **Who this affects:** readers of the `sparql` export whose analysis has renamed
+    properties. When names were not changed, the output is the same. The conceptual name
+    is still in `label`; code that used `attribute` as a key into
+    `physicalMapping.entities[…].properties` should use `label`.
 - **`maskFieldValues` sent the values in a collection's validation rule to the model.** An
   enum such as `["active", "banned"]` reached the prompt unmasked, as did the rule's
   constants, defaults, examples, patterns, numeric limits, descriptions and error message,
@@ -14,16 +24,6 @@
   - **Past use of `maskFieldValues`:** if a collection has a validation rule or computed
     values, assume what they state was sent to your provider.
   - Sampled documents keep their values, as before; use `stripSamples` to remove them.
-- **The SPARQL export named the wrong field for a renamed property.**
-  `datatypeProperties[].attribute` held the property's conceptual name instead of the
-  document field it is stored in. For a field `full_name` that an LLM named `fullName`,
-  a transpiler reading `attribute` queried `fullName`, which no document has, and got no
-  values. It now holds `full_name`, the same field the OWL export writes as
-  `phys:attributeName`.
-  - **Who this affects:** readers of the `sparql` export whose analysis has renamed
-    properties. When names were not changed, the output is the same. The conceptual name
-    is still in `label`; code that used `attribute` as a key into
-    `physicalMapping.entities[…].properties` should use `label`.
 - **The request schema says `input.snapshot` is deferred.** The field was accepted with no
   hint that no operation reads it. Its description, the contract README and PRD §4.7 now
   say so. Documentation only; the same requests are accepted.
