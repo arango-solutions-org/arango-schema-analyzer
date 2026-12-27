@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Changed
+- **The `taxonomy` extra and the dev dependencies need `conceptual-taxonomy` 0.1.2.**
+  0.1.1 was removed from PyPI, so `>=0.1.1` could only be met by a copy already
+  installed; a fresh install failed. 0.1.2 has the same code as 0.1.1.
 - **The remote MCP server needs a token to serve beyond this machine.** With
   `SCHEMA_ANALYZER_MCP_TOKEN` unset, `--transport sse` or `streamable-http` used to
   start with no authentication on any address, logging only a warning, so anyone who
