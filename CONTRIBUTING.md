@@ -21,8 +21,11 @@ you have sent it. We cannot merge a pull request from a contributor who has not 
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -U pip
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[dev,mcp]"
 ```
+
+CI installs the same two extras. Without `mcp`, the MCP server's tests are skipped, not
+failed, so a local run can pass while CI fails.
 
 ## Running tests
 

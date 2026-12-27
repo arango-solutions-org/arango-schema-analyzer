@@ -76,7 +76,7 @@ to `SCHEMA_ANALYZER_MCP_TRANSPORT` / `_HOST` / `_PORT`.
 **Development extras** (pytest, ruff, mypy, etc.):
 
 ```bash
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[dev,mcp]"   # mcp: without it the MCP server's tests are skipped
 ```
 
 If you don't install a provider SDK (or you don't provide an API key), analysis degrades gracefully to deterministic baseline inference.
