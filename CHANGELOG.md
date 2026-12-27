@@ -13,6 +13,9 @@
     properties. When names were not changed, the output is the same. The conceptual name
     is still in `label`; code that used `attribute` as a key into
     `physicalMapping.entities[…].properties` should use `label`.
+- **The request schema says `input.snapshot` is deferred.** The field was accepted with no
+  hint that no operation reads it. Its description, the contract README and PRD §4.7 now
+  say so. Documentation only; the same requests are accepted.
 - **`maskFieldNames` no longer sends real field names to the model.** Names still
   reached the prompt through an index's `name`, `storedValues`, sort and (inverted)
   `fields`, through a collection's shard keys, validation schema and computed values,

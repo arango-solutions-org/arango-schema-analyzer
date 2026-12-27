@@ -294,7 +294,10 @@
       "properties": {
         "analysis": { "$ref": "#/$defs/AnalysisOutput" },
         "previousAnalysis": { "$ref": "#/$defs/AnalysisOutput" },
-        "snapshot": { "$ref": "#/$defs/PhysicalSnapshot" }
+        "snapshot": {
+          "$ref": "#/$defs/PhysicalSnapshot",
+          "description": "Deferred: accepted, but no operation reads it yet, so it has no effect on the result."
+        }
       }
     }
   },

@@ -178,8 +178,8 @@ Additional caps are encoded directly in `request.schema.json`:
   `sampleLimitPerCollection` ≤ 1000; `maxRepairAttempts` ≤ 10;
   `cacheTtlSeconds` ≤ 31 536 000 (1 year).
 
-`input.snapshot` (a free-form snapshot blob the schema accepts but no operation reads
-today) cannot be size-bounded by JSON Schema alone. Hosts that expose
+`input.snapshot` (deferred: a free-form snapshot blob the schema accepts but no operation
+reads yet) cannot be size-bounded by JSON Schema alone. Hosts that expose
 this contract to untrusted callers SHOULD enforce a request-body cap at
 the transport layer (e.g. a few MiB).
 

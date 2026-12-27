@@ -783,7 +783,7 @@ Tunable defaults are centralized in `defaults.py`:
 
 #### **4.7. Tool contract fidelity**
 
-Fields in `docs/tool-contract/v1/request.schema.json` **must either be implemented** in `tool.py` / `AgenticSchemaAnalyzer` **or be explicitly marked deferred** in this PRD and in schema descriptions. Implemented: **`connection.verifyTls`** (maps to python-arango `verify_override`), **`analysisOptions.maxRepairAttempts`**, **`llm.systemPrompt`**, **`llm.promptVersion`** (participates in LLM cache key with the effective system prompt), **`domainContext`** (caller-supplied domain priors → `AgenticSchemaAnalyzer.domain_context`), **`analysisOptions.entityStrategy`** (`auto` | `collection` | `labels`, validated by the request schema in `tool.py` → `analyze_physical_schema(entity_strategy=…)`; see §3.4/§3.8), **`analysisOptions.detectForeignKeys`** / **`analysisOptions.sampleForeignKeyOverlap`** (booleans → `AgenticSchemaAnalyzer.detect_foreign_keys` / `sample_fk_overlap`; see §3.8/§6.2), **`analysisOptions.discoverTaxonomy`** / **`analysisOptions.measureKeyContainment`** (booleans → `AgenticSchemaAnalyzer.discover_taxonomy` / `measure_key_containment`; see §6.3), **`analysisOptions.measureDenormalization`** (boolean → `AgenticSchemaAnalyzer.measure_denormalization`; see §6.2), **`input.previousAnalysis`** (the pre-existing shared field, also required by `diff`, → `analyze_incremental`; the contract path to §3.13.5 fingerprint-continuity valid time; `--prior-run FILE` on the CLI), redaction modes (`analysisOptions.redaction`), **`analysisOptions.graphScope`** (→ `graph_scope`), **`analysisOptions.sampling`** / **`samplingSeed`** / **`propertySampleLimit`** (§3.4), **`analysisOptions.allowedValueLimit`** (§3.2), **`analysisOptions.nestedFieldDepth`** (§6.2), **`analysisOptions.declaredReferences`** (verified and merged by `declared_references.py`), **`analysisOptions.goldReference`** (§3.12.3), the run settings (`timeoutMs`, `sampleLimitPerCollection`, `includeSamplesInSnapshot`, `useCache`, `cache`, `cacheTtlSeconds`, `reviewThreshold`), and every `outputOptions` field (`includeSnapshot`, `includeSnapshotFingerprint`, `exportTarget`, `owlFormat`, and the `csi*` options of the CSI paragraphs in §6). Drift between schema and code undermines agent workflows that rely on the contract — e.g. these two FK options were read by `tool.py` but absent from the schema, so with `additionalProperties: false` a request setting them was rejected at validation and the feature was unreachable through the contract until the schema declared them. The two taxonomy options had the same gap through 0.23.0.
+Fields in `docs/tool-contract/v1/request.schema.json` **must either be implemented** in `tool.py` / `AgenticSchemaAnalyzer` **or be explicitly marked deferred** in this PRD and in schema descriptions. Implemented: **`connection.verifyTls`** (maps to python-arango `verify_override`), **`analysisOptions.maxRepairAttempts`**, **`llm.systemPrompt`**, **`llm.promptVersion`** (participates in LLM cache key with the effective system prompt), **`domainContext`** (caller-supplied domain priors → `AgenticSchemaAnalyzer.domain_context`), **`analysisOptions.entityStrategy`** (`auto` | `collection` | `labels`, validated by the request schema in `tool.py` → `analyze_physical_schema(entity_strategy=…)`; see §3.4/§3.8), **`analysisOptions.detectForeignKeys`** / **`analysisOptions.sampleForeignKeyOverlap`** (booleans → `AgenticSchemaAnalyzer.detect_foreign_keys` / `sample_fk_overlap`; see §3.8/§6.2), **`analysisOptions.discoverTaxonomy`** / **`analysisOptions.measureKeyContainment`** (booleans → `AgenticSchemaAnalyzer.discover_taxonomy` / `measure_key_containment`; see §6.3), **`analysisOptions.measureDenormalization`** (boolean → `AgenticSchemaAnalyzer.measure_denormalization`; see §6.2), **`input.previousAnalysis`** (the pre-existing shared field, also required by `diff`, → `analyze_incremental`; the contract path to §3.13.5 fingerprint-continuity valid time; `--prior-run FILE` on the CLI), redaction modes (`analysisOptions.redaction`), **`analysisOptions.graphScope`** (→ `graph_scope`), **`analysisOptions.sampling`** / **`samplingSeed`** / **`propertySampleLimit`** (§3.4), **`analysisOptions.allowedValueLimit`** (§3.2), **`analysisOptions.nestedFieldDepth`** (§6.2), **`analysisOptions.declaredReferences`** (verified and merged by `declared_references.py`), **`analysisOptions.goldReference`** (§3.12.3), the run settings (`timeoutMs`, `sampleLimitPerCollection`, `includeSamplesInSnapshot`, `useCache`, `cache`, `cacheTtlSeconds`, `reviewThreshold`), and every `outputOptions` field (`includeSnapshot`, `includeSnapshotFingerprint`, `exportTarget`, `owlFormat`, and the `csi*` options of the CSI paragraphs in §6). Deferred: **`input.snapshot`** (the schema accepts it, but no operation reads it, so a request that sends it gets the same result as one that does not). Drift between schema and code undermines agent workflows that rely on the contract — e.g. these two FK options were read by `tool.py` but absent from the schema, so with `additionalProperties: false` a request setting them was rejected at validation and the feature was unreachable through the contract until the schema declared them. The two taxonomy options had the same gap through 0.23.0.
 
 ---
 
@@ -1083,6 +1083,26 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
   "degraded"` with the count of unprobed candidates rather than truncating silently
   (the §3.4 transparency rule). Detection is deterministic, read-only, and
   LLM-independent; each confirmed reference is emitted as a `FOREIGN_KEY` mapping (§3.3).
+- **Declared references.** _Shipped in 0.15.0._ A caller can declare a reference carried
+  by a document attribute (`chunks.document_id` → `documents._key`) through
+  `analysisOptions.declaredReferences`, `AgenticSchemaAnalyzer(declared_references=...)`
+  or `analyze --declared-references FILE`. Each one is checked against the live database:
+  every non-null value must resolve in the target, compared strictly, with numeric ids
+  cast to match string keys. A declaration that does not hold, names a collection that is
+  not mapped as a whole-collection (`COLLECTION`) entity, or has no non-null values fails
+  the analysis with `INVALID_ARGUMENT`, and nothing is merged. An admitted one is written
+  as a `FOREIGN_KEY` relationship with `method: "declared"`, outranks an inferred
+  relationship for the same reference and keeps its name. Status is in
+  `metadata.declaredReferenceStatus`. **Implementation**: `declared_references.py`
+  (`apply_reference_overlay`).
+- **Secondary labels.** _Shipped in 0.15.0._ When nodes carry a list of labels, the labels
+  beside the first are classified. One on every node of a primary label is an alias and
+  joins the entity's `labels`. One on some nodes of exactly one primary is a subtype:
+  recorded in `partialLabels` and proposed as `rdfs:subClassOf`
+  (`method: "secondary_label"`). One on nodes of two or more primaries is recorded in
+  `facetLabels` and never proposed as a subtype. A label that is itself some node's
+  primary label is not proposed as a subtype. **Implementation**: `baseline.py`
+  (`_apply_secondary_labels`).
 - RPT (RDF Topology) detection: `_triples` collections, `rdf:type` edges — _Shipped in
   0.7.0_ as `metadata.rdfTopology` and the additive `TRIPLE` annotation (§6.1,
   `schema_analyzer/rdf_topology.py`).
@@ -1091,7 +1111,8 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
   (embedding/vector fields) + extracted entities + similarity / mention edges +
   vector indexes, with a low/medium/high confidence and per-entry
   `graphRagRole`. Complements the Autograph product detector.
-- **Vertex-Centric Index (VCI) detection.** Identify VCI usage on edge
+- **Vertex-Centric Index (VCI) detection.** _Shipped in 0.7.0_; the measured
+  duplication fraction in 0.24.0. Identify VCI usage on edge
   collections and surface it as a first-class signal on the physical
   mapping (beyond today's per-index `vci=true` flag). Two complementary
   signals:
@@ -1279,7 +1300,7 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
   and are reported under `arraysSkipped`. The depth is part of the snapshot
   fingerprint, and nested names are masked by `redaction.maskFieldNames`.
   **Implementation**: `nested_fields.py`, `snapshot.py`
-  (`_detect_observed_fields_nested`), `baseline.py` (`_extract_properties`,
+  (`_add_nested_fields`), `baseline.py` (`_extract_properties`,
   `_build_property_mapping`), `enrichment.py` (`_apply_nested_fields`).
 - **List-valued attributes (contextual-data-fabric #220).** _Shipped._ The property
   sample records, per collection, the top-level attributes some sampled document holds
@@ -1298,7 +1319,7 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
   (one entity holding a list is enough), and the SPARQL export sets
   `datatypeProperties[].multiValued`. `list_fields` is masked by
   `redaction.maskFieldNames`. **Implementation**: `list_values.py`, `snapshot.py`
-  (`_ATTRIBUTES_AND_LISTS`), `enrichment.py` (`_apply_list_values`), `owl_export.py`,
+  (`_COUNT_ATTRIBUTES`), `enrichment.py` (`_apply_list_values`), `owl_export.py`,
   `exports.py`.
 
 #### **6.3. Richer OWL Support**
