@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+### Fixed
+- **`maskFieldNames` no longer sends real field names to the model.** Names still
+  reached the prompt through an index's `name`, `storedValues`, sort and (inverted)
+  `fields`, through a collection's shard keys, validation schema and computed values,
+  through a smart graph's attribute, through `endpoint_type_fields`, and through nested
+  keys in sample documents. Index fields, endpoint type fields and nested sample keys are
+  now masked like every other name. The rest is withheld: with field names masked, the
+  model gets no collection `properties` and only an index's type, fields and flags
+  (PRD §4.3). If you relied on this option, assume those names were sent to your provider.
+- **Tenant scope follows relationships again.** The annotator read `from` / `to`, but
+  analyses use `fromEntity` / `toEntity`, so an entity linked to the tenant only through
+  relationships was marked `global`, the role that means "do not filter by tenant". It is
+  now `tenant_scoped`. An unresolved endpoint (`Any`) connects nothing.
+- **Sharding and tenancy detection read what python-arango returns.** It renames the
+  server's properties (`shard_fields` for `shardKeys`), so on a real cluster shard-key
+  tenancy was never found, satellite and smart collections were counted as regular, and a
+  disjoint smart graph had no tenant key.
+- **A statistics-only refresh keeps edge collections marked `is_edge`.** It marked all of
+  them as document collections.
+- **`run_tool` reports `tooling.usedBaseline` and `tooling.repairAttempts`.** They were
+  always `false` and `0`, even when the LLM failed and the baseline was returned.
+
+**Cached analyses:** on a cluster the snapshot now carries the database's replication
+settings and a smart graph's attribute, so the fingerprint changes and the next run
+analyzes again. On a single server it does not change, so a cached analysis keeps its old
+`tenantScope` until the schema changes; clear the cache or pass `useCache: false`.
+
+## 0.26.0 — 2026-12-26
+
+A minor release because one change can stop a running setup: the MCP server no longer
+serves over SSE or HTTP on a non-loopback address without `SCHEMA_ANALYZER_MCP_TOKEN`.
+A server in a container, which binds `0.0.0.0`, needs the token set before it upgrades.
+Two fixes come with it. Type fields that hold a list of labels (`labels: ["Device"]`) are
+now matched by their first label, where every such entity used to count 0. The `mcp`
+extra stays below mcp 2, which the server cannot run on. The `taxonomy` extra now needs
+`conceptual-taxonomy` 0.1.2, because 0.1.1 was removed from PyPI.
+
 ### Changed
 - **The `taxonomy` extra and the dev dependencies need `conceptual-taxonomy` 0.1.2.**
   0.1.1 was removed from PyPI, so `>=0.1.1` could only be met by a copy already
@@ -25,6 +62,10 @@
   it out of `mcp.server.fastmcp`. `arangodb-schema-analyzer-mcp` printed "requires the
   'mcp' package" and exited, although the package was installed. The extra is now
   `mcp>=1.2.0,<2`.
+- **`scripts/publish.sh` could upload code to PyPI that is in no public repository.** It
+  never looked at Git. It now refuses a PyPI upload unless the commit is on the default
+  branch of the repository the PyPI page links to, that repository can be read without
+  signing in, and nothing is uncommitted. `--check` and `--test` are unchanged.
 - **Entities and relationships whose type field holds a list of labels were counted as
   0 and matched nothing.** For nodes stored as `labels: ["Device"]`, the default
   mapping compared the whole list with `"Device"`, which is never true. Every entity
@@ -52,31 +93,6 @@
   `JOIN_TABLE`, property types, and where a renamed property's stored field is
   (`physicalMapping`, not the SPARQL export's `attribute`). Documentation only; no output
   changes.
-- **`maskFieldNames` no longer sends real field names to the model.** Names still
-  reached the prompt through an index's `name`, `storedValues`, sort and (inverted)
-  `fields`, through a collection's shard keys, validation schema and computed values,
-  through a smart graph's attribute, through `endpoint_type_fields`, and through nested
-  keys in sample documents. Index fields, endpoint type fields and nested sample keys are
-  now masked like every other name. The rest is withheld: with field names masked, the
-  model gets no collection `properties` and only an index's type, fields and flags
-  (PRD §4.3). If you relied on this option, assume those names were sent to your provider.
-- **Tenant scope follows relationships again.** The annotator read `from` / `to`, but
-  analyses use `fromEntity` / `toEntity`, so an entity linked to the tenant only through
-  relationships was marked `global`, the role that means "do not filter by tenant". It is
-  now `tenant_scoped`. An unresolved endpoint (`Any`) connects nothing.
-- **Sharding and tenancy detection read what python-arango returns.** It renames the
-  server's properties (`shard_fields` for `shardKeys`), so on a real cluster shard-key
-  tenancy was never found, satellite and smart collections were counted as regular, and a
-  disjoint smart graph had no tenant key.
-- **A statistics-only refresh keeps edge collections marked `is_edge`.** It marked all of
-  them as document collections.
-- **`run_tool` reports `tooling.usedBaseline` and `tooling.repairAttempts`.** They were
-  always `false` and `0`, even when the LLM failed and the baseline was returned.
-
-**Cached analyses:** on a cluster the snapshot now carries the database's replication
-settings and a smart graph's attribute, so the fingerprint changes and the next run
-analyzes again. On a single server it does not change, so a cached analysis keeps its old
-`tenantScope` until the schema changes; clear the cache or pass `useCache: false`.
 
 ## 0.25.0 — 2026-12-25
 
