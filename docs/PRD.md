@@ -1471,7 +1471,7 @@ pending roadmap work**. Revisit only via an explicit scope change.
 - `anthropic ≥ 0.25.0` — Anthropic provider (`[anthropic]` extra)
 - OpenRouter — uses stdlib `urllib`; no extra SDK required (the `[openrouter]`
   extra exists only for feature discoverability)
-- `mcp ≥ 1.2.0` — MCP server (`[mcp]` extra; enables
+- `mcp ≥ 1.2.0, < 2` — MCP server (`[mcp]` extra; enables
   `arangodb-schema-analyzer-mcp`)
 - `conceptual-taxonomy` — class-abstraction discovery (§6.3); when absent the
   taxonomy discovery pass is skipped (no failure), leaving OWL export unaffected
