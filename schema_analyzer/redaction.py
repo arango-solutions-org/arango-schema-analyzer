@@ -26,6 +26,12 @@ Four independent, composable modes are supported:
   ``edge_endpoints.entity_types_by_relation`` (relation keys + resolved
   endpoint entity-type lists). Type values resolved purely from collection names
   (Property-Graph endpoints) are left intact because they are not field data.
+  A collection's validation rule keeps its structure (field names, types, which fields
+  are required, sizes) and loses everything that can state a value: ``enum``, ``const``,
+  ``default`` and ``examples`` become the same tokens, and patterns, numeric limits,
+  descriptions and the rule's message become ``<redacted>``, as does the expression of a
+  computed value. ``_RULE_KEYS_WITHOUT_VALUES`` lists what is kept, so a keyword nobody
+  has checked is withheld.
 * ``mask_field_names`` — replace document *field names* with opaque, name-like
   ``redacted_field_N`` tokens before egress, then **round-trip** them back to the
   real names in the LLM output. A single snapshot-wide name→token map masks
@@ -60,7 +66,9 @@ Four independent, composable modes are supported:
   as ``personId``), keeping the ``collection/`` prefix so the model still sees what
   connects to what. A bare key in an ordinary field (``customerKey``) cannot be told
   from an ordinary value, so it is left to the screen, which is asked about that
-  field with those values; a picked field is withheld whole. Every other
+  field with those values; a picked field is withheld whole. A collection with a picked
+  field also has its validation rule and computed values masked, all fields of them: a
+  rule can state a field's values far from its name (``$ref``, ``if``/``then``). Every other
   value goes out unchanged, so a caller can withhold personal data and still let the
   model see type values like ``"Person"``. Library-only: a function cannot come from
   a request, so ``from_dict`` never sets it. With ``mask_field_values`` also set, that
@@ -93,6 +101,34 @@ _DOCUMENT_ID_FIELDS = ("_id", "_from", "_to")
 _FIELD_TOKEN_RE = re.compile(re.escape(FIELD_NAME_TOKEN_PREFIX) + r"\d+")
 
 _VALUE_COUNT_KEYS = ("sample_field_value_counts", "sample_field_value_overflow")
+
+#: JSON Schema keywords that cannot hold a data value, so masking values keeps them. An
+#: allowlist: everything else in a rule is withheld, apart from the keywords below, which
+#: hold subschemas or values.
+_RULE_KEYS_WITHOUT_VALUES = frozenset(
+    {
+        *("type", "format", "required", "dependentRequired", "$ref", "uniqueItems"),
+        *("minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties"),
+        *("minContains", "maxContains", "nullable", "readOnly", "writeOnly", "deprecated"),
+    }
+)
+#: Keywords holding one subschema, or a list of them.
+_RULE_SUBSCHEMAS = frozenset(
+    {
+        *("items", "additionalItems", "prefixItems", "unevaluatedItems", "contains"),
+        *("additionalProperties", "unevaluatedProperties", "propertyNames"),
+        *("allOf", "anyOf", "oneOf", "not", "if", "then", "else"),
+    }
+)
+#: Keywords holding subschemas by name; the names are field or definition names.
+_RULE_SUBSCHEMA_MAPS = frozenset(
+    {"properties", "patternProperties", "definitions", "$defs", "dependentSchemas", "dependencies"}
+)
+_RULE_VALUE_LISTS = frozenset({"enum", "examples"})
+_RULE_VALUES = frozenset({"const", "default"})
+#: The same allowlist for the settings around the rule, and for one computed value.
+_SCHEMA_KEYS_WITHOUT_VALUES = frozenset({"level", "type"})
+_COMPUTED_KEYS_WITHOUT_VALUES = frozenset({"name", "overwrite", "computeOn", "failOnWarning", "keepNull"})
 
 #: ``(collection, field, sampled values) -> True`` withholds that field's values.
 FieldValueScreen = Callable[[str, str, list[str]], bool]
@@ -128,9 +164,9 @@ class RedactionOptions:
 def _collect_sensitive_values(collections: list[Any]) -> dict[str, str]:
     """Build a deterministic value→token map from every data value in the snapshot.
 
-    Sources are the discriminator-value spaces: ``sample_field_value_counts``
-    values and ``observed_fields.by_type`` keys. Sorting before assignment keeps
-    the mapping stable across runs.
+    Sources are the discriminator-value spaces (``sample_field_value_counts``
+    values and ``observed_fields.by_type`` keys) and the values a validation rule
+    states. Sorting before assignment keeps the mapping stable across runs.
     """
     values: set[str] = set()
     for entry in collections:
@@ -148,7 +184,68 @@ def _collect_sensitive_values(collections: list[Any]) -> dict[str, str]:
         if isinstance(observed, dict) and isinstance(observed.get("by_type"), dict):
             values.update(str(k) for k in observed["by_type"])
         values.update(_cooccurring_labels(entry))
+        _mask_stated_values(entry, lambda value: values.add(str(value)))
     return {v: f"{REDACTED_VALUE_TOKEN}:{i}" for i, v in enumerate(sorted(values))}
+
+
+def _mask_stated_values(entry: dict[str, Any], token: Callable[[Any], Any]) -> dict[str, Any]:
+    """The collection properties that state data values, masked: validation rule, computed values.
+
+    ``token`` maps one stated value to its replacement. Returns only the properties the
+    collection has; the caller puts them back.
+    """
+    props = entry.get("properties")
+    if not isinstance(props, dict):
+        return {}
+    masked: dict[str, Any] = {}
+    schema = props.get("schema")
+    if isinstance(schema, dict):
+        masked["schema"] = {
+            k: _mask_rule(v, token) if k == "rule" else v if k in _SCHEMA_KEYS_WITHOUT_VALUES else REDACTED_VALUE_TOKEN
+            for k, v in schema.items()
+        }
+    computed = props.get("computedValues")
+    if isinstance(computed, list):
+        masked["computedValues"] = [
+            {k: v if k in _COMPUTED_KEYS_WITHOUT_VALUES else REDACTED_VALUE_TOKEN for k, v in c.items()}
+            for c in computed
+            if isinstance(c, dict)
+        ]
+    return masked
+
+
+def _mask_rule(node: Any, token: Callable[[Any], Any]) -> Any:
+    """A validation rule (or a list of rules) with every value it states replaced.
+
+    Structure is kept; a keyword that is not known to be free of values becomes
+    ``<redacted>``.
+    """
+    if isinstance(node, list):
+        return [_mask_rule(item, token) for item in node]
+    if isinstance(node, bool):  # a boolean schema: anything, or nothing, is allowed
+        return node
+    if not isinstance(node, dict):
+        return REDACTED_VALUE_TOKEN
+    masked: dict[str, Any] = {}
+    for key, value in node.items():
+        if key in _RULE_KEYS_WITHOUT_VALUES:
+            masked[key] = value
+        elif key in _RULE_SUBSCHEMAS:
+            masked[key] = _mask_rule(value, token)
+        elif key in _RULE_SUBSCHEMA_MAPS and isinstance(value, dict):
+            masked[key] = {
+                # ``dependencies`` may list field names instead of holding a subschema.
+                name: sub if key == "dependencies" and isinstance(sub, list) else _mask_rule(sub, token)
+                for name, sub in value.items()
+            }
+        elif key in _RULE_VALUE_LISTS and isinstance(value, list):
+            # A null says the field may be empty; it is not a data value.
+            masked[key] = [None if item is None else token(item) for item in value]
+        elif key in _RULE_VALUES:
+            masked[key] = None if value is None else token(value)
+        else:
+            masked[key] = REDACTED_VALUE_TOKEN
+    return masked
 
 
 def _cooccurring_labels(entry: dict[str, Any], fields: set[str] | None = None) -> set[str]:
@@ -655,6 +752,10 @@ def redact_snapshot_for_egress(
                     entry[svc_key] = _mask_value_counts(svc, token_map)
         elif i in screened:
             _mask_screened_counts(entry, screened[i], token_map)
+        if options.mask_field_values or i in screened:
+            stated = _mask_stated_values(entry, lambda value: token_map.get(str(value), REDACTED_VALUE_TOKEN))
+            if stated:
+                entry["properties"].update(stated)
         if i in screened:
             _mask_screened_samples(entry, screened[i])
         if id_tokens:
