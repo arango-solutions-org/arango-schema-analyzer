@@ -52,11 +52,13 @@ dependencies = [
 # Class-abstraction discovery (PRD §6.3). Shared with relational-schema-analyzer so the
 # two cannot drift on the sharedProperties/partialProperties split, which is a correctness
 # boundary rather than a stylistic one. Optional: absent it, discovery is skipped.
-taxonomy = ["conceptual-taxonomy>=0.1.1"]
+taxonomy = ["conceptual-taxonomy>=0.1.2"]
 openai = ["openai>=1.0.0"]
 anthropic = ["anthropic>=0.25.0"]
 openrouter = []  # uses stdlib urllib; listed for feature discoverability
-mcp = ["mcp>=1.2.0"]
+# <2: mcp 2.x renamed FastMCP to MCPServer and moved it out of mcp.server.fastmcp,
+# which mcp_server.py imports, so the server exits at startup on 2.x.
+mcp = ["mcp>=1.2.0,<2"]
 dev = [
   "pytest>=8.0.0",
   "pytest-cov>=5.0.0",
@@ -68,7 +70,7 @@ dev = [
   # The taxonomy wiring tests (tests/test_relational_enrichment_wiring.py) assert
   # discovery runs, so the dev environment must carry the optional dependency;
   # without it CI reported `unavailable` on every run since 2026-08-12.
-  "conceptual-taxonomy>=0.1.1",
+  "conceptual-taxonomy>=0.1.2",
   # tests/test_owl_export.py parses the OWL export with a real RDF parser: the
   # only way to prove the Turtle is valid and means what it should (an
   # owl:unionOf domain, typed ranges). Test-only; the package never imports it.
