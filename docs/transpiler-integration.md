@@ -145,7 +145,7 @@ Surface `error.message` as a diagnostic; do not synthesize a fallback query.
    transpiler can only handle entity/relationship patterns.
 
    `label` is the property's conceptual name, and differs from `attribute` when the
-   property was renamed (an LLM may call `full_name` `fullName`). Up to 0.25.0
+   property was renamed (an LLM may call `full_name` `fullName`). Up to 0.26.0
    `attribute` held the conceptual name too; to support those releases, read
    `physicalMapping.entities[<class label>].properties[<label>].field` first.
 
