@@ -54,6 +54,12 @@ The project is set up for [PyPI Trusted Publishing](https://docs.pypi.org/truste
    git push origin v0.1.0
    ```
 
+   The tag has to reach **`ArthurKeen/arango-schema-analyzer`**: PyPI trusts only that
+   repository, and the workflow skips itself everywhere else. The maintainer's `origin`
+   pushes to both it and `arango-solutions-org/arango-schema-analyzer`. If yours pushes
+   only to `arango-solutions-org`, push the tag to the other repository as well, or
+   nothing is published and nothing fails.
+
 6. The tag push triggers `.github/workflows/publish.yml`, which builds the
    sdist + wheel, runs `twine check --strict`, and uploads to PyPI via OIDC.
    The publish step sets `skip-existing: true`, so re-running the workflow for an

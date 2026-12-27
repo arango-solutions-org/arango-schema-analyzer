@@ -44,6 +44,14 @@
   - Databases whose type fields hold text are unaffected: same snapshot, fingerprint,
     mappings and queries. For the others the fingerprint changes, so a cached
     analysis with the wrong counts is not reused.
+- **The transpiler guide matches what the exports write.** `docs/transpiler-integration.md`
+  showed AQL fragments, bind keys and an error code the library does not produce, and said
+  bind keys carry the variable name so fragments can be combined as they are. They do not:
+  the keys are fixed (`@collection`, `typeField`, …), so a transpiler has to rename them
+  before combining two fragments. The guide also now covers `aliases`, `FOREIGN_KEY` and
+  `JOIN_TABLE`, property types, and where a renamed property's stored field is
+  (`physicalMapping`, not the SPARQL export's `attribute`). Documentation only; no output
+  changes.
 - **`maskFieldNames` no longer sends real field names to the model.** Names still
   reached the prompt through an index's `name`, `storedValues`, sort and (inverted)
   `fields`, through a collection's shard keys, validation schema and computed values,

@@ -4,8 +4,9 @@
 > for emitting the conceptual schema as OWL. The recommendation has been
 > implemented; the production exporter lives in
 > [`schema_analyzer/owl_export.py`](../schema_analyzer/owl_export.py) and is
-> exposed as `export_conceptual_model_as_owl_turtle(analysis)` and via the
-> `owl` operation of the v1 tool contract.
+> exposed as `export_conceptual_model_as_owl_turtle(analysis)` and
+> `export_conceptual_model_as_jsonld(analysis)`, and via the `owl` operation of the
+> v1 tool contract (`outputOptions.owlFormat`: `turtle` or `jsonld`).
 >
 > The "Implementation Strategy" section below uses **JavaScript / `rdflib.js`**
 > snippets from an early Node.js prototype. Treat them as illustrative
@@ -16,7 +17,9 @@
 >
 > The decision-status block at the end of this document
 > (*Recommended for approval*) is historical — OWL Turtle output has been a
-> first-class artifact since 0.1.0.
+> first-class artifact since 0.1.0, and JSON-LD since 0.7.0. Only the "Physical Mapping
+> as RDF Annotations" section describes the export as it is today; the other examples
+> show what OWL can express, not what the exporter writes.
 
 ## Executive Summary
 
