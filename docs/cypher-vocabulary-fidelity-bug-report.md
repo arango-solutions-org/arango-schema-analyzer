@@ -10,7 +10,9 @@ resolution (`MappingResolver` normalization), which recovered 17 of 19 failing q
 issues here are the *root causes* and one of them (#2, the cap) cannot be worked around downstream
 because the affected label is **absent** from the mapping entirely.
 **Severity:** Medium–High for the "acquire a mapping, run existing Cypher" use case.
-**Status:** FIXED (unreleased — see Resolution below and CHANGELOG "Unreleased")
+**Status:** FIXED in 0.11.0 — see Resolution below and CHANGELOG 0.11.0. Extended since: 0.14.0
+accepts unambiguous type names (such as `type`) whatever their number of distinct values, and 0.24.0
+adds the raw-value alias on the LLM path too. The code quoted below is as it was when reported.
 
 ---
 
