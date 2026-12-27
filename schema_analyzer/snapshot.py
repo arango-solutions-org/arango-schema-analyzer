@@ -18,6 +18,7 @@ from ._arango import (
     collection_properties,
     database_graphs,
     graph_properties,
+    is_edge_type,
 )
 from .allowed_values import BY_TYPE_KEY, WHOLE_KEY, qualifies, valid_limit
 from .allowed_values import entry as allowed_entry
@@ -1128,7 +1129,7 @@ def fingerprint_physical_shape(
     parts: list[str] = []
     for c in _iter_user_collections(db, exclude_collections=exclude_collections):
         name = str(c.get("name", ""))
-        col_type = "edge" if c.get("type") in (3, "edge") else "doc"
+        col_type = "edge" if is_edge_type(c.get("type")) else "doc"
         try:
             idxs = collection_indexes(db.collection(name))
         except Exception:
@@ -1250,7 +1251,7 @@ def _summarize_graph_props(props: Any) -> dict[str, Any]:
     flag_aliases = {
         "isSmart": ("isSmart", "is_smart", "smart"),
         "isDisjoint": ("isDisjoint", "is_disjoint", "disjoint"),
-        "smartGraphAttribute": ("smartGraphAttribute", "smart_graph_attribute"),
+        "smartGraphAttribute": ("smartGraphAttribute", "smart_graph_attribute", "smart_field"),
         "isSatellite": ("isSatellite", "is_satellite", "satellite"),
     }
     for out_key, sources in flag_aliases.items():
@@ -1282,9 +1283,15 @@ def _collect_database_properties(db: Any) -> dict[str, Any]:
     except Exception:
         props = None
     if isinstance(props, dict):
-        for key in ("sharding", "replicationFactor", "writeConcern"):
-            if key in props and props[key] is not None:
-                out[key] = props[key]
+        # python-arango's name second, where it renames the server's.
+        for key, renamed in (
+            ("sharding", "sharding"),
+            ("replicationFactor", "replication_factor"),
+            ("writeConcern", "write_concern"),
+        ):
+            value = props.get(key, props.get(renamed))
+            if value is not None:
+                out[key] = value
     return out
 
 
@@ -1434,7 +1441,7 @@ def snapshot_physical_schema(
         except Exception:
             indexes = []
 
-        is_edge = bool(props.get("type") == 3) if isinstance(props, dict) else False
+        is_edge = isinstance(props, dict) and is_edge_type(props.get("type"))
 
         entry: dict[str, Any] = {
             "name": name,

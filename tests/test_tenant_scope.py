@@ -46,7 +46,7 @@ def _entity(name: str, *, properties: list[str] | None = None) -> dict:
 
 
 def _rel(rel_type: str, src: str, dst: str) -> dict:
-    return {"type": rel_type, "from": src, "to": dst}
+    return {"type": rel_type, "fromEntity": src, "toEntity": dst}
 
 
 def _pm_entity(collection: str) -> dict:

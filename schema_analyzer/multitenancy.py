@@ -48,6 +48,7 @@ from .defaults import (
     TENANT_DATABASE_NAMING_PATTERNS,
     TENANT_DISCRIMINATOR_FIELDS,
 )
+from .sharding_profile import shard_properties
 from .utils import entity_property_names
 
 logger = logging.getLogger(__name__)
@@ -111,14 +112,11 @@ def _collection_to_entity_index(data: dict[str, Any]) -> dict[str, dict[str, Any
 def _shard_keys_for(entry: dict[str, Any]) -> list[str]:
     """Extract the shard-key list from a snapshot collection entry.
 
-    Returns an empty list when the entry has no usable
-    ``properties.shardKeys`` array. Tolerates the field being absent
-    (older snapshots) or wrong-typed without raising.
+    Returns an empty list when the entry has no usable shard-key array.
+    Tolerates the field being absent (older snapshots) or wrong-typed
+    without raising.
     """
-    props = entry.get("properties")
-    if not isinstance(props, dict):
-        return []
-    sk = props.get("shardKeys")
+    sk = shard_properties(entry).get("shardKeys")
     if not isinstance(sk, list):
         return []
     return [str(k) for k in sk if isinstance(k, str) and k and k != "_key"]

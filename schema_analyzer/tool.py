@@ -30,6 +30,7 @@ from .redaction import RedactionOptions
 from .sampling import Sampler
 from .snapshot import fingerprint_physical_schema, snapshot_physical_schema
 from .tool_contract_v1 import CONTRACT_VERSION, validate_request_v1, validate_response_v1
+from .utils import meta_get
 
 logger = logging.getLogger(__name__)
 
@@ -135,8 +136,8 @@ def _tooling_block(
     if analysis and isinstance(analysis, dict):
         md = analysis.get("metadata") if isinstance(analysis.get("metadata"), dict) else {}
         if isinstance(md, dict):
-            tooling["usedBaseline"] = bool(md.get("used_baseline"))
-            tooling["repairAttempts"] = int(md.get("repair_attempts") or 0)
+            tooling["usedBaseline"] = bool(meta_get(md, "usedBaseline", "used_baseline"))
+            tooling["repairAttempts"] = int(meta_get(md, "repairAttempts", "repair_attempts") or 0)
             if md.get("runId"):
                 tooling["runId"] = md["runId"]
             if md.get("physicalSchemaFingerprint"):
