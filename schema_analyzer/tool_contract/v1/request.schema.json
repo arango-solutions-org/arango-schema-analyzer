@@ -215,7 +215,7 @@
             "maskFieldValues": {
               "type": "boolean",
               "default": false,
-              "description": "Replace concrete values in sample_field_value_counts with opaque tokens, preserving field names, distinct-value counts, and frequencies."
+              "description": "Replace the values of type-like fields (value counts, type names, labels) with opaque tokens, preserving field names, distinct-value counts, and frequencies. Also masks every value a collection's validation rule or computed values state (enum, const, default, examples, patterns, limits, descriptions, the rule's message, expressions), keeping field names, types and required fields. Sampled documents keep their values; remove them with stripSamples."
             },
             "maskFieldNames": {
               "type": "boolean",

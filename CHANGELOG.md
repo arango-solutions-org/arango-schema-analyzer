@@ -37,6 +37,17 @@
     properties. When names were not changed, the output is the same. The conceptual name
     is still in `label`; code that used `attribute` as a key into
     `physicalMapping.entities[…].properties` should use `label`.
+- **`maskFieldValues` sent the values in a collection's validation rule to the model.** An
+  enum such as `["active", "banned"]` reached the prompt unmasked, as did the rule's
+  constants, defaults, examples, patterns, numeric limits, descriptions and error message,
+  and the expressions of computed values. They are now masked. Enum, constant, default and
+  example values get the same tokens as the value counts, so the model still sees that the
+  two match. Field names, types and required fields are kept, and a keyword the analyzer
+  does not know is withheld. `screen_field_values` had the same leak: when it picks a
+  field, that collection's rule and computed values are now masked too.
+  - **Past use of `maskFieldValues`:** if a collection has a validation rule or computed
+    values, assume what they state was sent to your provider.
+  - Sampled documents keep their values, as before; use `stripSamples` to remove them.
 - **The request schema says `input.snapshot` is deferred.** The field was accepted with no
   hint that no operation reads it. Its description, the contract README and PRD §4.7 now
   say so. Documentation only; the same requests are accepted.
