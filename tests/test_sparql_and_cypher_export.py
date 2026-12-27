@@ -8,6 +8,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 from schema_analyzer.exports import build_cypher_resolution_index, export_mapping
+from schema_analyzer.owl_export import export_conceptual_model_as_owl_turtle
 from schema_analyzer.tool import run_tool
 
 ANALYSIS = {
@@ -81,6 +82,36 @@ def test_sparql_export_datatype_properties():
     assert email["iri"].endswith("email")
     # carries the owning entity's physical resolution
     assert email["physical"]["collectionName"] == "users"
+
+
+def _renamed_property_analysis(spec):
+    return {
+        "conceptualSchema": {
+            "entities": [{"name": "User", "properties": [{"name": "fullName"}]}],
+            "relationships": [],
+            "properties": [],
+        },
+        "physicalMapping": {
+            "entities": {"User": {"style": "COLLECTION", "collectionName": "users", "properties": {"fullName": spec}}},
+            "relationships": {},
+        },
+    }
+
+
+def test_sparql_export_attribute_is_the_stored_field_of_a_renamed_property():
+    analysis = _renamed_property_analysis({"field": "full_name"})
+    (prop,) = export_mapping(analysis, target="sparql")["datatypeProperties"]
+    assert prop["attribute"] == "full_name"
+    # the vocabulary keeps the conceptual name
+    assert prop["label"] == prop["localName"] == "fullName"
+    # and the OWL export names the same stored field
+    assert ':fullName phys:attributeName "full_name" .' in export_conceptual_model_as_owl_turtle(analysis)
+
+
+def test_sparql_export_attribute_falls_back_to_the_property_name():
+    for spec in ({}, {"field": ""}, {"field": None}, {"path": ["name", "full"]}):
+        (prop,) = export_mapping(_renamed_property_analysis(spec), target="sparql")["datatypeProperties"]
+        assert prop["attribute"] == "fullName", spec
 
 
 def test_sparql_export_datatype_properties_repeat_across_entities():

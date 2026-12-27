@@ -203,7 +203,8 @@ positive examples, then anything checked and deliberately left alone.
   - `multitenancy.py` discriminator coverage counts edge collections and lets the last
     entity win; `fk_inference.existing_edge_relationships` never finds a pair;
     `provenance.py` overwrites `baseline` / `declared` with `llm`.
-  - Exports: JSON-LD keeps one superclass; SPARQL `attribute` is the conceptual name;
+  - Exports: JSON-LD keeps one superclass; SPARQL `attribute` was the conceptual name
+    (fixed by #140);
     FK mappings have no location there; `from_csi` drops valid time and source; CSI
     renames skip `tenantScope.tenantEntity`; Turtle breaks on a newline.
   Lower: a non-object request crashes `run_tool` / the CLI; CLI `--out` / `--pretty`

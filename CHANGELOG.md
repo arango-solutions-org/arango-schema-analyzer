@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Fixed
+- **The SPARQL export named the wrong field for a renamed property.**
+  `datatypeProperties[].attribute` held the property's conceptual name instead of the
+  document field it is stored in. For a field `full_name` that an LLM named `fullName`,
+  a transpiler reading `attribute` queried `fullName`, which no document has, and got no
+  values. It now holds `full_name`, the same field the OWL export writes as
+  `phys:attributeName`.
+  - **Who this affects:** readers of the `sparql` export whose analysis has renamed
+    properties. When names were not changed, the output is the same. The conceptual name
+    is still in `label`; code that used `attribute` as a key into
+    `physicalMapping.entities[…].properties` should use `label`.
 - **`maskFieldNames` no longer sends real field names to the model.** Names still
   reached the prompt through an index's `name`, `storedValues`, sort and (inverted)
   `fields`, through a collection's shard keys, validation schema and computed values,
