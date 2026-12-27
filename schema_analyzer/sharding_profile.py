@@ -68,36 +68,41 @@ CollectionKind = Literal[
 ]
 
 # Fields from ``col.properties()`` that carry shard topology, copied into each
-# collection's block. ``isSystem`` is not one: system collections are skipped.
-_SHARD_PROPERTY_KEYS = (
-    "numberOfShards",
-    "shardKeys",
-    "shardingStrategy",
-    "replicationFactor",
-    "writeConcern",
-    "minReplicationFactor",
-    "distributeShardsLike",
-    "smartGraphAttribute",
-    "isSmart",
-    "isDisjoint",
-    "isSatellite",
-)
+# collection's block: the server's name, which the block uses, and the name
+# python-arango gives it. python-arango drops the last three on a collection.
+_SHARD_PROPERTY_KEYS = {
+    "numberOfShards": "shard_count",
+    "shardKeys": "shard_fields",
+    "shardingStrategy": "sharding_strategy",
+    "replicationFactor": "replication_factor",
+    "writeConcern": "write_concern",
+    "minReplicationFactor": "min_replication_factor",
+    "distributeShardsLike": "shard_like",
+    "isSmart": "smart",
+    "smartGraphAttribute": "smart_graph_attribute",
+    "isDisjoint": "is_disjoint",
+    "isSatellite": "is_satellite",
+}
 
 
-def _get_props(collection_entry: dict[str, Any]) -> dict[str, Any]:
-    """Return the raw ``col.properties()`` sub-dict for a snapshot entry.
+def shard_properties(collection_entry: dict[str, Any]) -> dict[str, Any]:
+    """The shard topology of a snapshot entry, under the server's property names.
 
-    Snapshot entries store the raw python-arango response under the
-    ``properties`` key (see :func:`schema_analyzer.snapshot.snapshot_physical_schema`
-    Phase 1). Tolerates a missing / non-dict entry by returning an
-    empty dict so the caller doesn't have to.
+    Snapshot entries store ``col.properties()`` as python-arango returns it, which is not
+    how the server spells it (``shard_fields`` for ``shardKeys``). Both spellings are read;
+    absent and null properties are left out, and a missing or non-dict ``properties`` gives
+    an empty dict.
     """
     props = collection_entry.get("properties")
-    return props if isinstance(props, dict) else {}
+    if not isinstance(props, dict):
+        return {}
+    found = {key: props.get(key, props.get(renamed)) for key, renamed in _SHARD_PROPERTY_KEYS.items()}
+    found["isSystem"] = props.get("isSystem", props.get("system"))
+    return {key: value for key, value in found.items() if value is not None}
 
 
 def _classify_collection_kind(props: dict[str, Any]) -> CollectionKind:
-    """Classify one collection by its ``col.properties()`` dict.
+    """Classify one collection by its :func:`shard_properties`.
 
     Precedence matches the upstream PRD §6.2 bullet-3 rules:
 
@@ -165,14 +170,14 @@ def _build_collections_block(
         name = entry.get("name")
         if not isinstance(name, str) or not name:
             continue
-        props = _get_props(entry)
+        props = shard_properties(entry)
         kind = _classify_collection_kind(props)
         if kind == "system":
             continue
 
         block: dict[str, Any] = {"kind": kind}
         for key in _SHARD_PROPERTY_KEYS:
-            if key in props and props[key] is not None:
+            if key in props:
                 block[key] = props[key]
 
         graph_name = graph_by_collection.get(name)

@@ -1038,7 +1038,7 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
 `tests/test_relationship_type_merge.py:78` and `:93` (endpoints generalized, warning),
 `analyzer.py:617-627` (cached analysis that cannot be merged is ignored),
 `analyzer.py:861-866` (incremental prior that cannot be merged is re-analyzed),
-`incremental.py:133` (`revalidated_copy` merges the prior), `incremental.py:178`
+`incremental.py:134` (`revalidated_copy` merges the prior), `incremental.py:179`
 (`refresh_statistics` uses it), `tests/test_relationship_type_merge.py:385`, `:397`,
 `:431`, `:448` and `:456` (cached reuse, incremental, `refresh_statistics` refusal).
 
