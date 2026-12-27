@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.26.0 — 2026-12-26
+
+A minor release because one change can stop a running setup: the MCP server no longer
+serves over SSE or HTTP on a non-loopback address without `SCHEMA_ANALYZER_MCP_TOKEN`.
+A server in a container, which binds `0.0.0.0`, needs the token set before it upgrades.
+Two fixes come with it. Type fields that hold a list of labels (`labels: ["Device"]`) are
+now matched by their first label, where every such entity used to count 0. The `mcp`
+extra stays below mcp 2, which the server cannot run on. The `taxonomy` extra now needs
+`conceptual-taxonomy` 0.1.2, because 0.1.1 was removed from PyPI.
+
 ### Changed
 - **The `taxonomy` extra and the dev dependencies need `conceptual-taxonomy` 0.1.2.**
   0.1.1 was removed from PyPI, so `>=0.1.1` could only be met by a copy already
