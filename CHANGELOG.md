@@ -49,9 +49,17 @@
   bind keys carry the variable name so fragments can be combined as they are. They do not:
   the keys are fixed (`@collection`, `typeField`, …), so a transpiler has to rename them
   before combining two fragments. The guide also now covers `aliases`, `FOREIGN_KEY` and
-  `JOIN_TABLE`, property types, and where a renamed property's stored field is
-  (`physicalMapping`, not the SPARQL export's `attribute`). Documentation only; no output
-  changes.
+  `JOIN_TABLE`, and property types. Documentation only; no output changes.
+- **The SPARQL export named the wrong field for a renamed property.**
+  `datatypeProperties[].attribute` held the property's conceptual name instead of the
+  document field it is stored in. For a field `full_name` that an LLM named `fullName`,
+  a transpiler reading `attribute` queried `fullName`, which no document has, and got no
+  values. It now holds `full_name`, the same field the OWL export writes as
+  `phys:attributeName`.
+  - **Who this affects:** readers of the `sparql` export whose analysis has renamed
+    properties. When names were not changed, the output is the same. The conceptual name
+    is still in `label`; code that used `attribute` as a key into
+    `physicalMapping.entities[…].properties` should use `label`.
 
 ## 0.25.0 — 2026-12-25
 

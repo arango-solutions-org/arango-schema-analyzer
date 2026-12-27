@@ -886,7 +886,10 @@
               "localName": { "type": "string" },
               "label": { "type": "string" },
               "domain": { "type": "string" },
-              "attribute": { "type": "string" },
+              "attribute": {
+                "description": "The document field the value is stored in. It differs from `label` when the property was renamed. When `path` is present, read that instead.",
+                "type": "string"
+              },
               "path": {
                 "description": "Present when the value sits inside a nested object (issue #33): one name per level. Read it instead of `attribute`, whose dots would otherwise be taken as one literal name.",
                 "type": "array",
