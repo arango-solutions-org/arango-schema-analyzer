@@ -3,19 +3,6 @@
 ## Unreleased
 
 ### Fixed
-- **The SPARQL export named the wrong field for a renamed property.**
-  `datatypeProperties[].attribute` held the property's conceptual name instead of the
-  document field it is stored in. For a field `full_name` that an LLM named `fullName`,
-  a transpiler reading `attribute` queried `fullName`, which no document has, and got no
-  values. It now holds `full_name`, the same field the OWL export writes as
-  `phys:attributeName`.
-  - **Who this affects:** readers of the `sparql` export whose analysis has renamed
-    properties. When names were not changed, the output is the same. The conceptual name
-    is still in `label`; code that used `attribute` as a key into
-    `physicalMapping.entities[…].properties` should use `label`.
-- **The request schema says `input.snapshot` is deferred.** The field was accepted with no
-  hint that no operation reads it. Its description, the contract README and PRD §4.7 now
-  say so. Documentation only; the same requests are accepted.
 - **`maskFieldNames` no longer sends real field names to the model.** Names still
   reached the prompt through an index's `name`, `storedValues`, sort and (inverted)
   `fields`, through a collection's shard keys, validation schema and computed values,
@@ -36,11 +23,27 @@
   them as document collections.
 - **`run_tool` reports `tooling.usedBaseline` and `tooling.repairAttempts`.** They were
   always `false` and `0`, even when the LLM failed and the baseline was returned.
-
-**Cached analyses:** on a cluster the snapshot now carries the database's replication
-settings and a smart graph's attribute, so the fingerprint changes and the next run
-analyzes again. On a single server it does not change, so a cached analysis keeps its old
-`tenantScope` until the schema changes; clear the cache or pass `useCache: false`.
+- **Cached analyses:** on a cluster the snapshot now carries the database's replication
+  settings and a smart graph's attribute, so the fingerprint changes and the next run
+  analyzes again. On a single server it does not change, so a cached analysis keeps its old
+  `tenantScope` until the schema changes; clear the cache or pass `useCache: false`.
+- **The SPARQL export named the wrong field for a renamed property.**
+  `datatypeProperties[].attribute` held the property's conceptual name instead of the
+  document field it is stored in. For a field `full_name` that an LLM named `fullName`,
+  a transpiler reading `attribute` queried `fullName`, which no document has, and got no
+  values. It now holds `full_name`, the same field the OWL export writes as
+  `phys:attributeName`.
+  - **Who this affects:** readers of the `sparql` export whose analysis has renamed
+    properties. When names were not changed, the output is the same. The conceptual name
+    is still in `label`; code that used `attribute` as a key into
+    `physicalMapping.entities[…].properties` should use `label`.
+- **The request schema says `input.snapshot` is deferred.** The field was accepted with no
+  hint that no operation reads it. Its description, the contract README and PRD §4.7 now
+  say so. Documentation only; the same requests are accepted.
+- **`scripts/publish.sh` could upload code to PyPI that is in no public repository.** It
+  never looked at Git. It now refuses a PyPI upload unless the commit is on the default
+  branch of the repository the PyPI page links to, that repository can be read without
+  signing in, and nothing is uncommitted. `--check` and `--test` are unchanged.
 
 ## 0.26.0 — 2026-12-26
 
@@ -75,10 +78,6 @@ extra stays below mcp 2, which the server cannot run on. The `taxonomy` extra no
   it out of `mcp.server.fastmcp`. `arangodb-schema-analyzer-mcp` printed "requires the
   'mcp' package" and exited, although the package was installed. The extra is now
   `mcp>=1.2.0,<2`.
-- **`scripts/publish.sh` could upload code to PyPI that is in no public repository.** It
-  never looked at Git. It now refuses a PyPI upload unless the commit is on the default
-  branch of the repository the PyPI page links to, that repository can be read without
-  signing in, and nothing is uncommitted. `--check` and `--test` are unchanged.
 - **Entities and relationships whose type field holds a list of labels were counted as
   0 and matched nothing.** For nodes stored as `labels: ["Device"]`, the default
   mapping compared the whole list with `"Device"`, which is never true. Every entity
