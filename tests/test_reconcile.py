@@ -14,10 +14,14 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from schema_analyzer.analyzer import AgenticSchemaAnalyzer
+from schema_analyzer.enrichment import _apply_reconciliation
 from schema_analyzer.reconcile import (
     collections_referenced_by_mapping,
     reconcile_physical_mapping,
+    strip_unknown_collection_names,
 )
 
 # ── collections_referenced_by_mapping ────────────────────────────────────
@@ -340,3 +344,117 @@ def test_no_llm_provider_path_does_not_attach_reconciliation() -> None:
 
     assert res.metadata.reconciliation is None
     assert res.metadata.used_baseline is True
+
+
+# ── name clashes, unplaced entries, endpoints, strategy ──────────────────
+
+
+def _mapping(entities: dict, relationships: dict | None = None) -> dict:
+    return {
+        "conceptualSchema": {
+            "entities": [{"name": n} for n in entities],
+            "relationships": [{"type": t, "fromEntity": "X", "toEntity": "X"} for t in relationships or {}],
+        },
+        "physicalMapping": {"entities": dict(entities), "relationships": dict(relationships or {})},
+    }
+
+
+def test_an_entity_name_clash_is_reported_not_claimed_as_backfilled() -> None:
+    snapshot = _minimal_snapshot(_doc_col("staff"), _doc_col("users", inferred_entity_type="User"), _doc_col("logs"))
+    data = _mapping({"User": {"style": "COLLECTION", "collectionName": "staff"}})
+    warnings: list[str] = []
+    _apply_reconciliation(data, snapshot, warnings)
+
+    summary = data["metadata"]["reconciliation"]
+    assert summary["backfilled_collections"] == ["logs"]
+    assert summary["unmapped_collections"] == ["users"]
+    assert data["physicalMapping"]["entities"]["User"]["collectionName"] == "staff"
+    assert any("not mapped: users" in w for w in warnings)
+
+
+def test_an_entry_whose_collection_was_stripped_is_filled_in() -> None:
+    snapshot = _minimal_snapshot(_doc_col("users", inferred_entity_type="User"))
+    data = _mapping({"User": {"style": "COLLECTION", "collectionName": "no_such_collection"}})
+    strip_unknown_collection_names(data, snapshot)
+    summary = reconcile_physical_mapping(data, snapshot)
+    assert summary is not None and summary["backfilled_collections"] == ["users"]
+    assert data["physicalMapping"]["entities"]["User"]["collectionName"] == "users"
+    assert [e["name"] for e in data["conceptualSchema"]["entities"]] == ["User"]
+
+
+def test_a_union_entry_is_not_taken_for_one_missing_its_collection() -> None:
+    snapshot = _minimal_snapshot(_doc_col("users", inferred_entity_type="User"))
+    union = {"style": "UNION", "members": ["Admin", "Guest"]}
+    data = _mapping({"User": union})
+    summary = reconcile_physical_mapping(data, snapshot)
+    assert summary is not None and summary["unmapped_collections"] == ["users"]
+    assert data["physicalMapping"]["entities"]["User"] == union
+
+
+def test_a_relationship_type_clash_is_backfilled_under_a_qualified_type() -> None:
+    snapshot = _minimal_snapshot(_edge_col("rates"), _edge_col("likes", inferred_relationship_type="LIKES"))
+    data = _mapping({}, {"LIKES": {"style": "DEDICATED_COLLECTION", "edgeCollectionName": "rates"}})
+    summary = reconcile_physical_mapping(data, snapshot)
+    assert summary is not None and summary["backfilled_collections"] == ["likes"]
+    rels = data["physicalMapping"]["relationships"]
+    assert {t: r["edgeCollectionName"] for t, r in rels.items()} == {"LIKES": "rates", "LIKES_VIA_LIKES": "likes"}
+    assert [r["type"] for r in data["conceptualSchema"]["relationships"]] == ["LIKES", "LIKES_VIA_LIKES"]
+
+
+def test_a_backfilled_relationship_points_at_the_models_entity_names() -> None:
+    edge = _edge_col("follows")
+    edge["edge_endpoints"] = {"from_collections": ["users"], "to_collections": ["pages"]}
+    snapshot = _minimal_snapshot(_doc_col("users"), _doc_col("pages"), edge)
+    data = _mapping({"Person": {"style": "COLLECTION", "collectionName": "users"}})  # pages is backfilled too
+    reconcile_physical_mapping(data, snapshot)
+    (rel,) = data["conceptualSchema"]["relationships"]
+    names = {e["name"] for e in data["conceptualSchema"]["entities"]}
+    assert rel["fromEntity"] == "Person"
+    assert {rel["fromEntity"], rel["toEntity"]} <= names
+
+
+def test_an_endpoint_the_model_split_differently_is_left_unresolved() -> None:
+    edge = _edge_col("follows")
+    edge["edge_endpoints"] = {"from_collections": ["users"], "to_collections": ["users"]}
+    label = {"style": "LABEL", "collectionName": "users", "typeField": "kind"}
+    data = _mapping({"Admin": {**label, "typeValue": "admin"}, "Guest": {**label, "typeValue": "guest"}})
+    reconcile_physical_mapping(data, _minimal_snapshot(_doc_col("users"), edge))
+    (rel,) = data["conceptualSchema"]["relationships"]
+    assert (rel["fromEntity"], rel["toEntity"]) == ("Any", "Any")
+
+
+def test_an_endpoint_in_a_collection_the_model_left_whole_is_that_entity() -> None:
+    users = _doc_col("users")
+    users["candidate_type_fields"] = ["type"]
+    users["sample_field_value_counts"] = {"type": [{"value": "Admin", "count": 4}, {"value": "Guest", "count": 6}]}
+    edge = _edge_col("follows")
+    edge["candidate_type_fields"] = ["relation"]
+    edge["sample_field_value_counts"] = {"relation": [{"value": "FOLLOWS", "count": 5}, {"value": "MUTES", "count": 2}]}
+    ends = {"from_entity_types": ["Admin"], "to_entity_types": ["Guest"]}
+    edge["edge_endpoints"] = {"entity_types_by_relation": {"FOLLOWS": ends, "MUTES": ends}}
+    data = _mapping({"Person": {"style": "COLLECTION", "collectionName": "users"}})
+    reconcile_physical_mapping(data, _minimal_snapshot(users, edge))
+    rels = data["conceptualSchema"]["relationships"]
+    assert {(r["type"], r["fromEntity"], r["toEntity"]) for r in rels} == {
+        ("FOLLOWS", "Person", "Person"),
+        ("MUTES", "Person", "Person"),
+    }
+
+
+@pytest.mark.parametrize(("strategy", "style"), [("auto", "LABEL"), ("labels", "LABELS")])
+def test_a_backfill_follows_the_entity_strategy(monkeypatch, strategy: str, style: str) -> None:
+    import schema_analyzer.analyzer as analyzer_mod
+
+    nodes = _doc_col("nodes")
+    nodes["candidate_type_fields"] = ["labels"]
+    nodes["sample_field_value_counts"] = {"labels": [{"value": "Device", "count": 6}, {"value": "Port", "count": 4}]}
+    nodes["label_cooccurrence"] = {"labels": {"Device": {"Managed": 3}}}
+    snapshot = _minimal_snapshot(*(_doc_col(f"col_{i:02d}") for i in range(7)), nodes)
+    provider = _FakeProvider(_llm_payload_with_seven_of_ten())
+    monkeypatch.setattr(analyzer_mod, "create_provider", lambda name, *, api_key: provider)
+    res = AgenticSchemaAnalyzer(llm_provider="openai", api_key="k", model="m").analyze_physical_schema(
+        _FakeDBWithTenCollections(), use_cache=False, entity_strategy=strategy, _snapshot=snapshot
+    )
+    assert res.metadata.reconciliation["backfilled_collections"] == ["nodes"]
+    entities = res.physical_mapping["entities"]
+    assert {n: entities[n]["style"] for n in ("Device", "Port")} == {"Device": style, "Port": style}

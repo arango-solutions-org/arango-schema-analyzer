@@ -974,7 +974,7 @@ class AgenticSchemaAnalyzer:
             if prep.field_name_map:
                 data = unmask_field_names(data, prep.field_name_map)
             _apply_collection_name_allowlist(data, prep.snapshot, warnings)
-            _apply_reconciliation(data, prep.snapshot, warnings)
+            _apply_reconciliation(data, prep.snapshot, warnings, multi_label=prep.entity_strategy == "labels")
             # Here too, so rows that cannot be merged fall back to the baseline like any
             # unusable answer; _schema_json's later pass is then a no-op.
             _merge_repeated_relationship_types(data)
