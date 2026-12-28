@@ -28,6 +28,7 @@ import copy
 import json
 import re
 from collections import Counter
+from collections.abc import Callable
 from typing import Any, cast
 from urllib.parse import quote
 
@@ -229,7 +230,7 @@ def _to_csi(
     for field, value in supplied.items():
         if value is None:
             continue
-        if not isinstance(value, str) or not _MAPPING_ID_RE.match(value.rstrip("/")):
+        if not isinstance(value, str) or not _MAPPING_ID_RE.fullmatch(value.rstrip("/")):
             raise SchemaAnalyzerError(
                 f"{field} must be an absolute http(s) URI without query or fragment: {value!r}",
                 code="INVALID_REQUEST",
@@ -283,7 +284,14 @@ def _to_csi(
     doc = _settle_property_mappings(doc, metadata if isinstance(metadata, dict) else {})
     reserved: frozenset[str] | None = None
     if previous is not None:
-        doc = _carry_declared_datatypes(doc, previous, previous_field)
+        from .naming import lower_camel
+
+        doc = _carry_declared_datatypes(
+            doc,
+            previous,
+            previous_field,
+            (lambda name: lower_camel(name, property_overrides)) if owl_naming else (lambda name: name),
+        )
         if publisher_uri:
             from .id_carry import carry_mapping_ids
 
@@ -312,8 +320,14 @@ def _to_csi(
     return doc
 
 
-def _declared_datatypes(previous: dict[str, Any], field: str) -> dict[tuple[str, str, str], str]:
-    """``(kind, owner, property) → datatype`` for every ``"declared"`` datatype in *previous*."""
+def _declared_datatypes(
+    previous: dict[str, Any], field: str, relationship_property: Callable[[str], str]
+) -> dict[tuple[str, str, str], str]:
+    """``(kind, owner, property) → datatype`` for every ``"declared"`` datatype in *previous*.
+
+    Releases before OWL naming reached relationship properties published them under their
+    stored names, so those are also found under the name *relationship_property* gives them.
+    """
     model = previous.get("conceptualModel") if isinstance(previous, dict) else None
     if not isinstance(model, dict):
         raise SchemaAnalyzerError(f"{field} must be a CSI document with a conceptualModel", code="INVALID_REQUEST")
@@ -329,16 +343,21 @@ def _declared_datatypes(previous: dict[str, Any], field: str) -> dict[tuple[str,
                     and isinstance(prop.get("datatype"), str)
                 ):
                     out[(kind, str(element.get(key)), str(prop.get("name")))] = prop["datatype"]
+    for (kind, owner, name), datatype in list(out.items()):
+        if kind == "relationships":
+            out.setdefault((kind, owner, relationship_property(name)), datatype)
     return out
 
 
-def _carry_declared_datatypes(doc: dict[str, Any], previous: dict[str, Any], field: str) -> dict[str, Any]:
+def _carry_declared_datatypes(
+    doc: dict[str, Any], previous: dict[str, Any], field: str, relationship_property: Callable[[str], str]
+) -> dict[str, Any]:
     """Keep the datatypes a person declared in the last published document (issue #86).
 
     A declared datatype replaces the sampled one; a sample that supports a different
     datatype is reported in ``provenance.datatypeConflicts``, never resolved silently.
     """
-    declared = _declared_datatypes(previous, field)
+    declared = _declared_datatypes(previous, field, relationship_property)
     if not declared:
         return doc
     doc = copy.deepcopy(doc)

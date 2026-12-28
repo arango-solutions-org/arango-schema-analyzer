@@ -345,55 +345,8 @@ def apply_owl_naming(
         if isinstance(ent.get("labels"), list):
             ent["labels"] = [entity_renames.get(lb, lb) if lb == old else lb for lb in ent["labels"]]
 
-        # Rename conceptual property names, remembering physical fields.
-        prop_renames: dict[str, str] = {}
-        for prop in ent.get("properties") or []:
-            if not isinstance(prop, dict) or not isinstance(prop.get("name"), str):
-                continue
-            p_old = prop["name"]
-            p_new = lower_camel(p_old, property_overrides)
-            prop_renames[p_old] = p_new
-            prop["name"] = p_new
-        _refuse_clashes(f"property names on {new!r}", prop_renames, "property_overrides", option_text)
-
-        # Mirror into the physical mapping: key rename + property map.
         spec = phys_entities.get(old)
-        if isinstance(spec, dict):
-            prop_map = spec.get("properties")
-            if not isinstance(prop_map, dict):
-                prop_map = {}
-            # A mapped property with no conceptual one keeps its key; a rename onto it would drop it.
-            _refuse_clashes(
-                f"mapped property names on {new!r}",
-                {k: prop_renames.get(k, k) for k in prop_map},
-                "property_overrides",
-                option_text,
-            )
-            new_prop_map: dict[str, Any] = {}
-            for p_old, p_new in prop_renames.items():
-                entry = prop_map.get(p_old) or prop_map.get(p_new) or {}
-                if not isinstance(entry, dict):
-                    entry = {}
-                # A nested value already names its location with ``path``; adding
-                # ``field`` too would make the mapping invalid (never both, CSI 1.1).
-                if "path" not in entry:
-                    entry.setdefault("field", p_old)
-                new_prop_map[p_new] = entry
-            # Preserve any pre-existing mapped properties we didn't rename.
-            for k, v in prop_map.items():
-                if k not in prop_renames and k not in new_prop_map:
-                    new_prop_map[k] = v
-            if new_prop_map:
-                spec["properties"] = new_prop_map
-            # Mapping ids (issue #42) are keyed like ``properties``; follow the rename.
-            prop_ids = spec.get("propertyIds")
-            if isinstance(prop_ids, dict):
-                spec["propertyIds"] = {prop_renames.get(k, k): v for k, v in prop_ids.items()}
-            # So do column references; the column's own name is the physical one and stays.
-            columns = spec.get("columns")
-            for column in columns if isinstance(columns, list) else []:
-                if isinstance(column, dict) and isinstance(column.get("property"), str):
-                    column["property"] = prop_renames.get(column["property"], column["property"])
+        _rename_properties(ent, spec if isinstance(spec, dict) else None, new, property_overrides, option_text)
 
     _refuse_clashes("entity names", entity_renames, "entity_overrides", option_text)
     # Physical-mapping entity keys follow the conceptual rename; the physical
@@ -403,7 +356,8 @@ def apply_owl_naming(
         _refuse_clashes("mapped entity names", phys_renames, "entity_overrides", option_text)
         physical["entities"] = {phys_renames[name]: spec for name, spec in phys_entities.items()}
 
-    # Relationships: lowerCamel the type; keys in the physical map follow.
+    # Relationships: lowerCamel the type and property names; keys in the physical map follow.
+    phys_rels = physical.get("relationships")
     rel_renames: dict[str, str] = {}
     for rel in conceptual.get("relationships") or []:
         if not isinstance(rel, dict):
@@ -413,12 +367,20 @@ def apply_owl_naming(
             new = lower_camel(rtype, property_overrides)
             rel_renames[rtype] = new
             rel["type"] = new
+            spec = phys_rels.get(rtype) if isinstance(phys_rels, dict) else None
+            _rename_properties(
+                rel,
+                spec if isinstance(spec, dict) else None,
+                new,
+                property_overrides,
+                option_text,
+                only_renamed=True,
+            )
         for endpoint in ("fromEntity", "toEntity"):
             val = rel.get(endpoint)
             if isinstance(val, str) and val in entity_renames:
                 rel[endpoint] = entity_renames[val]
     _refuse_clashes("relationship names", rel_renames, "property_overrides", option_text)
-    phys_rels = physical.get("relationships")
     if isinstance(phys_rels, dict) and rel_renames:
         rel_keys: dict[str, str] = {name: rel_renames.get(name, str(name)) for name in phys_rels}
         _refuse_clashes("mapped relationship names", rel_keys, "property_overrides", option_text)
@@ -441,6 +403,71 @@ def apply_owl_naming(
                 abstract[key] = [entity_renames.get(n, n) if isinstance(n, str) else n for n in names]
 
     return doc
+
+
+def _rename_properties(
+    owner: dict[str, Any],
+    spec: dict[str, Any] | None,
+    owner_name: str,
+    overrides: dict[str, str] | None,
+    option_text: dict[str, str],
+    *,
+    only_renamed: bool = False,
+) -> None:
+    """lowerCamel the property names of one conceptual entity or relationship, in place.
+
+    *spec* is its physical mapping: the ``properties`` keys, ``propertyIds`` keys and
+    ``columns[].property`` references follow, and the stored attribute is recorded as
+    ``field``. With ``only_renamed`` a property that keeps its name and has no mapping
+    entry is not given one.
+    """
+    renames: dict[str, str] = {}
+    for prop in owner.get("properties") or []:
+        if not isinstance(prop, dict) or not isinstance(prop.get("name"), str):
+            continue
+        old = prop["name"]
+        renames[old] = prop["name"] = lower_camel(old, overrides)
+    _refuse_clashes(f"property names on {owner_name!r}", renames, "property_overrides", option_text)
+    if spec is None:
+        return
+
+    prop_map = spec.get("properties")
+    if not isinstance(prop_map, dict):
+        prop_map = {}
+    # A mapped property with no conceptual one keeps its key; a rename onto it would drop it.
+    _refuse_clashes(
+        f"mapped property names on {owner_name!r}",
+        {k: renames.get(k, k) for k in prop_map},
+        "property_overrides",
+        option_text,
+    )
+    new_prop_map: dict[str, Any] = {}
+    for old, new in renames.items():
+        if only_renamed and old == new and old not in prop_map:
+            continue
+        entry = prop_map.get(old) or prop_map.get(new) or {}
+        if not isinstance(entry, dict):
+            entry = {}
+        # A nested value already names its location with ``path``; adding
+        # ``field`` too would make the mapping invalid (never both, CSI 1.1).
+        if "path" not in entry:
+            entry.setdefault("field", old)
+        new_prop_map[new] = entry
+    # Preserve any pre-existing mapped properties we didn't rename.
+    for k, v in prop_map.items():
+        if k not in renames and k not in new_prop_map:
+            new_prop_map[k] = v
+    if new_prop_map:
+        spec["properties"] = new_prop_map
+    # Mapping ids (issue #42) are keyed like ``properties``; follow the rename.
+    prop_ids = spec.get("propertyIds")
+    if isinstance(prop_ids, dict):
+        spec["propertyIds"] = {renames.get(k, k): v for k, v in prop_ids.items()}
+    # So do column references; the column's own name is the physical one and stays.
+    columns = spec.get("columns")
+    for column in columns if isinstance(columns, list) else []:
+        if isinstance(column, dict) and isinstance(column.get("property"), str):
+            column["property"] = renames.get(column["property"], column["property"])
 
 
 PYTHON_OPTION_NAMES = {
@@ -482,16 +509,23 @@ def naming_issues(csi: dict[str, Any]) -> list[str]:
         name = ent.get("name")
         if isinstance(name, str) and not _ENTITY_RE.fullmatch(name):
             issues.append(f"entity {name!r} violates CC-12 naming (expected singular PascalCase, e.g. 'UsageMetric')")
-        for prop in ent.get("properties") or []:
-            if not isinstance(prop, dict):
-                continue
-            p = prop.get("name")
-            if isinstance(p, str) and not p.startswith("_") and not _PROPERTY_RE.fullmatch(p):
-                issues.append(f"property {name}.{p!r} violates CC-12 naming (expected lowerCamel, e.g. 'accountId')")
+        issues.extend(_property_naming_issues(ent, name))
     for rel in conceptual.get("relationships") or []:
         if not isinstance(rel, dict):
             continue
         rtype = rel.get("type")
         if isinstance(rtype, str) and not _PROPERTY_RE.fullmatch(rtype):
             issues.append(f"relationship {rtype!r} violates CC-12 naming (expected lowerCamel, e.g. 'hasPart')")
+        issues.extend(_property_naming_issues(rel, rtype))
     return issues
+
+
+def _property_naming_issues(owner: dict[str, Any], owner_name: Any) -> list[str]:
+    return [
+        f"property {owner_name}.{p!r} violates CC-12 naming (expected lowerCamel, e.g. 'accountId')"
+        for prop in owner.get("properties") or []
+        if isinstance(prop, dict)
+        and isinstance(p := prop.get("name"), str)
+        and not p.startswith("_")
+        and not _PROPERTY_RE.fullmatch(p)
+    ]

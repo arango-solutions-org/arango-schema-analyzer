@@ -160,7 +160,6 @@ def test_a_renamed_property_carries_its_column_reference():
 
 
 def test_a_relationship_reference_stays_in_step_with_its_properties():
-    # Naming renames the relationship type, not its property keys; the reference keeps naming one.
     doc = to_csi(_analysis())
     placed = doc["arangoPhysicalMapping"]["relationships"]["placed"]
     assert _columns(doc, "relationships", "placed")[0]["property"] in placed["properties"]
