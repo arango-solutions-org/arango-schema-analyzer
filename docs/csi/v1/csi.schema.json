@@ -20,6 +20,13 @@
                     "properties": { "additionalProperties": { "not": { "required": ["path"] } } }
                   }
                 }
+              },
+              "relationships": {
+                "additionalProperties": {
+                  "properties": {
+                    "properties": { "additionalProperties": { "not": { "type": "object", "required": ["path"] } } }
+                  }
+                }
               }
             }
           }
@@ -230,7 +237,7 @@
     "MappingId": {
       "description": "A publisher-minted mapping identity: an absolute http(s) URI without query or fragment.",
       "type": "string",
-      "pattern": "^https?://[^\\s?#]+$"
+      "pattern": "^https?://[^\\s?#]+$(?!\\n)"
     },
     "PropertyIds": {
       "description": "Property name -> mapping identity of that property's mapping. Its keys are exactly those of the sibling `properties`; kept beside it because a property mapping is strict.",
@@ -271,7 +278,7 @@
           "minItems": 1,
           "items": {
             "type": "string",
-            "pattern": "^[^\\x00-\\x1f`\\\\]{1,256}$",
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f`\\\\]{1,256}$(?!\\n)",
             "description": "One attribute name: 1-256 characters, no control character, backtick or backslash. It may contain a dot; it is still one level."
           }
         },
