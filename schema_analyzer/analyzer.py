@@ -207,6 +207,18 @@ def _is_cached_fallback(cached: dict[str, Any]) -> bool:
     return bool(md.get("used_baseline") or md.get("usedBaseline"))
 
 
+def _kept_sample_count(snapshot: dict[str, Any]) -> int:
+    """The most sample documents any collection in ``snapshot`` carries; 0 when none were kept."""
+    return max(
+        (
+            len(col.get("sample_documents") or col.get("sample_edges") or [])
+            for col in snapshot.get("collections") or []
+            if isinstance(col, dict)
+        ),
+        default=0,
+    )
+
+
 def _infer_baseline(snapshot: dict[str, Any], entity_strategy: str) -> dict[str, Any]:
     """Deterministic baseline inference under the requested entity modeling strategy."""
     return infer_baseline_from_snapshot(
@@ -437,13 +449,18 @@ class AgenticSchemaAnalyzer:
     def _effective_system_prompt(self) -> str:
         return self.system_prompt if self.system_prompt else _default_system_prompt()
 
-    def _options_cache_segment(self, entity_strategy: str) -> str | None:
+    def _options_cache_segment(self, entity_strategy: str, kept_samples: int = 0) -> str | None:
         """The analysis options that change a result, for the cache key.
 
         Without them a cached ``auto`` analysis was served for an
         ``entity_strategy="collection"`` request, and a cached plain analysis for one
         asking for foreign keys or a taxonomy. Only options set away from their default
         are recorded, so an analysis with every option at its default keeps its key.
+
+        ``kept_samples`` is the most sample documents any collection in the snapshot
+        carries. The fingerprint leaves samples out, but tenancy detection, foreign-key
+        inference and the prompt read them. ``review_threshold`` is not here: a cache hit
+        applies the caller's own threshold (:meth:`_review_required`).
         """
         redaction = self.redaction if self.redaction is not None and self.redaction.active else None
         screen = redaction.screen_field_values if redaction is not None else None
@@ -455,6 +472,7 @@ class AgenticSchemaAnalyzer:
             "discoverTaxonomy": self.discover_taxonomy or None,
             "measureKeyContainment": self.measure_key_containment or None,
             "measureDenormalization": self.measure_denormalization or None,
+            "keptSamples": kept_samples or None,
             "goldReference": self.gold_reference or None,
             "domainContext": self.domain_context or None,
             "redaction": None
@@ -471,6 +489,9 @@ class AgenticSchemaAnalyzer:
         if not present:
             return None
         return json.dumps(present, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+    def _review_required(self, confidence: float) -> bool:
+        return confidence < self.review_threshold
 
     def _repair_limit(self) -> int:
         return self.max_repair_attempts if self.max_repair_attempts is not None else MAX_REPAIR_ATTEMPTS
@@ -596,7 +617,7 @@ class AgenticSchemaAnalyzer:
         cache_storage_key = analysis_cache_storage_key(
             fingerprint,
             llm_cache_segment=llm_segment,
-            options_segment=self._options_cache_segment(entity_strategy),
+            options_segment=self._options_cache_segment(entity_strategy, _kept_sample_count(snapshot)),
         )
 
         if use_cache and self.cache is not None:
@@ -632,6 +653,10 @@ class AgenticSchemaAnalyzer:
                     physical_fingerprint=fingerprint,
                     cache_hit=True,
                 )
+                # The threshold decides a flag, not the analysis, so it is applied here rather
+                # than keyed: another threshold must not cost another model call. A baseline
+                # is always up for review.
+                stamped.review_required = stamped.used_baseline or self._review_required(stamped.confidence)
                 return AnalysisResult(
                     conceptual_schema=parsed.conceptual_schema,
                     physical_mapping=parsed.physical_mapping,
@@ -1132,7 +1157,7 @@ class AgenticSchemaAnalyzer:
             reported = md.get("confidence")
             confidence = float(reported) if isinstance(reported, (int, float)) else _compute_confidence(warnings)
         confidence = max(0.0, min(1.0, confidence))
-        review_required = confidence < self.review_threshold or bool(errors)
+        review_required = self._review_required(confidence) or bool(errors)
 
         # Relational-pattern and taxonomy enrichment run here because this is where the
         # baseline and LLM paths converge: both produce `data`, and both should gain the

@@ -19,6 +19,7 @@ import schema_analyzer.analyzer as analyzer_mod
 import schema_analyzer.tool as tool_mod
 from schema_analyzer.analyzer import AgenticSchemaAnalyzer, _build_prompt
 from schema_analyzer.baseline import infer_baseline_from_snapshot
+from schema_analyzer.cache import FilesystemCache
 from schema_analyzer.incremental import refresh_statistics
 from schema_analyzer.redaction import RedactionOptions, build_field_name_map, redact_snapshot_for_egress
 from schema_analyzer.snapshot import snapshot_physical_schema
@@ -266,3 +267,79 @@ def test_masking_keeps_the_index_facts_the_model_uses():
         {"type": "inverted", "fields": [names["zz_c"]]},
         {"type": "persistent", "fields": [names["zz_a.zz_b"]]},
     ]
+
+
+# ── Options a cached result depends on ────────────────────────────────────
+
+
+class _FixedProvider:
+    """Answers every prompt with ``payload`` and counts the calls."""
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self.payload, self.calls = payload, 0
+
+    def generate(self, **_: Any) -> Any:
+        self.calls += 1
+        return type("Response", (), {"text": json.dumps(self.payload)})()
+
+
+def _llm_answer(entities: dict[str, str], confidence: float = 0.7) -> dict[str, Any]:
+    return {
+        "conceptualSchema": {
+            "entities": [{"name": n, "labels": [n], "properties": []} for n in entities],
+            "relationships": [],
+            "properties": [],
+        },
+        "physicalMapping": {
+            "entities": {n: {"style": "COLLECTION", "collectionName": c} for n, c in entities.items()},
+            "relationships": {},
+        },
+        "metadata": {
+            "confidence": confidence,
+            "timestamp": "2026-01-01T00:00:00Z",
+            "analyzedCollectionCounts": {"documentCollections": len(entities), "edgeCollections": 0},
+            "detectedPatterns": [],
+        },
+    }
+
+
+def test_a_cached_answer_is_gated_by_the_callers_own_review_threshold(monkeypatch, tmp_path):
+    provider = _FixedProvider(_llm_answer({"Order": "orders"}))
+    monkeypatch.setattr(analyzer_mod, "create_provider", lambda *_, **__: provider)
+
+    def run(threshold: float) -> Any:
+        analyzer = AgenticSchemaAnalyzer(
+            llm_provider="openai", api_key="k", model="m", cache=FilesystemCache(tmp_path), review_threshold=threshold
+        )
+        return analyzer.analyze_physical_schema(_DB([_collection("orders")])).metadata
+
+    assert run(0.6).review_required is False
+    assert run(0.9).review_required is True
+    assert run(0.6).review_required is False
+    assert provider.calls == 1  # the threshold is no reason to ask the model again
+
+
+def test_a_cached_baseline_stays_up_for_review(tmp_path):
+    analyzer = AgenticSchemaAnalyzer(cache=FilesystemCache(tmp_path), review_threshold=0.0)
+    runs = [analyzer.analyze_physical_schema(_DB([_collection("orders")])).metadata for _ in range(2)]
+    assert [m.cache_hit for m in runs] == [False, True]
+    assert [m.review_required for m in runs] == [True, True]
+
+
+def test_an_analysis_that_kept_samples_is_not_served_to_one_that_did_not(tmp_path):
+    analyzer = AgenticSchemaAnalyzer(cache=FilesystemCache(tmp_path))
+
+    def run(samples: list[dict[str, Any]] | None) -> Any:
+        snapshot = snapshot_physical_schema(_DB([_collection("orders")]))
+        orders = next(c for c in snapshot["collections"] if c["name"] == "orders")
+        orders["observed_fields"] = {"fields": ["tenantId"]}
+        if samples is not None:
+            orders["sample_documents"] = samples
+        return analyzer.analyze_physical_schema(_DB([_collection("orders")]), _snapshot=snapshot).metadata
+
+    kept = run([{"tenantId": "acme"}, {"tenantId": "globex"}])
+    assert kept.multitenancy["tenantKeyCollections"][0]["sampleValues"] == ["acme", "globex"]
+    plain = run(None)
+    assert plain.cache_hit is False
+    assert "sampleValues" not in plain.multitenancy["tenantKeyCollections"][0]
+    assert run([{"tenantId": "acme"}, {"tenantId": "globex"}]).cache_hit is True
