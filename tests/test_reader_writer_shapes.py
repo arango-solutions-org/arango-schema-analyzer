@@ -343,3 +343,26 @@ def test_an_analysis_that_kept_samples_is_not_served_to_one_that_did_not(tmp_pat
     assert plain.cache_hit is False
     assert "sampleValues" not in plain.multitenancy["tenantKeyCollections"][0]
     assert run([{"tenantId": "acme"}, {"tenantId": "globex"}]).cache_hit is True
+
+
+# ── Source tags on an LLM run ─────────────────────────────────────────────
+
+
+def test_what_the_passes_after_the_model_add_is_not_tagged_llm(monkeypatch):
+    provider = _FixedProvider(_llm_answer({"Order": "orders", "Customer": "customers", "Region": "regions"}))
+    monkeypatch.setattr(analyzer_mod, "create_provider", lambda *_, **__: provider)
+    monkeypatch.setattr("schema_analyzer.declared_references.aql_containment", lambda _db: lambda _ref: (3, 3))
+    db = _DB([_collection(n) for n in ("orders", "customers", "regions")])
+    snapshot = snapshot_physical_schema(db)
+    orders = next(c for c in snapshot["collections"] if c["name"] == "orders")
+    orders["observed_fields"] = {"fields": ["customer_id", "area"]}
+    declared = {"references": [{"fromCollection": "orders", "attribute": "area", "toCollection": "regions"}]}
+    result = AgenticSchemaAnalyzer(
+        llm_provider="openai", api_key="k", model="m", detect_foreign_keys=True, declared_references=declared
+    ).analyze_physical_schema(db, use_cache=False, _snapshot=snapshot)
+
+    methods = {t: r["method"] for t, r in result.physical_mapping["relationships"].items()}
+    assert len(methods) == 2 and "declared" in methods.values()
+    assert {r["source"] for r in result.physical_mapping["relationships"].values()} == {"baseline"}
+    assert {r["source"] for r in result.conceptual_schema["relationships"]} == {"baseline"}
+    assert {e["source"] for e in result.physical_mapping["entities"].values()} == {"llm"}

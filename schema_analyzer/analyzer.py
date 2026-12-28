@@ -64,6 +64,7 @@ from .incremental import (
 )
 from .mapping import PhysicalMapping
 from .provenance import (
+    annotate_enrichment_provenance,
     annotate_provenance,
     carry_forward_first_seen,
     compute_valid_time,
@@ -1159,6 +1160,10 @@ class AgenticSchemaAnalyzer:
         confidence = max(0.0, min(1.0, confidence))
         review_required = self._review_required(confidence) or bool(errors)
 
+        # Before the passes below, whose additions no model wrote: tagged after them, an
+        # inferred foreign key read ``llm``.
+        annotate_provenance(data, used_baseline=bool(errors))
+
         # Relational-pattern and taxonomy enrichment run here because this is where the
         # baseline and LLM paths converge: both produce `data`, and both should gain the
         # same relationships and class hierarchy. Running earlier would mean doing it twice.
@@ -1167,7 +1172,7 @@ class AgenticSchemaAnalyzer:
         taxonomy_status = self._discover_taxonomy(data)
         self._measure_denormalization(data, snapshot)
 
-        annotate_provenance(data, used_baseline=bool(errors))
+        annotate_enrichment_provenance(data)
         stamp_temporal_provenance(data, now=now_iso())
         conceptual_schema, physical_mapping = _schema_json(data)
         quality_metrics, health_score = build_quality_block(
