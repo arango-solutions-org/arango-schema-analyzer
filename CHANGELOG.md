@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.26.2 — 2026-12-28
+
+Fixes only, but three of them change output you may read. The CSI export writes
+relationship property names in lowerCamel (`account_id` becomes `accountId`).
+`detectForeignKeys` can return fewer `FOREIGN_KEY` relationships, because an attribute
+that repeats an edge collection is now skipped. On an LLM run, inferred and declared
+foreign keys and abstract classes have `source: "baseline"` instead of `"llm"`.
+
 ### Fixed
 - **Collections the model leaves out are filled in correctly.** A collection was reported
   in `backfilled_collections` even when nothing was added, because the model had used its
