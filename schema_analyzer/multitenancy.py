@@ -13,7 +13,7 @@ the priority order:
        shard key (e.g. ``["tenantId"]``).
     3. ``discriminator_field`` — a candidate property
        (``tenantId`` / ``org_id`` / …) is declared by ≥
-       :data:`MIN_TENANT_FIELD_COVERAGE_FRACTION` of analyzed user
+       :data:`MIN_TENANT_FIELD_COVERAGE_FRACTION` of analyzed document
        collections, but is NOT a shard key.
     4. ``collection_per_tenant`` — collection naming follows a
        repeated ``<base>__<tenant>`` (or ``<tenant>_<base>``) pattern
@@ -85,9 +85,9 @@ def _user_collections(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def _collection_to_entity_index(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Map ``collection name → entity-mapping dict`` for the user
-    entities in ``physicalMapping.entities``.
+def _entities_by_collection(data: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Map ``collection name → entity-mapping dicts`` for the user
+    entities in ``physicalMapping.entities``; ``LABEL`` entities share one.
 
     Used to look up the property declarations for a given underlying
     collection. Falls back to keying on the conceptual entity name
@@ -99,13 +99,13 @@ def _collection_to_entity_index(data: dict[str, Any]) -> dict[str, dict[str, Any
     entities = pm.get("entities")
     if not isinstance(entities, dict):
         return {}
-    out: dict[str, dict[str, Any]] = {}
+    out: dict[str, list[dict[str, Any]]] = {}
     for ent_name, ent_data in entities.items():
         if not isinstance(ent_data, dict):
             continue
         col = ent_data.get("collectionName")
         key = col if isinstance(col, str) and col else ent_name
-        out[key] = ent_data
+        out.setdefault(key, []).append(ent_data)
     return out
 
 
@@ -293,22 +293,28 @@ def _detect_discriminator_field(
     so tenant isolation here is enforced by application code, not by
     storage. We surface ``physicalEnforcement = false`` and a warning
     flag so consumers can decide whether to trust the convention.
+
+    Only document collections count: the declarations come from entity
+    mappings, so an edge collection could never match and only diluted the
+    fraction. A collection several entities share (``LABEL``) counts when at
+    least ``min_coverage`` of them declare the field.
     """
-    if not user_cols:
-        return None
-    col_to_entity = _collection_to_entity_index(data)
+    doc_cols = [c for c in user_cols if c.get("type") != "edge"]
+    entities_by_collection = _entities_by_collection(data)
 
     candidate_hits: dict[str, list[dict[str, Any]]] = {}
-    for entry in user_cols:
+    for entry in doc_cols:
         col_name = entry["name"]
-        ent = col_to_entity.get(col_name) or {}
-        declared = set(entity_property_names(ent))
-        match = _candidate_field_match(declared, discriminator_fields)
+        entities = [set(entity_property_names(e)) for e in entities_by_collection.get(col_name, [])]
+        match = _candidate_field_match(set().union(*entities), discriminator_fields)
         if match is None:
+            continue
+        declaring = sum(match in names for names in entities) / len(entities)
+        if declaring < min_coverage:
             continue
         coverage, cardinality, sample_values = _sample_field_coverage(entry, match)
         if coverage is None:
-            coverage = 1.0
+            coverage = declaring
         record = {
             "collection": col_name,
             "field": match,
@@ -327,7 +333,7 @@ def _detect_discriminator_field(
         candidate_hits.items(),
         key=lambda kv: (len(kv[1]), kv[0]),
     )
-    fraction = len(best_records) / len(user_cols)
+    fraction = len(best_records) / len(doc_cols)
     if fraction < min_coverage:
         return None
 
@@ -345,6 +351,7 @@ def _detect_discriminator_field(
             "fraction": round(fraction, 4),
             "minCoverageThreshold": min_coverage,
             "matchedCollectionCount": len(best_records),
+            "documentCollectionCount": len(doc_cols),
             "totalUserCollections": len(user_cols),
             "warning": ("tenancy enforced by application convention only; no shard-key or smart-graph isolation"),
         },
