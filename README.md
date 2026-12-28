@@ -260,9 +260,9 @@ Exports (see `schema_analyzer/__init__.py`):
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full history. Highlights since 0.3.0:
 
-- **0.26.2** — correctness fixes: collections the LLM leaves out are filled in under the
-  right names, a cached result respects your `reviewThreshold`, and the CSI export writes
-  relationship property names in lowerCamel, as it does for entities.
+- **0.26.2** — security fixes: `SCHEMA_ANALYZER_ALLOWED_HOSTS` checks every host in a URL,
+  `maskFieldValues` masks every type name, and error messages no longer repeat passwords or
+  API keys. The CSI export now writes relationship property names in lowerCamel.
 - **0.26.1** — privacy fixes: `maskFieldValues` now also masks the values a collection's
   validation rule and computed values state, and `maskFieldNames` no longer lets real
   names through indexes, shard keys or nested sample keys.

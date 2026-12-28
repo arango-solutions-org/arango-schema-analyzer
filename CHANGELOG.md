@@ -4,11 +4,34 @@
 
 ## 0.26.2 — 2026-12-28
 
-Fixes only, but three of them change output you may read. The CSI export writes
-relationship property names in lowerCamel (`account_id` becomes `accountId`).
-`detectForeignKeys` can return fewer `FOREIGN_KEY` relationships, because an attribute
-that repeats an edge collection is now skipped. On an LLM run, inferred and declared
-foreign keys and abstract classes have `source: "baseline"` instead of `"llm"`.
+Security and correctness fixes. Upgrade if you set `SCHEMA_ANALYZER_ALLOWED_HOSTS`, use
+`maskFieldValues` or `screen_field_values`, or log error responses: the allowlist could be
+bypassed, some type names still reached the LLM provider, and a refused request could
+repeat its password or API key.
+
+Three fixes change output you may read. The CSI export writes relationship property names
+in lowerCamel (`account_id` becomes `accountId`). `detectForeignKeys` can return fewer
+`FOREIGN_KEY` relationships, because an attribute that repeats an edge collection is now
+skipped. On an LLM run, inferred and declared foreign keys and abstract classes have
+`source: "baseline"` instead of `"llm"`.
+
+### Security
+- **`SCHEMA_ANALYZER_ALLOWED_HOSTS` could be bypassed.** Two kinds of `connection.url`
+  passed the check and could connect to a host that is not on the list: several hosts
+  separated by commas, of which only the first was checked, and a URL such as
+  `http://other\@allowed`, which the check and the HTTP client read differently. Every host
+  is now checked, and with the variable set a URL must be written plainly:
+  `http(s)://host[:port]`, optionally with a user, a password and a simple path. The `eval`
+  command, which did not check the list at all, now does. Nothing changes when the variable
+  is not set.
+- **`maskFieldValues` let relationship and entity type names through.** The names under
+  `edge_endpoints.collections_by_relation` were never masked, and in
+  `entity_types_by_relation` a name that no sampled count listed was sent as it is. All of
+  them now get tokens, also with `screen_field_values` when it picks the field they come
+  from. The masked prompt changes, so a model may answer slightly differently.
+- **A refused request could repeat its password or API key.** The `INVALID_REQUEST` message
+  quoted the value it refused, or the whole `connection` or `llm` object. It now names the
+  field and the rule only. The wording of these messages changes; the code does not.
 
 ### Fixed
 - **Collections the model leaves out are filled in correctly.** A collection was reported

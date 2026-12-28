@@ -19,7 +19,8 @@ from .defaults import (
     EVAL_MAX_UNHEALTHY_RUN_FRACTION,
     TOOL_ERROR_EXIT_CODE,
 )
-from .tool import run_tool
+from .errors import SchemaAnalyzerError
+from .tool import _check_url_allowed, run_tool
 
 
 def _read_json(path: str | None) -> dict[str, Any]:
@@ -164,6 +165,10 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     url, user, password = _url_user_password(args)
     db_name = args.database or os.environ.get("ARANGO_EVAL_DB", DEFAULT_EVAL_DATABASE)
 
+    try:
+        _check_url_allowed(url)
+    except SchemaAnalyzerError as exc:
+        raise SystemExit(str(exc)) from None
     client = ArangoClient(hosts=url)
     sys_db = client.db("_system", username=user, password=password)
     if sys_db.has_database(db_name):
