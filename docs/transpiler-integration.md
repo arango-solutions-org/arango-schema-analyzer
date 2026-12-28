@@ -134,10 +134,11 @@ Surface `error.message` as a diagnostic; do not synthesize a fallback query.
 2. **`?s :wrote ?o`** (predicate in `objectProperties`) → a graph traversal over
    `physical.edgeCollectionName`, from the `domain` class to the `range` class.
    `GENERIC_WITH_TYPE` edges add a `typeField == typeValue` filter on the edge (by
-   first label when `labelsField` equals `typeField`, as for `LABEL`). For a
-   `FOREIGN_KEY` relationship `physical` carries only the style; read the join
-   (`fromCollection`, `fromFields`, `toCollection`, `toKeyFields`) from
-   `physicalMapping.relationships[<label>]`.
+   first label when `labelsField` equals `typeField`, as for `LABEL`). A
+   `FOREIGN_KEY` relationship has no edge collection: `physical` names the join
+   instead (`fromCollection`, `fromFields`, `toCollection`, `toKeyFields`), and for
+   `JOIN_TABLE` the join collection and its fields. Up to 0.26.2 it carried only the
+   style; to support those releases, read `physicalMapping.relationships[<label>]`.
 3. **`?s :email ?o`** (predicate in `datatypeProperties`) → **not** a traversal:
    it's a document-field access. Read `attribute` (the stored field) on the `domain`
    class's collection — `RETURN s.email`, or `FILTER s.email == @v` for a bound object.
