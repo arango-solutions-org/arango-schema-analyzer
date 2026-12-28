@@ -681,7 +681,9 @@ def existing_edge_relationships(snapshot: dict[str, Any]) -> set[tuple[str, str]
     """``(from, to)`` collection pairs already reachable via an edge collection.
 
     An attribute duplicating one of these is denormalization, not a relationship the mapping
-    is missing.
+    is missing. The snapshot lists an edge collection's source and target collections, not
+    which source goes with which target, so a pair is certain only when one side is a single
+    collection; the others are left out, and an attribute between them is still proposed.
     """
     pairs: set[tuple[str, str]] = set()
     for entry in snapshot.get("collections") or []:
@@ -690,13 +692,10 @@ def existing_edge_relationships(snapshot: dict[str, Any]) -> set[tuple[str, str]
         endpoints = entry.get("edge_endpoints")
         if not isinstance(endpoints, dict):
             continue
-        for block in endpoints.values():
-            if not isinstance(block, dict):
-                continue
-            for source in block.get("from_collections") or block.get("from") or []:
-                for target in block.get("to_collections") or block.get("to") or []:
-                    if isinstance(source, str) and isinstance(target, str):
-                        pairs.add((source, target))
+        for block in (endpoints, *(endpoints.get("collections_by_relation") or {}).values()):
+            sources, targets = block.get("from_collections") or [], block.get("to_collections") or []
+            if len(sources) == 1 or len(targets) == 1:
+                pairs.update((source, target) for source in sources for target in targets)
     return pairs
 
 

@@ -20,6 +20,7 @@ import schema_analyzer.tool as tool_mod
 from schema_analyzer.analyzer import AgenticSchemaAnalyzer, _build_prompt
 from schema_analyzer.baseline import infer_baseline_from_snapshot
 from schema_analyzer.cache import FilesystemCache
+from schema_analyzer.fk_inference import apply_to_analysis
 from schema_analyzer.incremental import refresh_statistics
 from schema_analyzer.redaction import RedactionOptions, build_field_name_map, redact_snapshot_for_egress
 from schema_analyzer.snapshot import snapshot_physical_schema
@@ -366,3 +367,37 @@ def test_what_the_passes_after_the_model_add_is_not_tagged_llm(monkeypatch):
     assert {r["source"] for r in result.physical_mapping["relationships"].values()} == {"baseline"}
     assert {r["source"] for r in result.conceptual_schema["relationships"]} == {"baseline"}
     assert {e["source"] for e in result.physical_mapping["entities"].values()} == {"llm"}
+
+
+# ── Foreign keys already carried by an edge collection ────────────────────
+
+
+def _inferred(edges: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    snapshot = snapshot_physical_schema(_DB([_collection(n) for n in ("orders", "customers", "regions")]))
+    for col in snapshot["collections"]:
+        col["observed_fields"] = {
+            "fields": {"orders": ["customer_id"], "customers": ["region_id"]}.get(col["name"], [])
+        }
+    snapshot["collections"] += edges
+    data = infer_baseline_from_snapshot(snapshot)
+    apply_to_analysis(data, snapshot)
+    rels = data["physicalMapping"]["relationships"].values()
+    return {(r["fromCollection"], r["toCollection"]) for r in rels if r["style"] == "FOREIGN_KEY"}
+
+
+def test_an_attribute_repeating_an_edge_collection_is_not_a_foreign_key():
+    both = {("orders", "customers"), ("customers", "regions")}
+    assert _inferred([]) == both
+    assert _inferred([_edge("placed_by", "orders", "customers")]) == {("customers", "regions")}
+
+
+def test_an_edge_collection_linking_many_to_many_collections_hides_no_foreign_key():
+    names = ["customers", "orders", "regions"]
+    relations = _edge("relations", "", "")
+    relations["edge_endpoints"] = {"from_collections": names, "to_collections": names}
+    assert _inferred([relations]) == {("orders", "customers"), ("customers", "regions")}
+
+    relations["edge_endpoints"]["collections_by_relation"] = {
+        "PLACED_BY": {"from_collections": ["orders"], "to_collections": ["customers"]}
+    }
+    assert _inferred([relations]) == {("customers", "regions")}
