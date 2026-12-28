@@ -404,3 +404,30 @@ class TestApplyMultitenancyIntegration:
         data: dict[str, Any] = {}
         _apply_multitenancy(data, {"collections": []})
         assert "metadata" not in data
+
+
+class TestDiscriminatorCoverage:
+    def test_edge_collections_do_not_dilute_the_fraction(self):
+        edges = [{**_col(name), "type": "edge"} for name in ("e1", "e2", "e3")]
+        snap = _snapshot([_col("Document"), _col("Person"), *edges])
+        data = _data({n: _entity("tenantId", collection_name=n) for n in ("Document", "Person")})
+        block = classify_multitenancy(data, snap)
+        assert block["style"] == "discriminator_field"
+        assert block["evidence"]["fraction"] == 1.0
+        assert block["evidence"]["documentCollectionCount"] == 2
+        assert block["evidence"]["totalUserCollections"] == 5
+
+    def test_entities_sharing_a_collection_count_whatever_their_order(self):
+        declaring = [_entity("tenantId", collection_name="nodes") for _ in range(3)]
+        entities = [*declaring, _entity("name", collection_name="nodes")]
+        for order in (entities, entities[::-1]):
+            data = _data({f"E{i}": e for i, e in enumerate(order)})
+            block = classify_multitenancy(data, _snapshot([_col("nodes")]))
+            assert block["style"] == "discriminator_field"
+            assert block["tenantKeyCollections"] == [{"collection": "nodes", "field": "tenantId", "coverage": 0.75}]
+
+    def test_one_type_of_many_does_not_make_a_shared_collection_tenanted(self):
+        entities = [_entity("name", collection_name="nodes") for _ in range(3)]
+        entities.append(_entity("tenantId", collection_name="nodes"))
+        data = _data({f"E{i}": e for i, e in enumerate(entities)})
+        assert classify_multitenancy(data, _snapshot([_col("nodes")]))["style"] == "none"

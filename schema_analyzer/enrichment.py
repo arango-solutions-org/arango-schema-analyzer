@@ -81,6 +81,8 @@ def _apply_reconciliation(
     data: dict[str, Any],
     snapshot: dict[str, Any],
     warnings: list[str],
+    *,
+    multi_label: bool = False,
 ) -> None:
     """
     Run post-LLM collection-coverage reconciliation and fold the summary
@@ -89,25 +91,31 @@ def _apply_reconciliation(
     No-op (no metadata mutation, no warning appended) when the LLM output
     already covers every snapshot collection.
     """
-    summary = reconcile_physical_mapping(data, snapshot)
+    summary = reconcile_physical_mapping(data, snapshot, multi_label=multi_label)
     if summary is None:
         return
 
     meta = _metadata(data)
     meta["reconciliation"] = summary
 
-    backfilled = summary.get("backfilled_collections") or []
-    warning_msg = (
-        f"LLM physical mapping omitted {len(backfilled)} "
-        f"snapshot collection{'s' if len(backfilled) != 1 else ''}; "
-        f"backfilled from baseline: {', '.join(backfilled)}"
-    )
-    warnings.append(warning_msg)
-    logger.info(
-        "Reconciliation: backfilled %d missing collection(s) from baseline: %s",
-        len(backfilled),
-        backfilled,
-    )
+    backfilled = summary["backfilled_collections"]
+    if backfilled:
+        warnings.append(
+            f"LLM physical mapping omitted {len(backfilled)} "
+            f"snapshot collection{'s' if len(backfilled) != 1 else ''}; "
+            f"backfilled from baseline: {', '.join(backfilled)}"
+        )
+        logger.info(
+            "Reconciliation: backfilled %d missing collection(s) from baseline: %s",
+            len(backfilled),
+            backfilled,
+        )
+    unmapped = summary.get("unmapped_collections") or []
+    if unmapped:
+        warnings.append(
+            "LLM physical mapping omitted collections whose entity name it uses for another collection; "
+            f"not mapped: {', '.join(unmapped)}"
+        )
 
 
 def _apply_label_aliases(data: dict[str, Any]) -> None:

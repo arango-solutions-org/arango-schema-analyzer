@@ -222,3 +222,10 @@ positive examples, then anything checked and deliberately left alone.
   allowlist of index settings and withholds collection `properties`. When adding a reader,
   test it on its writer's output, not on a hand-written dict. Everything else in the entry
   above is still open.
+- **2026-12-28, fixed five more findings** from the second audit: the cache and
+  `reviewThreshold` / kept samples; `reconcile.py` false backfills and `labels`;
+  `multitenancy.py` discriminator coverage; `fk_inference.existing_edge_relationships`;
+  `provenance.py` tagging additions `llm`. Found on the way and fixed: a backfilled
+  relationship named the baseline's entities, not the model's. Each fix was reverted in
+  turn and a test failed. Still open: entity-name clashes in `baseline.py` (needs a PRD
+  rule), the exports, and everything under "Lower".
