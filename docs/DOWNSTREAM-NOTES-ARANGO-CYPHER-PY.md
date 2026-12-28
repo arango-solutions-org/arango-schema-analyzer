@@ -206,6 +206,10 @@ If `arango-cypher-py` was rejecting LLM responses with incomplete coverage,
 you can relax that check — upstream guarantees coverage now. If you were
 running your own backfill, delete it.
 
+The one exception is listed in `reconciliation.unmapped_collections`: a collection whose
+entity name the LLM already gave to another collection. It is absent from the mapping, and
+a warning names it.
+
 ### 7. Leverage richer index metadata (#2)
 
 `physicalMapping[...].indexes[*]` entries now include:
