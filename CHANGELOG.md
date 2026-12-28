@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.26.1 — 2026-12-28
+
+Fixes only. Upgrade if you use `maskFieldValues`, `maskFieldNames` or
+`screen_field_values`: each could still send the LLM provider something it is meant to
+withhold, and the entries below say what may already have been sent. The SPARQL export now
+names the stored field of a renamed property, so check any code that reads `attribute`.
+On a cluster, the next run analyzes again instead of using the cache.
+
 ### Fixed
 - **`maskFieldNames` no longer sends real field names to the model.** Names still
   reached the prompt through an index's `name`, `storedValues`, sort and (inverted)

@@ -260,6 +260,9 @@ Exports (see `schema_analyzer/__init__.py`):
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full history. Highlights since 0.3.0:
 
+- **0.26.1** — privacy fixes: `maskFieldValues` now also masks the values a collection's
+  validation rule and computed values state, and `maskFieldNames` no longer lets real
+  names through indexes, shard keys or nested sample keys.
 - **0.26.0** — the MCP server **refuses to serve off loopback without
   `SCHEMA_ANALYZER_MCP_TOKEN`**; type fields holding a list of labels are matched by their
   first label, where such entities used to count 0.
