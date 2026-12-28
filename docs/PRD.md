@@ -862,8 +862,9 @@ naming to the **conceptual** layer by default (`to_csi(owl_naming=True)`): entit
 names become singular PascalCase, and property and relationship names lowerCamel.
 Physical collection/field names are never renamed; each renamed conceptual
 property records its stored realization at
-`arangoPhysicalMapping.entities.<E>.properties.<name>` (`field`, or `path` for a
-value inside a nested object), so a transpiler can
+`arangoPhysicalMapping.entities.<E>.properties.<name>`, or
+`arangoPhysicalMapping.relationships.<R>.properties.<name>` for a relationship
+property (`field`, or `path` for a value inside a nested object), so a transpiler can
 resolve conceptual → physical names. `validate_csi` enforces the naming contract
 unless `naming=False`, and `to_csi` accepts override maps for irregular singulars.
 When two different names would become one (entities `user` and `users` → `User`,
