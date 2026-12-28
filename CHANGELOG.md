@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Fixed
+- **The CSI export puts relationship property names in lowerCamel too.** `account_id`
+  became `accountId` on an entity but stayed `account_id` on a relationship, and
+  `validate_csi` did not notice. Both are now renamed and checked the same way: the stored
+  field is recorded in the relationship's mapping (`properties.<name>.field`), mapping ids
+  and column references follow the new name, and two properties that would share a name are
+  refused.
+  - **Output change:** a reader that looks up a relationship property by its raw name must
+    use the lowerCamel name, and read the stored field from the mapping. Names that were
+    already lowerCamel are unchanged. To keep a name, map it with `property_overrides`, or
+    turn naming off with `owl_naming=False` (`csiPropertyOverrides`, `csiOwlNaming`).
+  - `validate_csi` now reports relationship property names that are not lowerCamel, so a
+    document exported by an earlier release, or by another tool, may get new messages.
+  - With `previous` set to a document from an earlier release, ids and declared datatypes
+    still carry over to the renamed properties.
+- **A publisher URI ending in a line break is refused.** `to_csi` accepted it and wrote a
+  document that `validate_csi` rejects.
+- **CSI `path` checks:** a version `"1"` document with a `path` on a relationship property
+  no longer passes validation (`to_csi` already wrote `"1.1"` for these), and a path name
+  containing any control character is refused, including a line break at its end.
+
 ## 0.26.1 — 2026-12-28
 
 Fixes only. Upgrade if you use `maskFieldValues`, `maskFieldNames` or
