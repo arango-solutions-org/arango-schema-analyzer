@@ -162,7 +162,7 @@ forking the contract:
 
 | Env var | Purpose | Behaviour when unset |
 |---|---|---|
-| `SCHEMA_ANALYZER_ALLOWED_HOSTS` | Comma-separated `host[:port]` list. `connection.url` is rejected unless its host (or `host:port`) appears in the list. | All hosts allowed (preserves CLI ergonomics). |
+| `SCHEMA_ANALYZER_ALLOWED_HOSTS` | Comma-separated `host[:port]` list. `connection.url` is rejected unless its host (or `host:port`) appears in the list; when it names several hosts separated by commas, every one must. While this is set the URL must be plain: `http(s)://host[:port]`, optionally with a user, a password and a simple path. The `eval` command checks its URL too. | All hosts allowed (preserves CLI ergonomics). |
 | `SCHEMA_ANALYZER_CACHE_ROOT` | Absolute path. `analysisOptions.cache.directory` (after resolution of `~` and `..`) must lie under this root. | Any caller-supplied directory is accepted. |
 
 The MCP server has its own gate for remote transports (SSE, streamable HTTP): set

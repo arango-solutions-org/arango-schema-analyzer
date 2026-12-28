@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, cast
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 
 CONTRACT_VERSION = "1"
 
@@ -40,8 +40,42 @@ _request_validator = Draft202012Validator(_schemas.request_schema)
 _response_validator = Draft202012Validator(_schemas.response_schema)
 
 
+#: The request parts that can hold a password or an API key (``connection.url`` included).
+_SECRET_PARTS = ("connection", "llm")
+
+#: Rules whose jsonschema message names keys only, never a value.
+_KEY_ONLY_RULES = ("required", "additionalProperties")
+
+
+def _request_error_message(err: ValidationError) -> str:
+    """The message for one request error, without any value that could be a secret.
+
+    jsonschema quotes the offending value, and for a rule on a whole object every value in
+    it. For ``connection``, ``llm`` and the request itself the message is therefore built
+    from the path and the rule alone.
+    """
+    path = [str(p) for p in err.absolute_path]
+    if (path and path[0] not in _SECRET_PARTS) or err.validator in _KEY_ONLY_RULES:
+        return str(err.message)
+    where = ".".join(path) or "the request"
+    rule, limit = err.validator, err.validator_value
+    if rule == "type":
+        return f"{where} is not of type {limit!r}"
+    if rule == "enum":
+        return f"{where} is not one of {limit!r}"
+    if rule == "maxLength":
+        return f"{where} is too long (at most {limit} characters)"
+    if rule == "minLength":
+        return f"{where} is too short (at least {limit} characters)"
+    if rule == "not" and isinstance(limit, dict):
+        keys = [key for part in limit.get("allOf", []) for key in part.get("required", [])]
+        if keys:
+            return f"{where} must not have both {' and '.join(repr(key) for key in keys)}"
+    return f"{where} is not valid ({rule})"
+
+
 def validate_request_v1(request: dict[str, Any]) -> list[str]:
-    return [err.message for err in sorted(_request_validator.iter_errors(request), key=str)]
+    return [_request_error_message(err) for err in sorted(_request_validator.iter_errors(request), key=str)]
 
 
 def validate_response_v1(response: dict[str, Any]) -> list[str]:

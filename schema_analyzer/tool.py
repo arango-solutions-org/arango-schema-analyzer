@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import TYPE_CHECKING, Any, Literal
 
 from arango import ArangoClient
 
 if TYPE_CHECKING:
     from arango.database import StandardDatabase
-
-from urllib.parse import urlsplit
 
 from .analyzer import AgenticSchemaAnalyzer
 from .csi import _to_csi
@@ -85,26 +84,43 @@ def _allowed_hosts() -> set[str] | None:
     return {item.strip().lower() for item in raw.split(",") if item.strip()}
 
 
+#: The only URL spelling the allowlist accepts. URL parsers disagree on the rest: for
+#: ``http://evil\@allowed`` the standard library reads host ``allowed``, while the HTTP client
+#: connects to ``evil``. So an unusual URL is refused, not interpreted.
+_PLAIN_URL_RE = re.compile(
+    r"https?://"
+    r"(?:[^\s\\/?#@]*@)?"  # user:password
+    r"(?P<host>[a-z0-9._-]+|\[[0-9a-f:.]+\])"
+    r"(?::(?P<port>[0-9]{1,5}))?"
+    r"(?:/[a-z0-9._~/-]*)?",
+    re.IGNORECASE | re.ASCII,
+)
+
+
 def _check_url_allowed(url: str) -> None:
+    """Refuse *url* unless every host it names is on the operator's allowlist, if there is one."""
     allowed = _allowed_hosts()
     if allowed is None:
         return
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    netloc = parts.netloc.lower()
-    if not host:
-        raise SchemaAnalyzerError(
-            "connection.url is missing a host component",
-            code="INVALID_ARGUMENT",
-        )
-    candidates = {host, netloc}
-    if parts.port is not None:
-        candidates.add(f"{host}:{parts.port}")
-    if not candidates & allowed:
-        raise SchemaAnalyzerError(
-            f"connection.url host {host!r} is not in the {ALLOWED_HOSTS_ENV_VAR} allowlist",
-            code="INVALID_ARGUMENT",
-        )
+    # ArangoClient takes several hosts separated by commas and may connect to any of them.
+    for part in url.split(","):
+        match = _PLAIN_URL_RE.fullmatch(part.lstrip(" "))
+        if match is None:
+            # The URL can hold a password, so the message does not quote it.
+            raise SchemaAnalyzerError(
+                f"connection.url must be http(s)://host[:port], or several separated by commas, "
+                f"when {ALLOWED_HOSTS_ENV_VAR} is set",
+                code="INVALID_ARGUMENT",
+            )
+        host = match["host"].lower()
+        candidates = {host, host.strip("[]")}
+        if match["port"]:
+            candidates |= {f"{name}:{int(match['port'])}" for name in candidates}
+        if not candidates & allowed:
+            raise SchemaAnalyzerError(
+                f"connection.url host {host!r} is not in the {ALLOWED_HOSTS_ENV_VAR} allowlist",
+                code="INVALID_ARGUMENT",
+            )
 
 
 def _connect_db(conn: dict[str, Any]) -> StandardDatabase:
