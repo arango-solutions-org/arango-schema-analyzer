@@ -23,9 +23,10 @@ Four independent, composable modes are supported:
   ``sample_field_value_counts`` / ``sample_field_value_overflow`` values,
   ``observed_fields.by_type`` keys (and the ``field_counts_by_type`` /
   ``field_kinds_by_type`` / ``sampled_by_type`` keys beside them), ``label_cooccurrence`` labels, and
-  ``edge_endpoints.entity_types_by_relation`` (relation keys + resolved
-  endpoint entity-type lists). Type values resolved purely from collection names
-  (Property-Graph endpoints) are left intact because they are not field data.
+  ``edge_endpoints``: the relation keys of ``entity_types_by_relation`` and
+  ``collections_by_relation``, and the endpoint entity types. Those come from every edge,
+  so they get tokens even when no count lists them. Collection names are left intact
+  because they are not field data.
   A collection's validation rule keeps its structure (field names, types, which fields
   are required, sizes) and loses everything that can state a value: ``enum``, ``const``,
   ``default`` and ``examples`` become the same tokens, and patterns, numeric limits,
@@ -110,6 +111,14 @@ _FIELD_TOKEN_RE = re.compile(re.escape(FIELD_NAME_TOKEN_PREFIX) + r"\d+")
 
 _VALUE_COUNT_KEYS = ("sample_field_value_counts", "sample_field_value_overflow")
 
+#: The parts of ``observed_fields`` keyed by type value.
+_BY_TYPE_KEYS = ("by_type", "nested_paths_by_type", "field_counts_by_type", "field_kinds_by_type", "sampled_by_type")
+
+#: The parts of ``edge_endpoints`` keyed by relation type value, and the lists of entity
+#: type values inside them. ``collections_by_relation`` lists collection names, kept.
+_BY_RELATION_KEYS = ("entity_types_by_relation", "collections_by_relation")
+_ENTITY_TYPE_SIDES = ("from_entity_types", "to_entity_types")
+
 #: JSON Schema keywords that cannot hold a data value, so masking values keeps them. An
 #: allowlist: everything else in a rule is withheld, apart from the keywords below, which
 #: hold subschemas or values.
@@ -173,8 +182,8 @@ def _collect_sensitive_values(collections: list[Any]) -> dict[str, str]:
     """Build a deterministic value→token map from every data value in the snapshot.
 
     Sources are the discriminator-value spaces (``sample_field_value_counts``
-    values and ``observed_fields.by_type`` keys) and the values a validation rule
-    states. Sorting before assignment keeps the mapping stable across runs.
+    values and ``observed_fields.by_type`` keys), the relation and entity types of edge
+    endpoints, and the values a validation rule states. Sorting before assignment keeps the mapping stable across runs.
     """
     values: set[str] = set()
     for entry in collections:
@@ -189,11 +198,32 @@ def _collect_sensitive_values(collections: list[Any]) -> dict[str, str]:
                             if isinstance(item, dict) and "value" in item:
                                 values.add(str(item["value"]))
         observed = entry.get("observed_fields")
-        if isinstance(observed, dict) and isinstance(observed.get("by_type"), dict):
-            values.update(str(k) for k in observed["by_type"])
+        if isinstance(observed, dict):
+            for key in _BY_TYPE_KEYS:
+                if isinstance(observed.get(key), dict):
+                    values.update(str(k) for k in observed[key])
         values.update(_cooccurring_labels(entry))
+        relations, entity_types = _endpoint_values(entry)
+        values.update(relations, entity_types)
         _mask_stated_values(entry, lambda value: values.add(str(value)))
     return {v: f"{REDACTED_VALUE_TOKEN}:{i}" for i, v in enumerate(sorted(values))}
+
+
+def _endpoint_values(entry: dict[str, Any]) -> tuple[set[str], set[str]]:
+    """The relation types and the entity types that ``edge_endpoints`` names."""
+    relations: set[str] = set()
+    entity_types: set[str] = set()
+    endpoints = entry.get("edge_endpoints")
+    if isinstance(endpoints, dict):
+        for key in _BY_RELATION_KEYS:
+            by_rel = endpoints.get(key)
+            if isinstance(by_rel, dict):
+                relations.update(str(rel) for rel in by_rel)
+                for info in by_rel.values():
+                    if isinstance(info, dict):
+                        for side in _ENTITY_TYPE_SIDES:
+                            entity_types.update(str(v) for v in info.get(side) or [])
+    return relations, entity_types
 
 
 def _mask_stated_values(entry: dict[str, Any], token: Callable[[Any], Any]) -> dict[str, Any]:
@@ -335,19 +365,39 @@ def _screened_fields(collections: list[Any], screen: FieldValueScreen) -> dict[i
 
 
 def _screened_value_tokens(collections: list[Any], picked: dict[int, set[str]]) -> dict[str, str]:
-    """Value→token map over the screened fields' counted values only, stable across runs."""
-    values: set[str] = set()
+    """Value→token map over the screened fields' values only, stable across runs.
+
+    ``edge_endpoints`` can name relation and entity types that no count lists. All of them
+    get tokens when a screened field is where they come from: the endpoint-type field it
+    names, or a field counted with one of the same values.
+    """
+    counted: dict[int, set[str]] = {}
     for i, fields in picked.items():
+        counted[i] = _cooccurring_labels(collections[i], fields)
         for svc_key in _VALUE_COUNT_KEYS:
             svc = collections[i].get(svc_key)
             if isinstance(svc, dict):
                 for field in fields:
                     items = svc.get(field)
                     if isinstance(items, list):
-                        values.update(
+                        counted[i].update(
                             str(item["value"]) for item in items if isinstance(item, dict) and "value" in item
                         )
-        values.update(_cooccurring_labels(collections[i], fields))
+    values = set().union(*counted.values()) if counted else set()
+    by_name = {collections[i].get("name"): found for i, found in counted.items()}
+    for i, entry in enumerate(collections):
+        if not isinstance(entry, dict):
+            continue
+        relations, entity_types = _endpoint_values(entry)
+        if relations & counted.get(i, set()):
+            values |= relations
+        if entity_types:
+            endpoints = entry["edge_endpoints"]
+            vertices = [*(endpoints.get("from_collections") or []), *(endpoints.get("to_collections") or [])]
+            if picked.get(i, set()) & set(_endpoint_type_fields(entry).values()) or any(
+                entity_types & by_name.get(name, set()) for name in vertices
+            ):
+                values |= entity_types
     return {v: f"{REDACTED_VALUE_TOKEN}:{i}" for i, v in enumerate(sorted(values))}
 
 
@@ -474,27 +524,28 @@ def _mask_value_counts(value_counts: dict[str, Any], token_map: dict[str, str]) 
 
 
 def _mask_observed_fields(observed: dict[str, Any], token_map: dict[str, str]) -> None:
-    for key in ("by_type", "nested_paths_by_type", "field_counts_by_type", "field_kinds_by_type", "sampled_by_type"):
+    for key in _BY_TYPE_KEYS:
         by_type = observed.get(key)
         if isinstance(by_type, dict):
             observed[key] = {token_map.get(str(k), str(k)): v for k, v in by_type.items()}
 
 
 def _mask_edge_endpoints(endpoints: dict[str, Any], token_map: dict[str, str]) -> None:
-    by_rel = endpoints.get("entity_types_by_relation")
-    if not isinstance(by_rel, dict):
-        return
-    new_by_rel: dict[str, Any] = {}
-    for rel, info in by_rel.items():
-        masked_info = info
-        if isinstance(info, dict):
-            masked_info = dict(info)
-            for side in ("from_entity_types", "to_entity_types"):
-                vals = masked_info.get(side)
-                if isinstance(vals, list):
-                    masked_info[side] = [token_map.get(str(v), str(v)) for v in vals]
-        new_by_rel[token_map.get(str(rel), str(rel))] = masked_info
-    endpoints["entity_types_by_relation"] = new_by_rel
+    for key in _BY_RELATION_KEYS:
+        by_rel = endpoints.get(key)
+        if not isinstance(by_rel, dict):
+            continue
+        new_by_rel: dict[str, Any] = {}
+        for rel, info in by_rel.items():
+            masked_info = info
+            if isinstance(info, dict):
+                masked_info = dict(info)
+                for side in _ENTITY_TYPE_SIDES:
+                    vals = masked_info.get(side)
+                    if isinstance(vals, list):
+                        masked_info[side] = [token_map.get(str(v), str(v)) for v in vals]
+            new_by_rel[token_map.get(str(rel), str(rel))] = masked_info
+        endpoints[key] = new_by_rel
 
 
 def build_field_name_map(collections: list[Any]) -> dict[str, str]:
