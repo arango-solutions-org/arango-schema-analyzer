@@ -19,6 +19,8 @@ import schema_analyzer.analyzer as analyzer_mod
 import schema_analyzer.tool as tool_mod
 from schema_analyzer.analyzer import AgenticSchemaAnalyzer, _build_prompt
 from schema_analyzer.baseline import infer_baseline_from_snapshot
+from schema_analyzer.cache import FilesystemCache
+from schema_analyzer.fk_inference import apply_to_analysis
 from schema_analyzer.incremental import refresh_statistics
 from schema_analyzer.redaction import RedactionOptions, build_field_name_map, redact_snapshot_for_egress
 from schema_analyzer.snapshot import snapshot_physical_schema
@@ -266,3 +268,136 @@ def test_masking_keeps_the_index_facts_the_model_uses():
         {"type": "inverted", "fields": [names["zz_c"]]},
         {"type": "persistent", "fields": [names["zz_a.zz_b"]]},
     ]
+
+
+# ── Options a cached result depends on ────────────────────────────────────
+
+
+class _FixedProvider:
+    """Answers every prompt with ``payload`` and counts the calls."""
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self.payload, self.calls = payload, 0
+
+    def generate(self, **_: Any) -> Any:
+        self.calls += 1
+        return type("Response", (), {"text": json.dumps(self.payload)})()
+
+
+def _llm_answer(entities: dict[str, str], confidence: float = 0.7) -> dict[str, Any]:
+    return {
+        "conceptualSchema": {
+            "entities": [{"name": n, "labels": [n], "properties": []} for n in entities],
+            "relationships": [],
+            "properties": [],
+        },
+        "physicalMapping": {
+            "entities": {n: {"style": "COLLECTION", "collectionName": c} for n, c in entities.items()},
+            "relationships": {},
+        },
+        "metadata": {
+            "confidence": confidence,
+            "timestamp": "2026-01-01T00:00:00Z",
+            "analyzedCollectionCounts": {"documentCollections": len(entities), "edgeCollections": 0},
+            "detectedPatterns": [],
+        },
+    }
+
+
+def test_a_cached_answer_is_gated_by_the_callers_own_review_threshold(monkeypatch, tmp_path):
+    provider = _FixedProvider(_llm_answer({"Order": "orders"}))
+    monkeypatch.setattr(analyzer_mod, "create_provider", lambda *_, **__: provider)
+
+    def run(threshold: float) -> Any:
+        analyzer = AgenticSchemaAnalyzer(
+            llm_provider="openai", api_key="k", model="m", cache=FilesystemCache(tmp_path), review_threshold=threshold
+        )
+        return analyzer.analyze_physical_schema(_DB([_collection("orders")])).metadata
+
+    assert run(0.6).review_required is False
+    assert run(0.9).review_required is True
+    assert run(0.6).review_required is False
+    assert provider.calls == 1  # the threshold is no reason to ask the model again
+
+
+def test_a_cached_baseline_stays_up_for_review(tmp_path):
+    analyzer = AgenticSchemaAnalyzer(cache=FilesystemCache(tmp_path), review_threshold=0.0)
+    runs = [analyzer.analyze_physical_schema(_DB([_collection("orders")])).metadata for _ in range(2)]
+    assert [m.cache_hit for m in runs] == [False, True]
+    assert [m.review_required for m in runs] == [True, True]
+
+
+def test_an_analysis_that_kept_samples_is_not_served_to_one_that_did_not(tmp_path):
+    analyzer = AgenticSchemaAnalyzer(cache=FilesystemCache(tmp_path))
+
+    def run(samples: list[dict[str, Any]] | None) -> Any:
+        snapshot = snapshot_physical_schema(_DB([_collection("orders")]))
+        orders = next(c for c in snapshot["collections"] if c["name"] == "orders")
+        orders["observed_fields"] = {"fields": ["tenantId"]}
+        if samples is not None:
+            orders["sample_documents"] = samples
+        return analyzer.analyze_physical_schema(_DB([_collection("orders")]), _snapshot=snapshot).metadata
+
+    kept = run([{"tenantId": "acme"}, {"tenantId": "globex"}])
+    assert kept.multitenancy["tenantKeyCollections"][0]["sampleValues"] == ["acme", "globex"]
+    plain = run(None)
+    assert plain.cache_hit is False
+    assert "sampleValues" not in plain.multitenancy["tenantKeyCollections"][0]
+    assert run([{"tenantId": "acme"}, {"tenantId": "globex"}]).cache_hit is True
+
+
+# ── Source tags on an LLM run ─────────────────────────────────────────────
+
+
+def test_what_the_passes_after_the_model_add_is_not_tagged_llm(monkeypatch):
+    provider = _FixedProvider(_llm_answer({"Order": "orders", "Customer": "customers", "Region": "regions"}))
+    monkeypatch.setattr(analyzer_mod, "create_provider", lambda *_, **__: provider)
+    monkeypatch.setattr("schema_analyzer.declared_references.aql_containment", lambda _db: lambda _ref: (3, 3))
+    db = _DB([_collection(n) for n in ("orders", "customers", "regions")])
+    snapshot = snapshot_physical_schema(db)
+    orders = next(c for c in snapshot["collections"] if c["name"] == "orders")
+    orders["observed_fields"] = {"fields": ["customer_id", "area"]}
+    declared = {"references": [{"fromCollection": "orders", "attribute": "area", "toCollection": "regions"}]}
+    result = AgenticSchemaAnalyzer(
+        llm_provider="openai", api_key="k", model="m", detect_foreign_keys=True, declared_references=declared
+    ).analyze_physical_schema(db, use_cache=False, _snapshot=snapshot)
+
+    methods = {t: r["method"] for t, r in result.physical_mapping["relationships"].items()}
+    assert len(methods) == 2 and "declared" in methods.values()
+    assert {r["source"] for r in result.physical_mapping["relationships"].values()} == {"baseline"}
+    assert {r["source"] for r in result.conceptual_schema["relationships"]} == {"baseline"}
+    assert {e["source"] for e in result.physical_mapping["entities"].values()} == {"llm"}
+
+
+# ── Foreign keys already carried by an edge collection ────────────────────
+
+
+def _inferred(edges: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    snapshot = snapshot_physical_schema(_DB([_collection(n) for n in ("orders", "customers", "regions")]))
+    for col in snapshot["collections"]:
+        col["observed_fields"] = {
+            "fields": {"orders": ["customer_id"], "customers": ["region_id"]}.get(col["name"], [])
+        }
+    snapshot["collections"] += edges
+    data = infer_baseline_from_snapshot(snapshot)
+    apply_to_analysis(data, snapshot)
+    rels = data["physicalMapping"]["relationships"].values()
+    return {(r["fromCollection"], r["toCollection"]) for r in rels if r["style"] == "FOREIGN_KEY"}
+
+
+def test_an_attribute_repeating_an_edge_collection_is_not_a_foreign_key():
+    both = {("orders", "customers"), ("customers", "regions")}
+    assert _inferred([]) == both
+    assert _inferred([_edge("placed_by", "orders", "customers")]) == {("customers", "regions")}
+
+
+def test_an_edge_collection_linking_many_to_many_collections_hides_no_foreign_key():
+    names = ["customers", "orders", "regions"]
+    relations = _edge("relations", "", "")
+    relations["edge_endpoints"] = {"from_collections": names, "to_collections": names}
+    assert _inferred([relations]) == {("orders", "customers"), ("customers", "regions")}
+
+    relations["edge_endpoints"]["collections_by_relation"] = {
+        "PLACED_BY": {"from_collections": ["orders"], "to_collections": ["customers"]}
+    }
+    assert _inferred([relations]) == {("customers", "regions")}

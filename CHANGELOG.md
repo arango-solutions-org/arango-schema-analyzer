@@ -3,6 +3,29 @@
 ## Unreleased
 
 ### Fixed
+- **Collections the model leaves out are filled in correctly.** A collection was reported
+  in `backfilled_collections` even when nothing was added, because the model had used its
+  entity name for another collection. It is now listed in the new
+  `reconciliation.unmapped_collections`, with a warning. An entity whose invented
+  collection name was removed gets the real one, a repeated relationship type is added as
+  `<type>_VIA_<COLLECTION>`, and an added relationship points at the model's entity names
+  instead of names that do not exist. `entityStrategy: "labels"` applies here too.
+- **Tenancy detection by field counts document collections only.** Edge collections could
+  never match, so enough of them hid a tenant field every document collection has. When
+  several entities share a collection, at least half must declare the field; before, the
+  last one listed decided. `evidence.documentCollectionCount` is new.
+- **A cached analysis respects `reviewThreshold` and kept samples.** `reviewRequired` came
+  from the threshold of the run that filled the cache; it now uses the caller's, without
+  another model call. An analysis that kept samples (`includeSamplesInSnapshot`) is no
+  longer served to a request that did not, or the reverse.
+- **`source` no longer says `llm` for what the model did not write.** Inferred foreign keys,
+  declared references and abstract classes are now `baseline` on an LLM run, as they
+  already were without one.
+- **Foreign-key detection skips attributes that repeat an edge collection**, as documented.
+  The check never matched, so with `detectForeignKeys` a relationship stored as an edge
+  could appear twice; expect fewer `FOREIGN_KEY` relationships. An edge collection linking
+  several collections to several others is used only where its relation types make the
+  pair certain.
 - **The CSI export puts relationship property names in lowerCamel too.** `account_id`
   became `accountId` on an entity but stayed `account_id` on a relationship, and
   `validate_csi` did not notice. Both are now renamed and checked the same way: the stored
