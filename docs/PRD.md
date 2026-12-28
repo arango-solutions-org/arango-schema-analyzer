@@ -224,10 +224,10 @@ with arango-query-core and arango-gql-gateway. Not yet covered: taxonomy discove
 
 The system must automatically detect and classify physical schema patterns:
 
-- **PG (Property Graph):** Distinct vertex collections, no discriminator fields → `COLLECTION` / `DEDICATED_COLLECTION` mapping.
-- **LPG (Labeled Property Graph):** Generic node/edge collections with discriminator fields (`type`, `_type`, `entityType`, `@type`, `entity_type`, `kind`, `category`, `label`; edges: `relation`, `relType`, `relationship`, `predicate`, `type`) → `LABEL` / `GENERIC_WITH_TYPE` mapping.
+- **PG (Property Graph):** Distinct vertex collections, no discriminator fields → `COLLECTION` / `DEDICATED_COLLECTION` mapping. An edge collection whose type field holds one value, different from the collection name, is mapped as `GENERIC_WITH_TYPE`.
+- **LPG (Labeled Property Graph):** Generic node/edge collections with discriminator fields (`type`, `_type`, `entityType`, `@type`, `entity_type`, `kind`, `category`, `label`; edges: `relation`, `relType`, `relationship`, `predicate`, `type`) → `LABEL` / `GENERIC_WITH_TYPE` mapping. The name `labels`, and names carrying a type-like token such as `rel_kind`, `etype` or `node_class`, are candidates too.
 
-**Type-detection ownership (2026-09-14, CDF unified-architecture paper Q-5).** This analyzer is the single owner of LPG type detection for the portfolio; `arango-ontoextract` and `arango-cypher-py` consume the `LABEL` / `GENERIC_WITH_TYPE` entries in CSI rather than re-detecting. Two tiers of candidate names: **tier-1** names (`type`, `_type`, `entityType`, `@type`, `entity_type`; edges `type`, `relation`, `relationship`, `relType`, `predicate`) are unambiguous and are accepted on coverage alone (≥ 2 observed values, broadly present), regardless of the distinct-count acceptance bound; **tier-2** names (`label`, `category`, `kind`, …) may hold a display value and must pass the full distribution gate. Edges carrying endpoint types directly (`_fromType` / `_toType` and variants) resolve per-relation domain/range without `DOCUMENT()` lookups.
+**Type-detection ownership (2026-09-14, CDF unified-architecture paper Q-5).** This analyzer is the single owner of LPG type detection for the portfolio; `arango-ontoextract` and `arango-cypher-py` consume the `LABEL` / `GENERIC_WITH_TYPE` entries in CSI rather than re-detecting. Two tiers of candidate names: **tier-1** names (`type`, `_type`, `entityType`, `@type`, `entity_type`; edges `type`, `relation`, `relationship`, `relType`, `predicate`) are unambiguous and are accepted on coverage (≥ 2 observed values, broadly present), provided every sampled value looks like a label (letters, digits, `_` and `-`, no spaces), regardless of the distinct-count acceptance bound; **tier-2** names (`label`, `category`, `kind`, …) may hold a display value and must pass the full distribution gate. Edges carrying endpoint types directly (`_fromType` / `_toType` and variants) resolve per-relation domain/range without `DOCUMENT()` lookups.
 
 **Endpoint mirrors are not relation types** (0.14.1). On an edge collection, a candidate
 field whose observed values are, by at least 90% of their mass
@@ -258,7 +258,7 @@ transparent** (see `docs/cypher-vocabulary-fidelity-bug-report.md` issue #2):
   (sync + async) / `snapshot_physical_schema(sample_value_top_k=…)`; the
   discriminator acceptance bound (`MAX_TYPE_FIELD_DISTINCT_VALUES`) scales
   with the raised cap. The bound governs **tier-2** discriminator names only; tier-1
-  names are accepted on coverage alone (see "Type-detection ownership" above), so a rich
+  names are accepted on coverage (see "Type-detection ownership" above), so a rich
   graph is mapped to its sampled top-K types with the rest reported in the caps rather
   than collapsed to one class. LLM-egress redaction masks the new snapshot keys the
   same way as their top-K counterparts.
@@ -298,7 +298,7 @@ collection's types and fields from must not hinge on a few documents:
   means; the analyzer does not drop it.
 - **Documents without a type are reported.** Documents whose chosen type field is
   missing or null are in no entity; `metadata.untypedDocuments` lists them
-  (`collection`, `typeField`, `count`), from the whole-collection count the type
+  (`collectionName`, `typeField`, `count`), from the whole-collection count the type
   detection already makes, so they are visible rather than silently left out.
 - **The sample size is a setting:** `snapshot_physical_schema(property_sample_limit=…)`,
   `analyze_physical_schema(property_sample_limit=…)` (sync and async), and
@@ -338,8 +338,9 @@ it where the server has it:
   change.
 - **One sample per collection.** The collection's keys are drawn once with the run's
   seed, and every read takes a prefix of them: the probe the first 1,000, the counting
-  pass the first `property_sample_limit`, the nested read the first 10. A smaller draw
-  with the same seed is a prefix of a larger one, so every read sees the same documents.
+  pass the first `property_sample_limit`, the nested read the first 10, or, in a
+  collection with a type field, 10 of each type value in the seeded MD5 order below. A
+  smaller draw with the same seed is a prefix of a larger one, so every read sees the same documents.
 - **Type values the sample under-represents.** A random sample holds each type value in
   proportion to its size: 10,000 documents from that million held 11 `Site`s. A type
   value with fewer than `PROPERTY_SAMPLE_PER_UNREACHED_TYPE` (100) documents in the
@@ -714,12 +715,13 @@ Full **edge-interval time travel** for every conceptual entity (AOE-style `creat
 
 #### **4.1. Caching**
 
-- Default cache is filesystem-based, keyed by physical schema fingerprint (SHA-256 of normalized snapshot).
+- Caching is off unless configured; the built-in cache is filesystem-based, keyed by physical schema fingerprint (SHA-256 of normalized snapshot).
   The key also covers the LLM segment (provider, model, prompt version, effective system
   prompt) when a model answers. It also covers every analysis option that changes the
   result, when set away from its default: entity strategy, foreign-key detection and
-  sampling, declared references, taxonomy discovery and key containment, kept samples,
-  gold reference, domain context, and active redaction. A cached result is served only to a request that
+  sampling, declared references, taxonomy discovery and key containment, duplication
+  measurement (`measureDenormalization`), kept samples, gold reference, domain context,
+  and active redaction. A cached result is served only to a request that
   would have produced it, and an analysis with default options keeps its key
   (`analysis_cache_storage_key`, `AgenticSchemaAnalyzer._options_cache_segment`).
 - The cache interface (`get` / `set` / `invalidate`) is storage-agnostic; deployments MAY substitute alternate backends (collection-backed, Redis, object store, etc.). Any substitute MUST be tolerant to missing entries, corrupt documents, and stale cache-document schema versions.
@@ -772,7 +774,7 @@ Tunable defaults are centralized in `defaults.py`:
 | `RETRY_BASE_DELAY` | 1.0s | Exponential backoff base |
 | `LLM_TEMPERATURE` | 0.0 | Sampling temperature for all providers |
 | `ANTHROPIC_MAX_TOKENS` | 4096 | Max tokens for Anthropic/OpenRouter |
-| `DEFAULT_TIMEOUT_MS` | 60000 | Analysis timeout |
+| `DEFAULT_TIMEOUT_MS` | 60000 | Time limit for each model call; retries and repairs each get the full limit, and database work is not limited |
 | `DEFAULT_REVIEW_THRESHOLD` | 0.6 | Confidence below this triggers `review_required` |
 | `DEFAULT_CACHE_TTL_SECONDS` | 86400 | Cache time-to-live |
 | `SAMPLE_VALUE_TOP_K` | 20 | Max distinct values per candidate type field |
@@ -861,8 +863,9 @@ naming to the **conceptual** layer by default (`to_csi(owl_naming=True)`): entit
 names become singular PascalCase, and property and relationship names lowerCamel.
 Physical collection/field names are never renamed; each renamed conceptual
 property records its stored realization at
-`arangoPhysicalMapping.entities.<E>.properties.<name>` (`field`, or `path` for a
-value inside a nested object), so a transpiler can
+`arangoPhysicalMapping.entities.<E>.properties.<name>`, or
+`arangoPhysicalMapping.relationships.<R>.properties.<name>` for a relationship
+property (`field`, or `path` for a value inside a nested object), so a transpiler can
 resolve conceptual → physical names. `validate_csi` enforces the naming contract
 unless `naming=False`, and `to_csi` accepts override maps for irregular singulars.
 When two different names would become one (entities `user` and `users` → `User`,
@@ -1084,7 +1087,8 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
   holds keeps its link. (Ports of relational-schema-analyzer #79 / #81.)
   Value-containment sampling is
   **off by default**; when enabled it delegates to `ArangoValueSampler`
-  (`schema_analyzer/fk_sampler.py`) — one bounded AQL containment probe per candidate
+  (`schema_analyzer/fk_sampler.py`) — one bounded AQL containment probe per candidate,
+  and a second that ignores case and surrounding spaces when the first is not conclusive,
   under a hard `FK_MAX_PROBES` budget, surfacing `metadata.foreignKeyStatus =
   "degraded"` with the count of unprobed candidates rather than truncating silently
   (the §3.4 transparency rule). Detection is deterministic, read-only, and
@@ -1192,7 +1196,7 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
     construction). Report the disjoint shard key in addition to the
     smart attribute, and flag the graph as a tenancy boundary so
     multitenancy detection (below) can consume it.
-  - **`SatelliteGraph`** — vertex/edge collections with
+  - **`SatelliteGraph`** — every user collection has
     `replicationFactor == "satellite"` (or `isSatellite == true`),
     typically used for meta-graph / ontology / reference data that
     must be co-located with every shard. Report which collections are
@@ -1275,7 +1279,7 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
     `{entity, collectionName, discriminatorValue}`.
   - `sharedProperties[]` — the property set common to all members.
   - `discriminator` — `{source: "field", field: "<name>"}` when a
-    matching field (default `repo`, configurable via
+    matching field (default `repo`, `source`, `stream` or `upstream`, configurable via
     `SHARD_FAMILY_DISCRIMINATOR_FIELDS`) exists on the member
     collections; `{source: "collection_prefix"}` otherwise.
 
@@ -1293,7 +1297,7 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
   `SHARD_FAMILY_DISCRIMINATOR_FIELDS`) live in `defaults.py`.
 - **Nested-object fields (issue #33).** _Shipped._ Opt-in
   `analysisOptions.nestedFieldDepth` (1-5; default 0 keeps top-level-only sampling
-  and unchanged output) reads the same document sample whole and walks object-valued
+  and unchanged output) reads a small document sample whole (§3.4) and walks object-valued
   fields to that depth. The analyzer decides once, at analysis time, whether each
   dotted name is a value inside a nested object (mapped with `path`) or one literal
   attribute (mapped with `field`); a literal dotted name takes no index information,
@@ -1330,7 +1334,7 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
 
 #### **6.3. Richer OWL Support**
 - Class hierarchies (`rdfs:subClassOf`):
-  - **export** (Turtle + JSON-LD) — _Shipped in 0.7.0_ (`owl_export.py::_subclass_edges`, sourced from shard families).
+  - **export** (Turtle + JSON-LD) — _Shipped in 0.7.0_ (`owl_export.py::_subclass_edges`, sourced from shard families and `subClassOfProposals`).
   - **discovery** — _Shipped_ via `schema_analyzer/taxonomy.py`, delegated to the
     paradigm-neutral `conceptual-taxonomy` library (optional dependency; absent → no
     abstraction discovery, not failure). The adapter supplies the two ArangoDB-specific
@@ -1504,4 +1508,4 @@ pending roadmap work**. Revisit only via an explicit scope change.
   taxonomy discovery pass is skipped (no failure), leaving OWL export unaffected
 
 #### Dev
-- `pytest`, `pytest-cov`, `ruff`, `mypy`
+- `pytest`, `pytest-cov`, `ruff`, `mypy`, `conceptual-taxonomy` (taxonomy tests), `rdflib` (parses the OWL export in tests)
