@@ -29,6 +29,12 @@
   `labelValue`. The analyzer always writes `labelValue`, so this affects only mappings from
   elsewhere.
 
+### Documentation
+- **Project links point to `arango-solutions-org/arango-schema-analyzer`.** The private
+  report link in `SECURITY.md` went to a repository where private reporting is off, so
+  nobody could file one. The homepage, repository, issues and changelog links on PyPI
+  change too, from the next release.
+
 ## 0.26.2 — 2026-12-28
 
 Security and correctness fixes. Upgrade if you set `SCHEMA_ANALYZER_ALLOWED_HOSTS`, use
