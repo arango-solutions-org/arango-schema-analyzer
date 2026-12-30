@@ -927,8 +927,12 @@ a physical mapping nor a `reference` is not a mapping entry and gets no id. The 
 an absolute http(s) URI without query or fragment, and is the namespace of **one**
 published CSI document: the publisher gives each document its own, so no two documents
 share an id. Ids are minted from conceptual names only when missing; an id already present
-is never replaced. An id is stable across a `from_csi` round trip. **Ids follow the
-physical location (#52):** given `previous` (`to_csi(previous=…)`, tool
+is never replaced. An id is stable across a `from_csi` round trip. `from_csi` also keeps
+the document's source and direction, as `metadata.csiSource` when the source is not the
+analyzer's own and `metadata.csiDirection` when it is `forward`; `to_csi` writes them
+again unless the caller passes others. `producer` is not kept, because it names the tool
+that writes the document. **Ids follow the physical location (#52):** given `previous`
+(`to_csi(previous=…)`, tool
 `outputOptions.csiPrevious`) published under the URI of this export, an entry at the same
 physical location keeps its id there, whatever it is now called. Locations: an entity's
 `relation` (`kind`, `schema`, `name`), else its `collectionName` with the `LABEL`
