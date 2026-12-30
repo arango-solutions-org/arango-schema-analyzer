@@ -7,7 +7,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from .defaults import (
     DEFAULT_ARANGO_URL,
@@ -20,17 +20,30 @@ from .defaults import (
     TOOL_ERROR_EXIT_CODE,
 )
 from .errors import SchemaAnalyzerError
-from .tool import _check_url_allowed, run_tool
+from .tool import _check_url_allowed, _error_response, run_tool
 
 
-def _read_json(path: str | None) -> dict[str, Any]:
+def _read_file(option: str, path: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SystemExit(f"{option}: cannot read {path}: {exc}") from None
+
+
+def _read_json_file(option: str, path: str) -> Any:
+    try:
+        return json.loads(_read_file(option, path))
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"{option}: {path} is not valid JSON: {exc}") from None
+
+
+def _read_request(path: str | None) -> str:
     if path:
-        p = Path(path)
-        return cast("dict[str, Any]", json.loads(p.read_text(encoding="utf-8")))
+        return _read_file("--request", path)
     raw = sys.stdin.read()
     if not raw.strip():
         raise SystemExit("No input provided. Pass --request <file> or pipe JSON to stdin.")
-    return cast("dict[str, Any]", json.loads(raw))
+    return raw
 
 
 def _emit(text: str, out: str | None) -> None:
@@ -41,8 +54,11 @@ def _emit(text: str, out: str | None) -> None:
 
 
 def _cmd_tool(args: argparse.Namespace) -> int:
-    req = _read_json(args.request)
-    resp = run_tool(req)
+    raw = _read_request(args.request)
+    try:
+        resp = run_tool(json.loads(raw))
+    except json.JSONDecodeError as exc:
+        resp = _error_response(op=None, code="INVALID_REQUEST", message=f"Invalid JSON: {exc}")
     _emit(json.dumps(resp, indent=2 if args.pretty else None, sort_keys=True), args.out)
     return 0 if resp.get("ok") else TOOL_ERROR_EXIT_CODE
 
@@ -73,10 +89,9 @@ def _cmd_connect(args: argparse.Namespace) -> int:
     """Convenience wrapper: point at a DB and emit snapshot/analysis/docs/owl
     directly, without hand-authoring v1 request JSON."""
     conn = _build_connection(args)
-    pretty = getattr(args, "pretty", False)
 
     def _dump(obj: Any) -> str:
-        return json.dumps(obj, indent=2 if pretty else None, sort_keys=True)
+        return json.dumps(obj, indent=2 if args.pretty else None, sort_keys=True)
 
     if args.command == "snapshot":
         resp = run_tool({"contractVersion": "1", "operation": "snapshot", "connection": conn})
@@ -90,7 +105,7 @@ def _cmd_connect(args: argparse.Namespace) -> int:
     analyze_req: dict[str, Any] = {"contractVersion": "1", "operation": "analyze", "connection": conn}
     prior_run_file = getattr(args, "prior_run", None)
     if prior_run_file:
-        prior = json.loads(Path(prior_run_file).read_text(encoding="utf-8"))
+        prior = _read_json_file("--prior-run", prior_run_file)
         # Accept either a saved tool response ({result: {analysis: …}}) or a bare analysis.
         if (
             isinstance(prior, dict)
@@ -101,7 +116,7 @@ def _cmd_connect(args: argparse.Namespace) -> int:
         analyze_req["input"] = {"previousAnalysis": prior}
     declared_file = getattr(args, "declared_references", None)
     if declared_file:
-        overlay = json.loads(Path(declared_file).read_text(encoding="utf-8"))
+        overlay = _read_json_file("--declared-references", declared_file)
         analyze_req.setdefault("analysisOptions", {})["declaredReferences"] = overlay
     if getattr(args, "provider", None):
         llm: dict[str, Any] = {"provider": args.provider}
@@ -239,6 +254,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pretty", action="store_true", help="Pretty-print JSON output (indent=2).")
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging.")
 
+    # These three may also follow a subcommand. There they have no default of their own: a
+    # subparser's default would overwrite the value given before the subcommand.
+    def _add_shared_args(p: argparse.ArgumentParser, *, output: bool) -> None:
+        if output:
+            p.add_argument("--out", default=argparse.SUPPRESS, help="Write output to this path (default: stdout).")
+            p.add_argument(
+                "--pretty",
+                action="store_true",
+                default=argparse.SUPPRESS,
+                help="Pretty-print JSON output (indent=2).",
+            )
+        p.add_argument(
+            "-v", "--verbose", action="store_true", default=argparse.SUPPRESS, help="Enable verbose logging."
+        )
+
     # Convenience subcommands: connect to a DB and emit a single artifact.
     def _add_connection_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--url", help="ArangoDB URL (or ARANGO_URL / ARANGO_HOST env).")
@@ -246,9 +276,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--user", help="Username (default: root).")
         p.add_argument("--password", help="Password (or ARANGO_PASS / ARANGO_PASSWORD env).")
         p.add_argument("--password-env-var", help="Name of env var holding the password (preferred over --password).")
-        p.add_argument("--out", help="Write output to this path (default: stdout).")
-        p.add_argument("--pretty", action="store_true", help="Pretty-print JSON output (indent=2).")
-        p.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging.")
+        _add_shared_args(p, output=True)
 
     def _add_llm_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--provider", help="LLM provider (openai|anthropic|openrouter). Omit for baseline inference.")
@@ -318,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     eval_p.add_argument("--no-cleanup", dest="cleanup", action="store_false", default=True, help="Keep eval database.")
-    eval_p.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging.")
+    _add_shared_args(eval_p, output=False)
 
     args = parser.parse_args(argv)
 

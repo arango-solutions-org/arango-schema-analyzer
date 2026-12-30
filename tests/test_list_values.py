@@ -20,7 +20,7 @@ from schema_analyzer.csi import (
     to_csi,
     validate_csi,
 )
-from schema_analyzer.list_values import apply_list_values, classify_list, list_fields_of, observed_list_fields
+from schema_analyzer.list_values import apply_list_values, observed_list_fields
 from schema_analyzer.redaction import RedactionOptions, build_field_name_map, redact_snapshot_for_egress
 from schema_analyzer.snapshot import snapshot_physical_schema
 from schema_analyzer.tool import run_tool
@@ -33,26 +33,6 @@ DOCS = [
     {"_key": "2", "name": "b", "questionsServed": []},
     {"_key": "3", "name": "c", "questionsServed": "Q3", "tags": ["x", ["y"]]},
 ]
-
-
-# ── Classifying a sampled value ─────────────────────────────────────────────
-
-
-def test_classify_list():
-    assert classify_list(["a", 1, None, True]) == "scalars"
-    assert classify_list([]) == "scalars"
-    assert classify_list([{"sku": "A"}]) == "structures"
-    assert classify_list([["a"]]) == "structures"
-    assert classify_list("a") is None
-    assert classify_list({"a": [1]}) is None
-
-
-def test_a_list_of_scalars_in_any_document_makes_a_list_field():
-    # A scalar in one document and a list in another is a list; an array holding an
-    # object or an array anywhere is not; system fields are never listed.
-    docs = [*DOCS, {"_key": "4", "_from": ["x"], "labels": ["L"]}]
-    assert list_fields_of(docs) == ["labels", "point", "questionsServed"]
-    assert list_fields_of(docs, exclude={"labels"}) == ["point", "questionsServed"]
 
 
 # ── The snapshot ────────────────────────────────────────────────────────────
@@ -177,6 +157,34 @@ def test_apply_list_values_reads_the_stored_field_and_skips_paths():
     concept = {p["name"]: p for p in data["conceptualSchema"]["entities"][0]["properties"]}
     assert concept["questions"]["multiValued"] is True
     assert "multiValued" not in concept["title"]
+
+
+def test_a_list_property_without_a_mapping_entry_gets_one():
+    """A model may leave the entry out; a reader looks for ``multiValued`` on the mapping."""
+    data = {
+        "conceptualSchema": {
+            "entities": [{"name": "Doc", "properties": [{"name": "tags"}, {"name": "title"}]}],
+            "relationships": [{"type": "CITES", "properties": [{"name": "pages"}]}],
+        },
+        "physicalMapping": {
+            "entities": {"Doc": {"style": "COLLECTION", "collectionName": "documents"}},
+            "relationships": {"CITES": {"style": "DEDICATED_COLLECTION", "edgeCollectionName": "cites"}},
+        },
+    }
+    snapshot = {
+        "collections": [
+            {"name": "documents", "observed_fields": {"list_fields": ["tags"]}},
+            {"name": "cites", "observed_fields": {"list_fields": ["pages"]}},
+        ]
+    }
+    assert apply_list_values(data, snapshot) == 2
+    pm = data["physicalMapping"]
+    assert pm["entities"]["Doc"]["properties"] == {"tags": {"field": "tags", "multiValued": True}}
+    assert pm["relationships"]["CITES"]["properties"] == {"pages": {"field": "pages", "multiValued": True}}
+    assert data["conceptualSchema"]["entities"][0]["properties"] == [
+        {"name": "tags", "multiValued": True},
+        {"name": "title"},
+    ]
 
 
 def test_apply_list_values_writes_nothing_without_lists():

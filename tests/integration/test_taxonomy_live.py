@@ -76,7 +76,9 @@ def test_discover_taxonomy_is_reachable_through_the_contract(accounts):
 
 def test_measure_key_containment_is_reachable_through_the_contract(accounts):
     analysis = _analyze(accounts, discoverTaxonomy=True, measureKeyContainment=True)
-    assert analysis["metadata"]["taxonomyStatus"]["status"] == "ok"
+    status = analysis["metadata"]["taxonomyStatus"]
+    # Every ordered pair of the three collections was compared.
+    assert (status["status"], status["probes"]) == ("ok", 6)
     # Only the live _key probe can find that each subtype's keys sit inside Account's.
     assert _shared_key_edges(analysis) == {("CheckingAccount", "Account"), ("SavingsAccount", "Account")}
 

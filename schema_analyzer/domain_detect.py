@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .domains import DOMAINS_DIR as _DOMAINS_DIR
-from .utils import split_domain_tokens
+from .utils import observed_field_names, singularize, split_domain_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +162,7 @@ def _extract_signal_tokens(snapshot: dict[str, Any]) -> set[str]:
             tokens.add(val.lower())
             tokens.update(split_domain_tokens(val))
 
-        for f in _iter_field_names_from_col(col):
+        for f in observed_field_names(col):
             tokens.add(f.lower())
 
     for g in snapshot.get("graphs_detailed") or []:
@@ -193,19 +193,6 @@ def _iter_type_values_from_col(col: dict[str, Any]) -> list[str]:
                 if isinstance(v, str) and v.strip():
                     values.append(v.strip())
     return values
-
-
-def _iter_field_names_from_col(col: dict[str, Any]) -> list[str]:
-    observed = col.get("observed_fields") or {}
-    if isinstance(observed.get("fields"), list):
-        return [f for f in observed["fields"] if isinstance(f, str)]
-    if isinstance(observed.get("by_type"), dict):
-        names: list[str] = []
-        for fields in observed["by_type"].values():
-            if isinstance(fields, list):
-                names.extend(f for f in fields if isinstance(f, str))
-        return names
-    return []
 
 
 def _build_spec_keywords(spec: dict[str, Any]) -> set[str]:
@@ -239,14 +226,18 @@ def _build_spec_keywords(spec: dict[str, Any]) -> set[str]:
 
 
 def _score(signal_tokens: set[str], keywords: set[str]) -> tuple[float, list[str]]:
-    """Jaccard-like overlap score between signal tokens and domain keywords."""
+    """Share of a domain's *keywords* that the signals name, and which ones.
+
+    A keyword also matches the other number of a word (a ``claims`` collection and a spec's
+    ``Claim``), unless the vocabulary lists both forms and one has matched already: a word
+    said once counts once.
+    """
     if not keywords:
         return 0.0, []
     matched = signal_tokens & keywords
-    if not matched:
-        return 0.0, []
-    score = len(matched) / len(keywords)
-    return score, sorted(matched)
+    said = {singularize(t) for t in signal_tokens} - {singularize(k) for k in matched}
+    matched |= {k for k in keywords if singularize(k) in said}
+    return len(matched) / len(keywords), sorted(matched)
 
 
 def _load_domain_specs() -> list[dict[str, Any]]:

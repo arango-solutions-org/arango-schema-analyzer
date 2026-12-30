@@ -228,6 +228,8 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
     """
     Stable v1 tool entrypoint. Accepts a request dict, returns a response dict.
     """
+    if not isinstance(request, dict):
+        return _error_response(op=None, code="INVALID_REQUEST", message="the request must be a JSON object")
     errors = validate_request_v1(request)
     if errors:
         # Not ``_error_response``: the request failed validation, so its raw

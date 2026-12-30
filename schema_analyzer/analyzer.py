@@ -29,6 +29,7 @@ from .defaults import (
     FINGERPRINT_DISPLAY_LENGTH,
     MAX_REPAIR_ATTEMPTS,
     MIN_LLM_BUDGET_MS,
+    MIN_TYPE_VALUE_COUNT,
     SAMPLE_VALUE_TOP_K,
 )
 from .domain_detect import DomainHint, detect_domain, domain_hint_from_context
@@ -546,7 +547,7 @@ class AgenticSchemaAnalyzer:
         graph_scope: str | None = None,
         entity_strategy: Literal["auto", "collection", "labels"] = "auto",
         max_entity_types: int | None = None,
-        min_type_value_count: int = 0,
+        min_type_value_count: int = MIN_TYPE_VALUE_COUNT,
         nested_field_depth: int = 0,
         property_sample_limit: int | None = None,
         allowed_value_limit: int | None = None,
@@ -676,71 +677,30 @@ class AgenticSchemaAnalyzer:
                 baseline_warning = "LLM provider not configured; returning deterministic baseline inference"
             logger.info("%s", baseline_warning)
             baseline = _infer_baseline(snapshot, entity_strategy)
-            stats_holder: dict[str, Any] = {
+            data: dict[str, Any] = {
                 "physicalMapping": baseline.get("physicalMapping", {}),
                 "conceptualSchema": baseline.get("conceptualSchema", {}),
-                "metadata": {"detectedPatterns": list(baseline.get("detectedPatterns", []))},
+                "metadata": {
+                    "confidence": BASELINE_NO_LLM_CONFIDENCE,
+                    "detectedPatterns": list(baseline.get("detectedPatterns", [])),
+                },
             }
-            _apply_snapshot_passes(db, stats_holder, snapshot)
-            # Enrichment must run on this path too. It is the *default* path — no LLM
-            # provider configured — so hooking only the LLM path in `_build_result` would
-            # leave the capability unreachable for most callers.
-            baseline_fk_status = self._detect_attribute_relationships(stats_holder, snapshot)
-            baseline_declared_status = self._apply_declared_references(stats_holder)
-            baseline_taxonomy_status = self._discover_taxonomy(stats_holder)
-            self._measure_denormalization(stats_holder, snapshot)
-
-            baseline_conceptual, baseline_physical = _schema_json(stats_holder)
-            baseline_payload = {
-                "conceptualSchema": baseline_conceptual,
-                "physicalMapping": baseline_physical,
-                "metadata": {},
-            }
-            annotate_provenance(baseline_payload, used_baseline=True)
-            stamp_temporal_provenance(baseline_payload, now=now_iso())
-            baseline_quality, baseline_health = build_quality_block(
-                baseline_conceptual, baseline_physical, snapshot, BASELINE_NO_LLM_CONFIDENCE, self.gold_reference
-            )
-            arango_product, arango_product_status = _arango_product_for(snapshot)
-            meta = AnalysisMetadata(
-                confidence=BASELINE_NO_LLM_CONFIDENCE,
-                timestamp=now_iso(),
-                analyzed_collection_counts=_collection_counts(snapshot),
-                detected_patterns=list(stats_holder["metadata"].get("detectedPatterns", [])),
-                entity_type_caps=baseline.get("entityTypeCaps") or None,
-                relationship_type_caps=baseline.get("relationshipTypeCaps") or None,
-                untyped_documents=baseline.get("untypedDocuments") or None,
-                warnings=[baseline_warning],
-                foreign_key_status=baseline_fk_status,
-                declared_reference_status=baseline_declared_status,
-                taxonomy_status=baseline_taxonomy_status,
-                assumptions=[],
-                review_required=True,
-                provider=str(self.llm_provider).lower() if self.llm_provider else None,
+            _apply_snapshot_passes(db, data, snapshot)
+            return self._build_result(
+                snapshot=snapshot,
+                data=data,
                 model=None,
+                errors=[],
+                warnings=[baseline_warning],
                 repair_attempts=0,
+                fingerprint=fingerprint,
+                cache_storage_key=cache_storage_key,
+                use_cache=use_cache,
+                prov=prov,
+                domain_hint=domain_hint,
+                entity_strategy=entity_strategy,
                 used_baseline=True,
-                detected_domain=domain_hint.domain if domain_hint else None,
-                detected_domain_confidence=domain_hint.confidence if domain_hint else None,
-                **_pass_metadata(stats_holder["metadata"]),
-                arango_product=arango_product,
-                arango_product_status=arango_product_status,
-                quality_metrics=baseline_quality,
-                health_score=baseline_health,
             )
-            meta = self._stamp_metadata(meta, prov=prov, physical_fingerprint=fingerprint, cache_hit=False)
-            result = AnalysisResult(
-                conceptual_schema=baseline_conceptual,
-                physical_mapping=baseline_physical,
-                metadata=meta,
-            )
-            if use_cache and isinstance(self.cache, AnalysisCache):
-                self.cache.set(
-                    cache_storage_key,
-                    _strip_provenance_for_cache(result.model_dump()),
-                    ttl_seconds=self.cache_ttl_seconds,
-                )
-            return result
 
         logger.info("Using LLM provider=%s", self.llm_provider)
         assert self.llm_provider is not None and api_key is not None and model is not None  # guaranteed by use_llm
@@ -789,7 +749,7 @@ class AgenticSchemaAnalyzer:
         graph_scope: str | None = None,
         entity_strategy: Literal["auto", "collection", "labels"] = "auto",
         max_entity_types: int | None = None,
-        min_type_value_count: int = 0,
+        min_type_value_count: int = MIN_TYPE_VALUE_COUNT,
         nested_field_depth: int = 0,
         property_sample_limit: int | None = None,
         allowed_value_limit: int | None = None,
@@ -927,7 +887,7 @@ class AgenticSchemaAnalyzer:
         graph_scope: str | None = None,
         entity_strategy: Literal["auto", "collection", "labels"] = "auto",
         max_entity_types: int | None = None,
-        min_type_value_count: int = 0,
+        min_type_value_count: int = MIN_TYPE_VALUE_COUNT,
         nested_field_depth: int = 0,
         property_sample_limit: int | None = None,
         allowed_value_limit: int | None = None,
@@ -1105,11 +1065,13 @@ class AgenticSchemaAnalyzer:
 
         if not TAXONOMY_AVAILABLE:
             return {"status": "unavailable", "reason": "conceptual-taxonomy is not installed"}
+        probe: dict[str, Any] = {}
         try:
             proposals = discover(
                 data,
                 db=self._db,
                 measure_containment=self.measure_key_containment and self._db is not None,
+                report=probe,
             )
             merge_into_analysis(data, proposals)
         except Exception as err:  # noqa: BLE001 - enrichment must never fail an analysis
@@ -1117,14 +1079,14 @@ class AgenticSchemaAnalyzer:
             return {"status": "degraded", "reason": str(err)}
 
         classes = (proposals or {}).get("abstractClasses") or []
-        return {"status": "ok", "abstractClasses": len(classes)}
+        return {"status": "ok", "abstractClasses": len(classes), **probe}
 
     def _build_result(
         self,
         *,
         snapshot: dict[str, Any],
         data: dict[str, Any],
-        model: str,
+        model: str | None,
         errors: list[str],
         warnings: list[str],
         repair_attempts: int,
@@ -1134,17 +1096,23 @@ class AgenticSchemaAnalyzer:
         prov: _ProvenanceStamp,
         domain_hint: DomainHint | None = None,
         entity_strategy: str = "auto",
+        used_baseline: bool = False,
     ) -> AnalysisResult:
+        """The result of every analysis path: enrichment, provenance, metadata and caching.
+
+        ``errors`` say why the model's answer was not used; ``used_baseline`` is set when no
+        model was asked. Either way the elements are the baseline's and need a review.
+        """
+        used_baseline = used_baseline or bool(errors)
         # setdefault, not get: the FK and declared-reference passes below append to
         # data["metadata"], and md must be that same dict.
         md = data.get("metadata")
         if not isinstance(md, dict):
             md = data["metadata"] = {}
 
-        # The LLM only ever saw the top-K discriminator values the snapshot
-        # sampled, so value drops apply to this path as much as to baseline
-        # inference. Not applicable under entity_strategy="collection"
-        # (discriminators are not used at all).
+        # Both the model and the baseline only saw the top-K discriminator values the
+        # snapshot sampled, so what was dropped is reported either way. Not applicable
+        # under entity_strategy="collection" (discriminators are not used at all).
         entity_type_caps: list[dict[str, Any]] = []
         relationship_type_caps: list[dict[str, Any]] = []
         untyped_documents: list[dict[str, Any]] = []
@@ -1158,15 +1126,14 @@ class AgenticSchemaAnalyzer:
             reported = md.get("confidence")
             confidence = float(reported) if isinstance(reported, (int, float)) else _compute_confidence(warnings)
         confidence = max(0.0, min(1.0, confidence))
-        review_required = self._review_required(confidence) or bool(errors)
+        review_required = self._review_required(confidence) or used_baseline
 
         # Before the passes below, whose additions no model wrote: tagged after them, an
         # inferred foreign key read ``llm``.
-        annotate_provenance(data, used_baseline=bool(errors))
+        annotate_provenance(data, used_baseline=used_baseline)
 
-        # Relational-pattern and taxonomy enrichment run here because this is where the
-        # baseline and LLM paths converge: both produce `data`, and both should gain the
-        # same relationships and class hierarchy. Running earlier would mean doing it twice.
+        # Relational-pattern and taxonomy enrichment run here because every path converges
+        # here: with or without a model, `data` gains the same relationships and classes.
         fk_status = self._detect_attribute_relationships(data, snapshot)
         declared_status = self._apply_declared_references(data)
         taxonomy_status = self._discover_taxonomy(data)
@@ -1191,7 +1158,7 @@ class AgenticSchemaAnalyzer:
             provider=str(self.llm_provider).lower() if self.llm_provider else None,
             model=model,
             repair_attempts=int(repair_attempts),
-            used_baseline=bool(errors),
+            used_baseline=used_baseline,
             detected_domain=domain_hint.domain if domain_hint else None,
             detected_domain_confidence=domain_hint.confidence if domain_hint else None,
             entity_type_caps=entity_type_caps or None,

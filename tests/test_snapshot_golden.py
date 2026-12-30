@@ -4,7 +4,6 @@ from datetime import datetime
 from pathlib import Path
 
 from schema_analyzer.field_types import DATE_PATTERN, DATETIME_PATTERN, KINDS
-from schema_analyzer.list_values import classify_list
 from schema_analyzer.snapshot import snapshot_physical_schema
 
 
@@ -189,7 +188,7 @@ class FakeDB:
                         if field and val is not None and s.get(field) != val:
                             continue
                         lists = [
-                            {"name": k, "scalars": classify_list(v) == "scalars"}
+                            {"name": k, "scalars": not any(isinstance(i, dict | list) for i in v)}
                             for k, v in s.items()
                             if isinstance(v, list)
                         ]

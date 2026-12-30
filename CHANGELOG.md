@@ -28,6 +28,30 @@
   `labelValue`, the entity's name is the label; the CSI export now records the old name as
   `labelValue`. The analyzer always writes `labelValue`, so this affects only mappings from
   elsewhere.
+- **A request that is not a JSON object gets an error response.** `run_tool` and the command
+  line crashed on a list, a number or `null`; the command line also crashed on invalid JSON.
+  Both now answer `INVALID_REQUEST`. An unreadable `--request`, `--prior-run` or
+  `--declared-references` file is reported by option and path instead of a traceback.
+- **`--out`, `--pretty` and `-v` work before a subcommand too.** They were ignored there.
+- **`taxonomyStatus` says when key containment was only partly measured.** It read `ok` when
+  the limit of 64 collection pairs ran out or a query failed; it is now `degraded`. With
+  `measureKeyContainment` it also reports `probes` and `maxProbes`, and `unmeasured` and
+  `failed` when there are any.
+- **Domain detection recognizes plural names.** Collections named `claims` and `policies`
+  did not match the `insurance` domain's `Claim` and `Policy`.
+- **A list attribute that a model left out of the mapping is marked.** A conceptual property
+  without a mapping entry got no `multiValued`, so its arrays were read whole; it now gets an
+  entry. A property that only the mapping has now gets its sampled `type`.
+
+### Changed
+- **Statistics read a shared collection once.** Entities or relationships that share a type
+  field are counted in one query instead of one query each. The counts are the same.
+
+### Removed
+- **`ConceptualSchema.get_entity_by_label`, `has_relationship_type` and `validate_pattern`**,
+  deprecated since 0.26.0.
+- `schema_analyzer.csi.CSI_VERSIONS`, which nothing used, and the internal helpers
+  `list_values.classify_list` and `list_values.list_fields_of`.
 
 ### Documentation
 - **Project links point to `arango-solutions-org/arango-schema-analyzer`.** The private

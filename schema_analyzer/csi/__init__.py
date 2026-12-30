@@ -50,7 +50,6 @@ CSI_VERSION_NESTED = "1.1"
 #: reader that does not know the key would read the whole list as one value, so
 #: :func:`to_csi` writes it only when the key is actually used.
 CSI_VERSION_LISTS = "1.2"
-CSI_VERSIONS = (CSI_VERSION, CSI_VERSION_NESTED, CSI_VERSION_LISTS)
 
 #: Keys an entity property mapping may hold besides its location (``field`` / ``path``),
 #: plus any key starting with ``x-``. Everything else is refused by readers.

@@ -143,8 +143,6 @@ def build_app(*, host: str | None = None, port: int | None = None):
             req = json.loads(request_json)
         except json.JSONDecodeError as e:
             return _error_response(op=None, code="INVALID_REQUEST", message=f"Invalid JSON: {e}")
-        if not isinstance(req, dict):
-            return _error_response(op=None, code="INVALID_REQUEST", message="request_json must be a JSON object")
         return run_tool(req)
 
     # --- typed per-operation tools (PRD §3.11) ---

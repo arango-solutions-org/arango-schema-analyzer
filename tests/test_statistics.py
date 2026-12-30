@@ -56,6 +56,9 @@ class _FakeAQL:
         if "LENGTH(@@c)" in query:
             col = bv["@c"]
             return _FakeCursor([self._totals[col]])
+        if "FILTER d[@field] IN @values COLLECT value = d[@field]" in query:
+            rows = [(v, self._filtered.get((bv["@c"], bv["field"], v))) for v in bv["values"]]
+            return _FakeCursor([{"value": v, "count": n} for v, n in rows if n])
         if "COLLECT WITH COUNT" in query and "@@collection" in query:
             # An entity count, over PhysicalMapping.aql_entity_match's fragment.
             field = bv.get("typeField") or bv["labelsField"]
@@ -499,3 +502,76 @@ def test_an_incomplete_label_mapping_is_uncounted_not_fatal() -> None:
     out = compute_statistics(db, {"collections": [{"name": "nodes", "type": "document"}]}, mapping, {})
     assert out["status"] == STATISTICS_STATUS_PARTIAL
     assert "Person" not in out["entities"]
+
+
+def _shared_type_field() -> dict:
+    def entity(value, **extra):
+        return {"style": "LABEL", "collectionName": "nodes", "typeField": "_type", "typeValue": value, **extra}
+
+    def rel(value):
+        return {
+            "style": "GENERIC_WITH_TYPE",
+            "edgeCollectionName": "edges",
+            "typeField": "rel",
+            "typeValue": value,
+        }
+
+    return {
+        "entities": {
+            "Person": entity("Person"),
+            "Order": entity("Order"),
+            "Ghost": entity("Ghost"),
+            "Alone": {**entity("x"), "typeField": "kind"},
+        },
+        "relationships": {"BOUGHT": rel("BOUGHT"), "KNOWS": rel("KNOWS")},
+    }
+
+
+_SHARED_SNAPSHOT = {"collections": [{"name": "nodes", "type": "document"}, {"name": "edges", "type": "edge"}]}
+
+
+def test_types_sharing_a_field_are_counted_in_one_query() -> None:
+    db = _FakeDB(
+        {"nodes": 90, "edges": 12},
+        {
+            ("nodes", "_type", "Person"): 10,
+            ("nodes", "_type", "Order"): 20,
+            ("nodes", "kind", "x"): 5,
+            ("edges", "rel", "BOUGHT"): 7,
+            ("edges", "rel", "KNOWS"): 3,
+        },
+    )
+    out = compute_statistics(db, _SHARED_SNAPSHOT, _shared_type_field())
+    assert out["status"] == STATISTICS_STATUS_OK
+    # A type value no document has is 0, as counting it on its own gives.
+    assert {k: v["estimated_count"] for k, v in out["entities"].items()} == {
+        "Person": 10,
+        "Order": 20,
+        "Ghost": 0,
+        "Alone": 5,
+    }
+    assert {k: v["edge_count"] for k, v in out["relationships"].items()} == {"BOUGHT": 7, "KNOWS": 3}
+    # Two collection lengths, one query per shared field, one for the type on its own.
+    assert len(db.aql.calls) == 5
+    assert sorted(bv["values"] for _, bv in db.aql.calls if "values" in bv) == [
+        ["BOUGHT", "KNOWS"],
+        ["Ghost", "Order", "Person"],
+    ]
+
+
+def test_a_failed_shared_count_leaves_its_types_uncounted() -> None:
+    db = _FakeDB({"nodes": 90, "edges": 12}, {("nodes", "kind", "x"): 5})
+    execute = db.aql.execute
+
+    def failing(query, bind_vars=None):
+        if "@values" in query:
+            db.aql.calls.append((query, bind_vars))
+            raise RuntimeError("boom")
+        return execute(query, bind_vars)
+
+    db.aql.execute = failing
+    out = compute_statistics(db, _SHARED_SNAPSHOT, _shared_type_field())
+    assert out["status"] == STATISTICS_STATUS_PARTIAL
+    assert out["entities"] == {"Alone": {"estimated_count": 5}}
+    assert out["relationships"] == {}
+    assert len(db.aql.calls) == 5  # the failed query is not repeated per type

@@ -12,9 +12,11 @@ from schema_analyzer.mapping import PhysicalMapping
 from schema_analyzer.owl_export import _subclass_edges, export_conceptual_model_as_owl_turtle
 from schema_analyzer.quality import compute_grounding_metrics
 from schema_analyzer.taxonomy import (
+    MAX_CONTAINMENT_PROBES,
     TAXONOMY_AVAILABLE,
     build_discriminators,
     discover,
+    measure_key_containment,
     merge_into_analysis,
     shard_family_members,
 )
@@ -316,3 +318,60 @@ def test_extent_checks_the_variable():
             variable="a; RETURN 1",
             realizations=[{"style": "COLLECTION", "collectionName": "c"}],
         )
+
+
+# ── key containment accounting ───────────────────────────────────────────────
+
+
+class _KeyDB:
+    """Answers the containment probe from ``{collection: keys}``; ``broken`` ones fail."""
+
+    def __init__(self, keys, broken=()):
+        self.keys, self.broken, self.aql = keys, broken, self
+
+    def execute(self, query, bind_vars=None):
+        if "@@child" not in query:  # the overlap of several subtypes
+            raise RuntimeError("not modelled")
+        child, parent = bind_vars["@child"], bind_vars["parent"]
+        if child in self.broken:
+            raise RuntimeError("boom")
+        own = self.keys[child]
+        return iter([{"ratio": len(own & self.keys[parent]) / len(own) if own else None}])
+
+
+def _mapped(names):
+    return {"entities": {n: {"style": "COLLECTION", "collectionName": n} for n in names}}
+
+
+@requires_taxonomy
+def test_containment_report_when_every_pair_was_compared():
+    db = _KeyDB({"A": {"1", "2"}, "B": {"1"}, "Empty": set()})
+    report: dict = {}
+    containment, _ = measure_key_containment(db, _mapped(db.keys), report=report)
+    assert [(c.child, c.parent) for c in containment] == [("B", "A")]
+    # An empty collection has no ratio, which is not a failure.
+    assert report == {"status": "ok", "probes": 6, "maxProbes": MAX_CONTAINMENT_PROBES}
+
+
+@requires_taxonomy
+def test_containment_report_says_what_the_limit_left_out():
+    db = _KeyDB({n: {n} for n in "ABCD"})
+    report: dict = {}
+    measure_key_containment(db, _mapped(db.keys), max_probes=5, report=report)
+    assert report == {"status": "degraded", "probes": 5, "maxProbes": 5, "unmeasured": 7}
+
+
+@requires_taxonomy
+def test_containment_report_counts_failed_queries():
+    db = _KeyDB({"A": {"1"}, "B": {"2"}, "C": {"3"}}, broken={"B"})
+    report: dict = {}
+    measure_key_containment(db, _mapped(db.keys), report=report)
+    assert report == {"status": "degraded", "probes": 6, "maxProbes": MAX_CONTAINMENT_PROBES, "failed": 2}
+
+
+@requires_taxonomy
+def test_discover_passes_the_report_on():
+    db = _KeyDB({n: {n} for n in sibling_analysis()["physicalMapping"]["entities"]})
+    report: dict = {}
+    discover(sibling_analysis(), db=db, measure_containment=True, report=report)
+    assert report["probes"] == 20

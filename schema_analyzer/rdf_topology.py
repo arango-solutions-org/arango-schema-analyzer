@@ -19,7 +19,6 @@ No DB round-trip beyond the snapshot; no LLM dependency.
 
 from __future__ import annotations
 
-import logging
 import re
 from typing import Any
 
@@ -30,8 +29,6 @@ from .defaults import (
     RDF_TYPE_PREDICATE_VALUES,
 )
 from .utils import SYSTEM_FIELDS, observed_field_names
-
-logger = logging.getLogger(__name__)
 
 _NAME_PATTERNS = tuple(re.compile(p) for p in RDF_TRIPLE_COLLECTION_NAME_PATTERNS)
 
