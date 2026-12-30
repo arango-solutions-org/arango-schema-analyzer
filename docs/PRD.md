@@ -1034,9 +1034,9 @@ relationship-type uniqueness validation below.
 Direct CSI validation and export continue to reject duplicate relationship types. Older
 CSI documents remain readable, and previous documents remain subject to the existing
 identity carry-forward rules. **Implementation**: `conceptual.py:119`
-(`_merge_repeated_relationship_types`), `csi/__init__.py:752`
-(`_relationship_uniqueness_issues`), `csi/__init__.py:306` (`to_csi` refuses duplicate
-types), `csi/__init__.py:800` (`validate_csi`), `tests/test_relationship_type_merge.py:136`
+(`_merge_repeated_relationship_types`), `csi/__init__.py:788`
+(`_relationship_uniqueness_issues`), `csi/__init__.py:329` (`to_csi` refuses duplicate
+types), `csi/__init__.py:823` (`validate_csi`), `tests/test_relationship_type_merge.py:136`
 (agreeing description kept), `tests/test_relationship_type_merge.py:141` (conflicting
 descriptions refused), `tests/test_relationship_type_merge.py:155` (description or
 reference given by one row kept), `tests/test_relationship_type_merge.py:163` (properties

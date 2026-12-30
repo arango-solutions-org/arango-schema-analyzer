@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Fixed
+- **JSON-LD keeps every superclass.** A class with several parents kept only the last one,
+  while Turtle listed them all. `rdfs:subClassOf` is now a list when there are several, and
+  still a single object when there is one.
+- **A line break in a name no longer breaks the Turtle export.** The file did not parse.
+- **The `sparql` export and `resolve` say where a foreign key is.** `physical` for a
+  `FOREIGN_KEY` relationship held only its style; it now also has `fromCollection`,
+  `fromFields`, `toCollection` and `toKeyFields`. `JOIN_TABLE` gets its join collection and
+  fields too.
+- **`from_csi` keeps where and when a schema was read.** Transaction time, valid time and
+  its source, the predecessor fingerprint, `source` and `direction` were lost, so writing
+  the document again claimed an ArangoDB source observed at export time, and it could not be
+  used with `previous`. A source other than the analyzer's own is kept as
+  `metadata.csiSource`, and `forward` as `metadata.csiDirection`; arguments to `to_csi` still
+  win. `producer` is not kept, because it names the tool that writes the document. The
+  default of `to_csi(direction=...)` is now `None`, which means the kept value, else
+  `"reverse"`.
+- **A foreign key keeps its whole mapping through CSI.** `source`, `graphs`, `firstSeenAt`,
+  `lastValidatedAt` and any other key now travel in `reference`.
+- **CSI renames reach every reference.** `tenantScope.tenantEntity`, a relationship's
+  `inverseOf`, and the member mappings and properties listed under `abstractClasses` kept
+  the old names.
+- **Renaming a `LABELS` entity no longer changes which documents it matches.** Without a
+  `labelValue`, the entity's name is the label; the CSI export now records the old name as
+  `labelValue`. The analyzer always writes `labelValue`, so this affects only mappings from
+  elsewhere.
+
 ## 0.26.2 — 2026-12-28
 
 Security and correctness fixes. Upgrade if you set `SCHEMA_ANALYZER_ALLOWED_HOSTS`, use

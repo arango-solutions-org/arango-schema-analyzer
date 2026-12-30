@@ -229,3 +229,11 @@ positive examples, then anything checked and deliberately left alone.
   relationship named the baseline's entities, not the model's. Each fix was reverted in
   turn and a test failed. Still open: entity-name clashes in `baseline.py` (needs a PRD
   rule), the exports, and everything under "Lower".
+- **2026-12-28, fixed the exports** from the second audit: JSON-LD superclasses, Turtle line
+  breaks, foreign-key and join-table locations, `from_csi` provenance, and CSI renames.
+  Found on the way and fixed: `inverseOf`, `abstractClasses` and a `LABELS` mapping without
+  `labelValue` were missed by the renames, and a lifted foreign key lost four keys. Each
+  fix was undone in turn and `tests/test_export_fidelity.py` failed. A new key that holds an
+  entity, relationship or property name must be added to `csi/naming.apply_owl_naming`, and
+  to `test_no_reference_keeps_an_old_name`. Still open: entity-name clashes in `baseline.py`
+  (needs a PRD rule) and everything under "Lower".

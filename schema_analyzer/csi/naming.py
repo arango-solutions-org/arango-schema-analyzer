@@ -298,8 +298,9 @@ def apply_owl_naming(
     Renames conceptual entities/properties/relationships and the matching
     ``arangoPhysicalMapping`` keys; records each renamed property's physical
     field (``properties.<name>.field``) when not already recorded. Idempotent:
-    conforming names pass through unchanged. Shard-family members and subclass
-    proposals follow the entity renames.
+    conforming names pass through unchanged. Shard-family members, subclass
+    proposals, abstract classes and ``tenantScope.tenantEntity`` follow the entity
+    renames, and a relationship's ``inverseOf`` the relationship ones.
 
     Raises :class:`SchemaAnalyzerError` (``INVALID_REQUEST``) when two different names
     would become one (``user`` and ``users`` both ``User``): the mapping is keyed by
@@ -335,6 +336,15 @@ def apply_owl_naming(
     phys_entities = physical.get("entities") or {}
 
     entity_renames: dict[str, str] = {}
+    raw_properties: dict[str, list[str]] = {}
+    # Each realization of an abstract class repeats the mapping of the entity it names, and
+    # may share its nested objects; detach them, so that no name is renamed twice.
+    abstracts = [a for a in conceptual.get("abstractClasses") or [] if isinstance(a, dict)]
+    realizations: list[dict[str, Any]] = []
+    for abstract in abstracts:
+        if isinstance(abstract.get("realizations"), list):
+            abstract["realizations"] = copy.deepcopy(abstract["realizations"])
+            realizations += [r for r in abstract["realizations"] if isinstance(r, dict)]
     for ent in conceptual.get("entities") or []:
         if not isinstance(ent, dict) or not isinstance(ent.get("name"), str):
             continue
@@ -346,7 +356,11 @@ def apply_owl_naming(
             ent["labels"] = [entity_renames.get(lb, lb) if lb == old else lb for lb in ent["labels"]]
 
         spec = phys_entities.get(old)
+        raw_properties[old] = [
+            p["name"] for p in ent.get("properties") or [] if isinstance(p, dict) and isinstance(p.get("name"), str)
+        ]
         _rename_properties(ent, spec if isinstance(spec, dict) else None, new, property_overrides, option_text)
+        _keep_label_value(spec, old, new)
 
     _refuse_clashes("entity names", entity_renames, "entity_overrides", option_text)
     # Physical-mapping entity keys follow the conceptual rename; the physical
@@ -380,29 +394,57 @@ def apply_owl_naming(
             val = rel.get(endpoint)
             if isinstance(val, str) and val in entity_renames:
                 rel[endpoint] = entity_renames[val]
+    for rel in conceptual.get("relationships") or []:
+        if isinstance(rel, dict) and isinstance(rel.get("inverseOf"), str):
+            rel["inverseOf"] = lower_camel(rel["inverseOf"], property_overrides)
     _refuse_clashes("relationship names", rel_renames, "property_overrides", option_text)
     if isinstance(phys_rels, dict) and rel_renames:
         rel_keys: dict[str, str] = {name: rel_renames.get(name, str(name)) for name in phys_rels}
         _refuse_clashes("mapped relationship names", rel_keys, "property_overrides", option_text)
         physical["relationships"] = {rel_keys[name]: spec for name, spec in phys_rels.items()}
 
-    # Entity names are referenced from three more places; leave none on the old name.
+    # Entity names are referenced from more places; leave none on the old name.
     families = [f for f in physical.get("shardFamilies") or [] if isinstance(f, dict)]
     refs = [(m, "entity") for f in families for m in f.get("members") or [] if isinstance(m, dict)]
     proposals = [p for p in conceptual.get("subClassOfProposals") or [] if isinstance(p, dict)]
     refs += [(p, end) for p in proposals for end in ("subClass", "superClass")]
-    abstracts = [a for a in conceptual.get("abstractClasses") or [] if isinstance(a, dict)]
     refs += [(a, "conceptualClass") for a in abstracts]
+    for spec in realizations:
+        old = spec.get("entity")
+        if isinstance(old, str) and old in entity_renames:
+            owner = {"properties": [{"name": n} for n in raw_properties[old]]}
+            _rename_properties(owner, spec, entity_renames[old], property_overrides, option_text)
+            _keep_label_value(spec, old, entity_renames[old])
+    refs += [(r, "entity") for r in realizations]
+    mapped = physical.get("entities")
+    specs = [*(mapped.values() if isinstance(mapped, dict) else []), *realizations]
+    scopes = [s.get("tenantScope") for s in specs if isinstance(s, dict)]
+    refs += [(scope, "tenantEntity") for scope in scopes if isinstance(scope, dict)]
     for holder, key in refs:
         if isinstance(holder.get(key), str) and holder[key] in entity_renames:
             holder[key] = entity_renames[holder[key]]
-    for abstract in abstracts:
-        for key in ("subClasses", "members"):
-            names = abstract.get(key)
-            if isinstance(names, list):
-                abstract[key] = [entity_renames.get(n, n) if isinstance(n, str) else n for n in names]
+    partial = [p for a in abstracts for p in a.get("partialProperties") or [] if isinstance(p, dict)]
+    lists = [(a, key) for a in abstracts for key in ("subClasses", "members")] + [(p, "presentOn") for p in partial]
+    for holder, key in lists:
+        names = holder.get(key)
+        if isinstance(names, list):
+            holder[key] = [entity_renames.get(n, n) if isinstance(n, str) else n for n in names]
+    shared = [p for a in abstracts for p in a.get("sharedProperties") or [] if isinstance(p, dict)]
+    for prop in shared + partial:
+        if isinstance(prop.get("name"), str):
+            prop["name"] = lower_camel(prop["name"], property_overrides)
 
     return doc
+
+
+def _keep_label_value(spec: Any, old: str, new: str) -> None:
+    """Record the stored label of a ``LABELS`` mapping that left it to its entity name.
+
+    Without a ``labelValue`` such a mapping matches the entity's name, so renaming the
+    entity would change which documents it reads.
+    """
+    if old != new and isinstance(spec, dict) and spec.get("style") in ("LABELS", "MULTI_LABEL"):
+        spec["labelValue"] = spec.get("labelValue") or old
 
 
 def _rename_properties(

@@ -71,10 +71,16 @@ PROPERTY_DESCRIPTIVE_KEYS = (
 _MAPPING_ID_RE = re.compile(r"^https?://[^\s?#]+$")
 
 
+def _default_source(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The ``provenance.source`` of an analysis this library ran: the ArangoDB snapshot."""
+    fingerprint = _meta_get(metadata, "physicalSchemaFingerprint", "physical_schema_fingerprint")
+    return {"kind": "arangodb", "fingerprint": fingerprint}
+
+
 def build_provenance(
     metadata: dict[str, Any] | None,
     *,
-    direction: str = "reverse",
+    direction: str | None = None,
     source: dict[str, Any] | None = None,
     producer: str = "arango-schema-analyzer",
     producer_version: str | None = None,
@@ -82,18 +88,27 @@ def build_provenance(
 ) -> dict[str, Any]:
     """Build the CSI ``provenance`` envelope from analysis metadata.
 
-    ``source`` defaults to an ArangoDB descriptor keyed off the snapshot
-    fingerprint already on the metadata; callers (e.g. the tool layer) may pass
-    a richer ``{"kind", "ref", "fingerprint"}``. ``publisher_uri`` is recorded as
+    ``source`` and ``direction`` default to the ones :func:`from_csi` kept from the
+    document the metadata came from (``csiSource`` / ``csiDirection``), else to an
+    ArangoDB descriptor keyed off the snapshot fingerprint already on the metadata, and
+    ``"reverse"``; callers (e.g. the tool layer) may pass a richer
+    ``{"kind", "ref", "fingerprint"}``. ``publisher_uri`` is recorded as
     ``publisher.uri``, the namespace the document's mapping ids are minted under.
     """
     meta = metadata if isinstance(metadata, dict) else {}
-    fingerprint = _meta_get(meta, "physicalSchemaFingerprint", "physical_schema_fingerprint")
+    if not (isinstance(source, dict) and source):
+        kept = meta.get("csiSource")
+        if isinstance(kept, dict) and isinstance(kept.get("kind"), str) and kept["kind"]:
+            source = copy.deepcopy(kept)
+        else:
+            source = _default_source(meta)
+    if direction is None:
+        direction = meta["csiDirection"] if meta.get("csiDirection") in ("reverse", "forward") else "reverse"
     prov: dict[str, Any] = {
         "producer": producer,
         "producerVersion": producer_version or library_version(),
         "direction": direction,
-        "source": source if isinstance(source, dict) and source else {"kind": "arangodb", "fingerprint": fingerprint},
+        "source": source,
         "generatedAt": _meta_get(meta, "analysisCompletedAt", "analysis_completed_at", "timestamp"),
     }
     confidence = _meta_get(meta, "confidence")
@@ -127,7 +142,7 @@ def build_provenance(
 def to_csi(
     analysis: Any,
     *,
-    direction: str = "reverse",
+    direction: str | None = None,
     source: dict[str, Any] | None = None,
     producer: str = "arango-schema-analyzer",
     producer_version: str | None = None,
@@ -199,7 +214,7 @@ def to_csi(
 def _to_csi(
     analysis: Any,
     *,
-    direction: str = "reverse",
+    direction: str | None = None,
     source: dict[str, Any] | None = None,
     producer: str = "arango-schema-analyzer",
     producer_version: str | None = None,
@@ -537,20 +552,6 @@ def _settle_property_mappings(doc: dict[str, Any], metadata: dict[str, Any]) -> 
     return doc
 
 
-#: Keys of a ``FOREIGN_KEY`` physical mapping carried onto the conceptual relationship.
-#: ``id`` is its mapping identity (issue #42); it travels with the reference both ways.
-_REFERENCE_FIELDS = (
-    "fromCollection",
-    "fromFields",
-    "toCollection",
-    "toKeyFields",
-    "confidence",
-    "method",
-    "evidence",
-    "id",
-)
-
-
 def _lift_attribute_references(doc: dict[str, Any]) -> dict[str, Any]:
     """Move ``FOREIGN_KEY`` relationships from the physical mapping onto the conceptual one.
 
@@ -559,7 +560,9 @@ def _lift_attribute_references(doc: dict[str, Any]) -> dict[str, Any]:
     no edge collection to name. Emitting it physically produced an invalid document, so the
     relationship rides the conceptual layer — which CSI leaves open to additive fields — with
     its join described under ``reference`` (``origin`` = ``declared`` or ``inferred``).
-    :func:`from_csi` restores the physical mapping, so the round trip is lossless.
+    Every key of the mapping travels there except ``style``, which :func:`from_csi` puts
+    back, and ``enforced: false``, which it assumes; so the round trip is lossless. ``id``
+    is the mapping identity (issue #42).
     """
     physical = doc.get("arangoPhysicalMapping")
     rels = physical.get("relationships") if isinstance(physical, dict) else None
@@ -580,7 +583,7 @@ def _lift_attribute_references(doc: dict[str, Any]) -> dict[str, Any]:
     unattributed: list[str] = []
     for name in [n for n, spec in rels.items() if isinstance(spec, dict) and spec.get("style") == "FOREIGN_KEY"]:
         spec = rels.pop(name)
-        reference = {key: spec[key] for key in _REFERENCE_FIELDS if key in spec}
+        reference = {k: v for k, v in spec.items() if k != "style" and not (k == "enforced" and v is False)}
         reference["origin"] = "declared" if spec.get("method") == "declared" else "inferred"
         targets = by_type.get(name, [])
         if not targets:
@@ -622,14 +625,19 @@ def _restore_attribute_references(conceptual: Any, physical: Any) -> tuple[Any, 
             )
         reference = dict(rel.pop("reference"))
         reference.pop("origin", None)
-        pm_rels[rel["type"]] = {"style": "FOREIGN_KEY", **reference, "enforced": False}
+        reference.pop("style", None)
+        pm_rels[rel["type"]] = {"style": "FOREIGN_KEY", "enforced": False, **reference}
     return conceptual, physical
 
 
 def from_csi(csi: dict[str, Any]) -> dict[str, Any]:
     """Adapt a CSI v1 document into the ``{conceptualSchema, physicalMapping,
     metadata}`` shape this library's consumers (diff, gold, quality, exports)
-    accept. Provenance is folded into ``metadata`` (confidence / timestamp).
+    accept. Provenance is folded into ``metadata``: confidence, timestamp, the
+    transaction and valid time, the predecessor fingerprint and, when they are not what
+    :func:`to_csi` would write by itself, the source and direction (``csiSource`` /
+    ``csiDirection``). ``to_csi`` writes them all again; ``producer`` is not kept, since
+    it names the tool that writes a document.
 
     Accepts ``csiVersion`` ``"1"``, ``"1.1"`` and ``"1.2"``; a property mapping's ``path``
     (a value inside a nested object) and ``multiValued`` (an attribute holding a list) are
@@ -659,6 +667,15 @@ def from_csi(csi: dict[str, Any]) -> dict[str, Any]:
     src = prov.get("source")
     if isinstance(src, dict) and isinstance(src.get("fingerprint"), str):
         metadata["physicalSchemaFingerprint"] = src["fingerprint"]
+    if isinstance(src, dict) and src and src != _default_source(metadata):
+        metadata["csiSource"] = copy.deepcopy(src)
+    if prov.get("direction") == "forward":
+        metadata["csiDirection"] = "forward"
+    for key in ("transactionTime", "validTimeSource", "predecessorFingerprint"):
+        if isinstance(prov.get(key), str):
+            metadata[key] = prov[key]
+    if isinstance(prov.get("validTime"), dict):
+        metadata["validTime"] = dict(prov["validTime"])
     publisher = prov.get("publisher")
     if isinstance(publisher, dict) and isinstance(publisher.get("uri"), str):
         metadata["publisherUri"] = publisher["uri"]

@@ -142,7 +142,8 @@ def _foreign_key_location(mapping: Any) -> list[tuple[str, str]]:
 
 
 def _ttl_escape(s: str) -> str:
-    return s.replace("\\", "\\\\").replace('"', '\\"')
+    """Escape *s* for a quoted Turtle literal, which may not hold a raw line break."""
+    return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
 
 
 def _cardinality_characteristics(pattern: str | None) -> tuple[bool, bool]:
@@ -517,7 +518,15 @@ def export_conceptual_model_as_jsonld(
             member_node = {"@id": iri(member), "@type": "owl:Class"}
             class_nodes[member] = member_node
             graph.append(member_node)
-        member_node["rdfs:subClassOf"] = {"@id": fam_id}
+        # One superclass stays a bare object; a class with several gets a list.
+        superclass = {"@id": fam_id}
+        held = member_node.get("rdfs:subClassOf")
+        if held is None:
+            member_node["rdfs:subClassOf"] = superclass
+        elif isinstance(held, list):
+            held.append(superclass)
+        else:
+            member_node["rdfs:subClassOf"] = [held, superclass]
 
     for r in rels:
         rtype = r["type"]
