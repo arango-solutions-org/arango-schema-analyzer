@@ -27,8 +27,9 @@ from typing import TYPE_CHECKING, Any
 
 from ._arango import is_edge_type
 from .conceptual import _merge_repeated_relationship_types
+from .consent import NOT_APPLIED, ConsentError, safe_error, same_consent
 from .provenance import compute_valid_time, prior_valid_from, producer_versions, stamp_temporal_provenance
-from .snapshot import fingerprint_physical_counts, fingerprint_physical_shape
+from .snapshot import consent_excluded_names, fingerprint_physical_counts, fingerprint_physical_shape
 from .statistics import STATISTICS_STATUS_SKIPPED_NO_DB, compute_statistics
 from .types import AnalysisMetadata, AnalysisResult, now_iso
 from .utils import normalize_analysis_dict
@@ -37,6 +38,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from arango.database import StandardDatabase
+
+    from .consent import ConsentPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -52,15 +55,16 @@ def assess_change_state(
     prior_shape: str | None = None,
     prior_counts: str | None = None,
     exclude_collections: Iterable[str] | None = None,
+    consent: ConsentPolicy | None = None,
 ) -> dict[str, Any]:
     """Derive the four-valued change state by comparing cheap fingerprints.
 
     Returns ``{"status", "shapeFingerprint", "countsFingerprint"}``. Pass the
     prior run's ``metadata.shapeFingerprint`` / ``countsFingerprint``; omitting
-    either yields ``no_cache``.
+    either yields ``no_cache``. Collections ``consent`` withholds are never probed.
     """
-    shape = fingerprint_physical_shape(db, exclude_collections=exclude_collections)
-    counts = fingerprint_physical_counts(db, exclude_collections=exclude_collections)
+    shape = fingerprint_physical_shape(db, exclude_collections=exclude_collections, consent=consent)
+    counts = fingerprint_physical_counts(db, exclude_collections=exclude_collections, consent=consent)
 
     if not prior_shape or not prior_counts:
         status = CHANGE_NO_CACHE
@@ -74,18 +78,28 @@ def assess_change_state(
     return {"status": status, "shapeFingerprint": shape, "countsFingerprint": counts}
 
 
-def _minimal_snapshot(db: StandardDatabase) -> dict[str, Any]:
+def _minimal_snapshot(
+    db: StandardDatabase,
+    *,
+    exclude_collections: Iterable[str] | None = None,
+    consent: ConsentPolicy | None = None,
+) -> dict[str, Any]:
     """Cheap ``{collections: [{name, type}]}`` from ``db.collections()`` — no
     discriminator detection, no sampling. Enough for ``compute_statistics`` to
-    map entities/relationships to collection row counts."""
+    map entities/relationships to collection row counts. Leaves out the
+    collections the change state was assessed without, so statistics never
+    count them."""
     info = db.collections()
     entries: list[dict[str, Any]] = []
     items = info if isinstance(info, list) else []
+    excluded = set(exclude_collections or ())
+    if consent is not None:
+        excluded |= consent_excluded_names(items, consent)
     for c in items:
         if not isinstance(c, dict):
             continue
         name = c.get("name")
-        if not isinstance(name, str) or not name or name.startswith("_"):
+        if not isinstance(name, str) or not name or name.startswith("_") or name in excluded:
             continue
         entries.append({"name": name, "type": "edge" if is_edge_type(c.get("type")) else "document"})
     return {"collections": entries}
@@ -159,25 +173,48 @@ def refresh_statistics(
     prior: AnalysisResult | dict[str, Any],
     *,
     exclude_collections: Iterable[str] | None = None,
+    consent: ConsentPolicy | None = None,
 ) -> AnalysisResult:
     """Stats-only refresh: preserve the prior conceptual schema + physical
     mapping, recompute just the statistics block against ``db``, and update the
     counts fingerprint. Skips snapshotting/discriminator/sampling/LLM.
 
-    ``exclude_collections`` must match what the change state was assessed with, so
-    the stored counts fingerprint is the one the next run compares against.
+    ``exclude_collections`` and ``consent`` must match what the change state was
+    assessed with, so the stored counts fingerprint is the one the next run compares
+    against, and statistics never count a collection left out of it. A ``prior``
+    recorded under another consent, or none, is refused before ``db`` is read, so a
+    refresh never carries forward what the prior's analysis offered.
     """
+    # Read as ``analyze_incremental`` reads it, before the rest of ``prior`` is validated.
+    if isinstance(prior, AnalysisResult):
+        recorded = prior.metadata.consent
+    else:
+        meta = prior.get("metadata") if isinstance(prior, dict) else None
+        recorded = meta.get("consent") if isinstance(meta, dict) else None
+    if not same_consent(recorded, consent):
+        raise ConsentError(NOT_APPLIED)
     pr = coerce_prior(prior)
-    snapshot = _minimal_snapshot(db)
+    # Coercion can rebuild incomplete metadata without its consent; the result would
+    # then carry none forward, so it must still match.
+    if not same_consent(pr.metadata.consent, consent):
+        raise ConsentError(NOT_APPLIED)
+    # The record alone does not make the prior's mappings safe to carry forward.
+    if consent is not None and consent.output_violations(
+        {"physicalMapping": pr.physical_mapping, "conceptualSchema": pr.conceptual_schema}
+    ):
+        raise ConsentError(NOT_APPLIED)
+    snapshot = _minimal_snapshot(db, exclude_collections=exclude_collections, consent=consent)
     try:
-        stats = compute_statistics(db, snapshot, pr.physical_mapping, pr.conceptual_schema)
+        stats = compute_statistics(db, snapshot, pr.physical_mapping, pr.conceptual_schema, consent=consent)
     except Exception as exc:  # pragma: no cover - defensive
-        logger.warning("stats-only refresh failed to compute statistics: %s", exc)
+        logger.warning("stats-only refresh failed to compute statistics: %s", safe_error(exc, consent))
         stats = None
 
     # Counts moved but shape did not, so the schema definition is unchanged.
     conceptual, physical, update = revalidated_copy(pr)
-    update["counts_fingerprint"] = fingerprint_physical_counts(db, exclude_collections=exclude_collections)
+    update["counts_fingerprint"] = fingerprint_physical_counts(
+        db, exclude_collections=exclude_collections, consent=consent
+    )
     update["incremental_refresh"] = "stats_only"
     update["cache_hit"] = False
     if stats is not None:

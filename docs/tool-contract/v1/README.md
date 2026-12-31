@@ -96,7 +96,7 @@ the full description of each option. Unknown keys are refused.
 
 `analyze` uses all of them. `snapshot` uses only those that decide what is read:
 `graphScope`, `sampling`, `samplingSeed`, `propertySampleLimit`, `allowedValueLimit`,
-`nestedFieldDepth`, `sampleLimitPerCollection` and `includeSamplesInSnapshot`.
+`nestedFieldDepth`, `sampleLimitPerCollection`, `includeSamplesInSnapshot` and `consent`.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -123,6 +123,7 @@ the full description of each option. Unknown keys are refused.
 | `useCache` | `true` | Reuse a cached analysis for the same schema and options. |
 | `cache` | none | `{"type": "filesystem", "directory"}`. Nothing is cached unless this is set. |
 | `cacheTtlSeconds` | 86400 | Cache lifetime (0 to 31,536,000). |
+| `consent` | none | A source owner's consent declaration; see *Source-owner consent* below. |
 
 ### `outputOptions`
 
@@ -144,6 +145,27 @@ the full description of each option. Unknown keys are refused.
 - `input.analysis`: required by `export`, `docs`, `owl`, `resolve`, `csi` and `diff`.
 - `input.previousAnalysis`: required by `diff`; on `analyze` it runs incremental analysis
   against that prior result.
+
+### Source-owner consent (`analysisOptions.consent`)
+
+`snapshot` and `analyze` take `analysisOptions.consent: {"document", "sourceId"?}`:
+
+- **`document`:** a consent declaration's JSON text (`docs/consent/v1/consent_v1.schema.json`),
+  exactly as written. Its SHA-256 is the declaration's identity.
+- **`sourceId`:** the id the declaration must carry. Default: `arango:<connection.database>`.
+
+The declaration is checked before the database is touched. A malformed declaration, or
+one for another source, fails with `INVALID_ARGUMENT` and a fixed message.
+
+What the result carries:
+- `metadata.consent` is `{sha256, revision, mode}`, and the `csi` operation writes it as
+  `provenance.consent`.
+- Withheld collections and attributes appear nowhere in it.
+
+How errors behave while a request carries a declaration:
+- Validation errors name only the failing location, never a value.
+- Other errors keep their `code`; a message that is not a fixed consent refusal is replaced.
+- Server logs record an error's type, not its text or traceback.
 
 ## Examples
 

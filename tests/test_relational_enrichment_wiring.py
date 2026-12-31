@@ -108,7 +108,7 @@ def test_containment_probing_is_opt_in_even_with_a_database(sample_fk_overlap, m
     built: list = []
 
     class _Sampler:
-        def __init__(self, db):
+        def __init__(self, db, consent=None):
             built.append(db)
 
         def __call__(self, *args):

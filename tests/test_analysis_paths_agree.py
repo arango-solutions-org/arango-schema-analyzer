@@ -117,7 +117,7 @@ def test_analysis_WhenTheSnapshotPassesWriteMetadata_ShouldCarryEveryBlockOnEver
         "tenantScopeReport": "tenant_scope_report",
     }
 
-    def passes(db, data, snapshot):
+    def passes(db, data, snapshot, consent=None):
         md = data.setdefault("metadata", {})
         for key in written:
             md[key] = "ok" if key.endswith(("Status", "_status")) else {"from": key}

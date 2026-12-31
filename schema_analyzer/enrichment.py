@@ -17,11 +17,12 @@ to work.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .allowed_values import apply_allowed_values
 from .arango_products import detect_arango_products
 from .baseline import add_label_aliases, mark_list_type_fields
+from .consent import safe_error
 from .field_types import apply_field_types
 from .graph_membership import compute_graph_membership
 from .graphrag import detect_graphrag
@@ -30,6 +31,9 @@ from .multitenancy import classify_multitenancy
 from .nested_fields import apply_field_locations
 from .rdf_topology import detect_rdf_topology
 from .reconcile import reconcile_physical_mapping, strip_unknown_collection_names
+
+if TYPE_CHECKING:
+    from .consent import ConsentPolicy
 from .shard_families import detect_shard_families
 from .sharding_profile import classify_sharding_profile
 from .statistics import STATISTICS_STATUS_SKIPPED_NO_DB, compute_statistics
@@ -318,6 +322,7 @@ def _apply_statistics(
     db: Any,
     data: dict[str, Any],
     snapshot: dict[str, Any],
+    consent: ConsentPolicy | None = None,
 ) -> None:
     """
     Run the per-relationship statistics pass (issue #3) and stamp its
@@ -348,9 +353,10 @@ def _apply_statistics(
             snapshot,
             data.get("physicalMapping") or {},
             data.get("conceptualSchema"),
+            consent=consent,
         )
     except Exception as exc:  # pragma: no cover — defensive
-        logger.warning("statistics computation failed: %s", exc)
+        logger.warning("statistics computation failed: %s", safe_error(exc, consent))
         meta["statistics_status"] = STATISTICS_STATUS_SKIPPED_NO_DB
         return
 

@@ -2,7 +2,79 @@
 
 ## Unreleased
 
+### Added
+- **Source-owner consent: an analysis option that withholds collections and attributes
+  (issue #70, contextual-data-fabric ADR-0008).** A data-source owner's consent
+  declaration lists collections (`tables`) and attributes (`columns`, dotted when nested)
+  that are not offered, or, in `allow` mode, the only ones that are.
+  - **Interfaces:**
+    - tool contract and MCP: `analysisOptions.consent: {document, sourceId?}` on
+      `snapshot` and `analyze`;
+    - CLI: `--consent FILE` / `--source-id` on `snapshot`, `analyze`, `docs` and `owl`;
+    - Python: `load_consent(...)` and `analyze_physical_schema(db, consent=...)`, also on
+      the async and incremental methods.
+  - **Checks:** the declaration is validated before the database is touched (schema,
+    blank names, malformed paths, repeated keys, size limits, `sourceId`). It is
+    fingerprinted by the SHA-256 of its bytes. Refusals use fixed messages that repeat
+    nothing from it.
+  - **Enforcement:**
+    - A withheld collection is never queried.
+    - Withheld attributes are removed inside every database query (`LET d = <projection>`),
+      so their values never leave ArangoDB.
+    - Edges into withheld collections are filtered out, and edge counts include only
+      edges between offered collections.
+    - Indexes, shard keys, validation rules, computed values and graphs lose withheld
+      names.
+    - FK probes, declared references and taxonomy probes never touch withheld items.
+    - Random sampling probes and draws only offered collections, and the denormalization
+      measurement (`measureDenormalization`) reads only offered edges and skips a field
+      that has a withheld attribute nested under it.
+    - A final check refuses any output that still names one.
+    - Under consent, errors and logs (tool, MCP, CLI included) give an error's type,
+      never its text.
+  - **Provenance:**
+    - `metadata.consent` is `{sha256, revision, mode}`; it is `null` without a declaration.
+    - CSI `provenance.consent` is additive and optional, with no `csiVersion` change.
+    - A cached or prior result is reused only under the same declaration.
+  - **Name matching (ADR-0008 D1):**
+    - Names are compared as whole dot-separated segments. In `exclude` mode a declared
+      collection and a physical one match when either name ends with the other
+      (excluding `public.payroll` withholds `payroll`); `allow` mode is unchanged.
+    - Full Unicode case folding with the published table `docs/consent/v1/case_folding.json`
+      (`straße` ~ `STRASSE`), generated from `CaseFolding.txt` at one Unicode version
+      (16.0.0, proposed), never with the interpreter's `str.casefold()`: every Python,
+      and contextual-data-fabric and r2g-arango with the same table, match alike.
+      `scripts/generate_case_folding.py` regenerates it.
+    - Inside AQL, `LOWER` and then that table, looked up one code point at a time (never
+      `SUBSTITUTE`, which matches by the server locale's ICU collation and so rewrites
+      characters the table does not fold). Each analysis first reads the server's `LOWER`
+      over every block the table folds in; an attribute whose name holds a character
+      the server folds differently is withheld, with a count-only warning, and a check
+      that cannot run refuses the analysis.
+  - **Parents of withheld attributes:** with `address.street` excluded, `address` is
+    still read (with `street` removed inside the query) so `address.city` is found, but
+    `address` is never mapped, probed for foreign keys or verified as a declared
+    reference, and an edge's endpoint types are not looked up through a type field
+    holding a withheld attribute (`DOCUMENT()` returns the stored vertex whole; the
+    endpoints are resolved by collection name instead), since each of those uses the
+    stored value whole.
+  - **Shared schema:** `consent_v1.schema.json` is published here, the canonical copy,
+    bundled at `schema_analyzer/consent/v1/` and in the sdist at `docs/consent/v1/`
+    beside `consent_policy_vectors.json`. contextual-data-fabric and r2g-arango pin
+    byte-identical copies from a release. The content is contextual-data-fabric's interim
+    copy except `$id` and `$comment`.
+  - **Output change:** `metadata.consent` is a new field, and the tool request schema
+    gains `analysisOptions.consent`. Without a declaration, nothing else changes.
+  - **Provisional:** several choices await the declaration's owners (U1–U13, T2.4,
+    T9.2). They are recorded in the PRD by a separate documentation change;
+    the Unicode version and the qualified-name vector are provisional until agreed with
+    contextual-data-fabric and r2g-arango (`docs/consent/v1/README.md`).
+
 ### Fixed
+- **A stats-only refresh no longer counts collections the change check left out.**
+  `analyze_incremental(exclude_collections=...)` compared fingerprints without those
+  collections, but when only counts had changed, `refresh_statistics` still listed every
+  collection, so its statistics counted the excluded ones too. It now leaves them out.
 - **JSON-LD keeps every superclass.** A class with several parents kept only the last one,
   while Turtle listed them all. `rdfs:subClassOf` is now a list when there are several, and
   still a single object when there is one.

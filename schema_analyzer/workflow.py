@@ -4,13 +4,16 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .defaults import MAX_REPAIR_ATTEMPTS, MAX_RETRIES, RETRY_BASE_DELAY
 from .errors import SchemaAnalyzerError
 from .providers.base import AsyncLLMProvider, LLMProvider, LLMResponse
 from .utils import extract_first_json_object
 from .validation import validate_analysis_output
+
+if TYPE_CHECKING:
+    from .consent import ConsentPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -66,12 +69,17 @@ def _repair_prompt(*, validation_errors: list[str], previous_json: str) -> str:
     )
 
 
-def _parse_and_validate(resp: LLMResponse, repair_attempts: int, max_repair_attempts: int) -> WorkflowResult | str:
+def _parse_and_validate(
+    resp: LLMResponse, repair_attempts: int, max_repair_attempts: int, consent: ConsentPolicy | None = None
+) -> WorkflowResult | str:
     """
     Parse and validate an LLM response.
 
     Returns a WorkflowResult on success, or the next prompt string if repair is needed.
     Raises SchemaAnalyzerError on fatal parse/validation failures.
+
+    Under ``consent`` (issue #70) a validation failure is logged by its count only: the
+    messages quote the model's answer, which may name a withheld item it guessed.
     """
     try:
         json_str = extract_first_json_object(resp.text)
@@ -88,15 +96,16 @@ def _parse_and_validate(resp: LLMResponse, repair_attempts: int, max_repair_atte
         logger.info("LLM output validated successfully after %d repair attempt(s)", repair_attempts)
         return WorkflowResult(data=data, repair_attempts=repair_attempts)
 
+    described = f"{len(errors)} error(s)" if consent is not None else errors
     if repair_attempts >= max_repair_attempts:
-        logger.warning("Validation failed after %d repair attempts: %s", repair_attempts, errors)
+        logger.warning("Validation failed after %d repair attempts: %s", repair_attempts, described)
         raise SchemaAnalyzerError(
             "LLM output failed schema validation after repair attempts",
             code="VALIDATION_ERROR",
             cause=None,
         )
 
-    logger.info("Validation failed, initiating repair attempt %d: %s", repair_attempts + 1, errors)
+    logger.info("Validation failed, initiating repair attempt %d: %s", repair_attempts + 1, described)
     return _repair_prompt(validation_errors=errors, previous_json=json_str)
 
 
@@ -134,6 +143,7 @@ def run_generate_validate_repair(
     timeout_ms: int,
     max_repair_attempts: int = MAX_REPAIR_ATTEMPTS,
     max_retries: int = MAX_RETRIES,
+    consent: ConsentPolicy | None = None,
 ) -> WorkflowResult:
     """
     Agentic loop: generate -> parse -> validate -> repair (if needed) -> finalize.
@@ -155,7 +165,7 @@ def run_generate_validate_repair(
         )
         logger.debug("LLM response received: %d chars", len(resp.text or ""))
 
-        result = _parse_and_validate(resp, repair_attempts, max_repair_attempts)
+        result = _parse_and_validate(resp, repair_attempts, max_repair_attempts, consent)
         if isinstance(result, WorkflowResult):
             return result
         repair_attempts += 1
@@ -198,6 +208,7 @@ async def async_generate_validate_repair(
     timeout_ms: int,
     max_repair_attempts: int = MAX_REPAIR_ATTEMPTS,
     max_retries: int = MAX_RETRIES,
+    consent: ConsentPolicy | None = None,
 ) -> WorkflowResult:
     """Async version of run_generate_validate_repair."""
     repair_attempts = 0
@@ -215,7 +226,7 @@ async def async_generate_validate_repair(
         )
         logger.debug("LLM response received: %d chars", len(resp.text or ""))
 
-        result = _parse_and_validate(resp, repair_attempts, max_repair_attempts)
+        result = _parse_and_validate(resp, repair_attempts, max_repair_attempts, consent)
         if isinstance(result, WorkflowResult):
             return result
         repair_attempts += 1

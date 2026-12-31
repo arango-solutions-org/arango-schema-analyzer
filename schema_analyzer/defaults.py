@@ -347,6 +347,17 @@ FK_PROBE_SAMPLE_SIZE = 50
 # silently truncating.
 FK_MAX_PROBES = 200
 
+# Source-owner consent declarations (issue #70). Operational bounds on a declaration,
+# far above what an owner writes by hand; a larger one is refused before parsing.
+CONSENT_MAX_BYTES = 1_048_576
+# Collection and attribute names across both lists of a scope.
+CONSENT_MAX_NAMES = 10_000
+# Dotted attribute paths: segments per path and characters per path.
+CONSENT_MAX_PATH_SEGMENTS = 32
+CONSENT_MAX_PATH_LENGTH = 1_024
+# Nesting levels the in-query attribute projection builds; a deeper listed path is refused.
+CONSENT_MAX_PROJECTION_DEPTH = 16
+
 # Denormalization measurement (PRD §6.2, opt-in via ``measureDenormalization``): edges
 # read per probe, and probes per analysis. One probe covers one edge field against one
 # endpoint vertex collection on one side (``_from`` / ``_to``); past the cap the run

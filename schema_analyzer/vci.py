@@ -39,19 +39,24 @@ e._from == ...``), which is why r2g can provision it on request.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ._arango import aql_first
 from .defaults import DENORMALIZATION_MAX_PROBES, DENORMALIZATION_SAMPLE_SIZE
 from .utils import SYSTEM_FIELDS, collections_by_name, observed_field_names
+
+if TYPE_CHECKING:
+    from .consent import ConsentPolicy
 
 logger = logging.getLogger(__name__)
 
 # Of the first @sample edges that hold a non-null @field and point into @vertices on
 # @side, how many hold the same value as the vertex they point to. Field names are bind
 # parameters read with [] so a dotted or reserved-word name is one literal attribute.
+# ``{head}`` opens the read (``FOR e IN @@edges`` without a consent policy; see
+# :func:`measure_denormalization`).
 _DUPLICATION_AQL = """
-FOR e IN @@edges
+{head}
   FILTER e[@field] != null AND IS_SAME_COLLECTION(@vertices, e[@side])
   LIMIT @sample
   LET v = DOCUMENT(e[@side])
@@ -143,8 +148,14 @@ def measure_denormalization(
     *,
     sample_size: int = DENORMALIZATION_SAMPLE_SIZE,
     max_probes: int = DENORMALIZATION_MAX_PROBES,
+    consent: ConsentPolicy | None = None,
 ) -> dict[str, Any] | None:
     """Measure how often each denormalized edge field copies its endpoint vertex (PRD §6.2).
+
+    Under ``consent`` (issue #70) the edges are read as every other query reads them:
+    edges into a withheld collection are left out, and the edge is projected. A field
+    with a withheld attribute nested under it, on the edge or the vertex, is not
+    measured: the comparison reads the stored values whole.
 
     :func:`detect_vci` finds edge fields that share a name with an endpoint vertex's field,
     from the snapshot alone. A shared name is not a copy (``name``, ``createdAt``), so this
@@ -162,6 +173,10 @@ def measure_denormalization(
         return None
     collections = collections_by_name(snapshot)
     probes = unmeasured = failed = 0
+    if consent is not None:
+        from .snapshot import _reads_for
+
+        offered = list(collections)
 
     for mapping in rels.values():
         if not isinstance(mapping, dict):
@@ -183,14 +198,21 @@ def measure_denormalization(
                 for vertices in endpoints.get(key) or []:
                     if vertices not in sources:
                         continue
+                    if consent is not None and (
+                        consent.serves_withheld(edge_name, entry["field"])
+                        or consent.serves_withheld(vertices, entry["field"])
+                    ):
+                        continue
                     if probes >= max_probes:
                         unmeasured += 1
                         continue
                     probes += 1
+                    reads = _reads_for(consent, edge_name, True, offered) if consent is not None else None
                     row = aql_first(
                         db,
-                        _DUPLICATION_AQL,
+                        _DUPLICATION_AQL.replace("{head}", reads.head("e", "@@edges") if reads else "FOR e IN @@edges"),
                         {
+                            **(reads.binds if reads else {}),
                             "@edges": edge_name,
                             "field": entry["field"],
                             "vertices": vertices,
@@ -200,6 +222,7 @@ def measure_denormalization(
                         log=logger,
                         what=f"denormalization probe for {edge_name}.{entry['field']} vs {vertices} ({side})",
                         level=logging.WARNING,
+                        quiet=consent is not None,
                     )
                     if not isinstance(row, dict):
                         failed += 1

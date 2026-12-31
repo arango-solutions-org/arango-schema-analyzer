@@ -163,6 +163,70 @@ arangodb-schema-analyzer owl      --database mydb --format jsonld
 Connection args fall back to `ARANGO_URL`/`ARANGO_DB`/`ARANGO_USER`/`ARANGO_PASS`
 env vars. Prefer `--password-env-var NAME` over inline `--password`.
 
+### Source-owner consent
+
+A data-source owner can withhold collections and attributes from the analysis with a
+consent declaration (contextual-data-fabric ADR-0008;
+[`docs/consent/v1/consent_v1.schema.json`](docs/consent/v1/consent_v1.schema.json)):
+
+```json
+{"consentVersion": "1", "sourceId": "arango:crm", "owner": "crm data owners",
+ "decidedAt": "2026-12-03", "revision": 3, "mode": "exclude",
+ "exclude": {"tables": ["payroll"], "columns": {"accounts": ["tax_id", "address.street"]}}}
+```
+
+`tables` lists collections (document and edge alike); `columns` lists attributes under
+their collection, dotted for a nested one. Excluding an attribute excludes everything
+under it; in `allow` mode, only what is listed is offered, and allowing `address.street`
+offers nothing else under `address`.
+
+```bash
+arangodb-schema-analyzer analyze --database crm --consent consent.json    # also: snapshot, docs, owl
+```
+
+- **Tool contract / MCP:** `analysisOptions.consent: {"document": "<the declaration's JSON
+  text>", "sourceId"?}`. The text is passed as written, because its SHA-256 is the
+  declaration's identity.
+- **Python:** `load_consent(bytes | str | path, expected_source_id=...)`, then
+  `analyze_physical_schema(db, consent=policy)`. A `str` is the document, never a file name.
+- **Checks before the database is touched:** the declaration is validated against the
+  schema (and for blank names, malformed paths and repeated keys), and its `sourceId`
+  must be `arango:<database>` or the given `sourceId`. A refusal names nothing from it.
+- **Enforcement:**
+  - A withheld collection is never queried.
+  - Withheld attributes are removed inside every database query, so their values never
+    leave ArangoDB.
+  - Edges into a withheld collection, and index, shard-key, validation-rule and graph
+    metadata naming withheld items, are left out.
+  - An object holding a withheld attribute is still read with it removed (excluding
+    `address.street` keeps `address.city`), but it is never mapped, probed for foreign
+    keys or verified as a declared reference, and an edge's endpoint types are not
+    looked up through a type field holding one (`DOCUMENT()` returns the stored vertex
+    whole; the endpoints are resolved by collection name instead).
+  - A final check refuses any output that still names something withheld.
+  - Under consent, errors and logs give an error's type, not its text.
+- **Provenance:** `metadata.consent` and CSI `provenance.consent` record
+  `{sha256, revision, mode}`. A cached or prior result is reused only under the same
+  declaration.
+- **Name matching** (`docs/consent/v1/README.md`): names are compared as whole
+  dot-separated segments. In `exclude` mode a declared collection and a physical one
+  match when either name ends with the other (excluding `public.payroll` withholds
+  `payroll`); in `allow` mode a declared name must equal the collection or its last part.
+  Case folding is full Unicode case folding with the published table
+  `docs/consent/v1/case_folding.json` (so `straße` matches `STRASSE`), fixed to one
+  Unicode version (16.0.0, provisional until agreed) and never taken from the running
+  Python. Inside the database, ArangoDB's `LOWER` and then that table, looked up one code point at
+  a time (not `SUBSTITUTE`, which matches by locale collation), fold names; each
+  analysis first reads the server's `LOWER` over every block the table folds in, and an
+  attribute whose name holds a character the server folds differently is withheld, with
+  a warning that gives only the count.
+- **Downstream copies:** contextual-data-fabric and r2g-arango pin byte-identical
+  copies of `docs/consent/v1/consent_v1.schema.json`, `consent_policy_vectors.json` and
+  `case_folding.json` from a release tag. The qualified-name vector's change is
+  provisional until agreed with them.
+
+Several behaviours are provisional pending the declaration's owners (see the PRD).
+
 ## Evaluation CLI
 
 Run analysis quality benchmarks against domain packs:
@@ -216,6 +280,9 @@ Exports (see `schema_analyzer/__init__.py`):
 - `metric_snapshot` / `append_to_history` / `load_history` / `save_history` /
   `summarize_history` / `record_metrics` — quality-metric history (trend lines across
   analysis runs)
+- `load_consent(declaration, expected_source_id=...)` / `ConsentPolicy` /
+  `ConsentError` / `default_source_id(database)`: source-owner consent (see above);
+  pass the policy as `analyze_physical_schema(db, consent=...)`
 - `to_csi(analysis)` / `from_csi(doc)` — Conceptual Schema Interchange (CSI) v1,
   a direction-agnostic document (also via the `csi` tool operation) for
   interop with forward relational→graph tools. `CSI_VERSION` is the base version, `"1"`;

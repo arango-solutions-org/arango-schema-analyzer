@@ -61,12 +61,12 @@ def normalize_seed(seed: Any) -> str:
     )
 
 
-def _server_version(db: StandardDatabase) -> str | None:
+def _server_version(db: StandardDatabase, quiet: bool = False) -> str | None:
     """The ArangoDB version string, as provenance; ``None`` when the handle cannot say."""
     try:
         version = db.version()
     except Exception as exc:  # noqa: BLE001 - provenance only, never fails a snapshot
-        logger.debug("could not read the server version: %s", exc)
+        logger.debug("could not read the server version: %s", type(exc).__name__ if quiet else exc)
         return None
     return version if isinstance(version, str) and version else None
 
@@ -93,6 +93,10 @@ class Sampler:
         self.fallback_collections: list[str] = []
         self.server_version: str | None = None
         self.started = False
+        # Under a consent declaration (issue #70) an error is described by its type only,
+        # in logs and in ``fallback_reason``: a server message could repeat a withheld name.
+        # The snapshot sets it before :meth:`start`.
+        self.quiet = False
         self._draw_size = 0
         self._draws: dict[str, list[str] | None] = {}
 
@@ -108,7 +112,7 @@ class Sampler:
         of one collection takes, so each collection is drawn once.
         """
         self.started = True
-        self.server_version = _server_version(db)
+        self.server_version = _server_version(db, self.quiet)
         self._draw_size = draw_size
         if self.mode != "auto":
             return
@@ -121,13 +125,16 @@ class Sampler:
             if getattr(exc, "error_code", None) == UNKNOWN_FUNCTION_ERROR:
                 self.fallback_reason = "COLLECTION_SAMPLE is not available on this server"
             else:
-                self.fallback_reason = f"COLLECTION_SAMPLE probe failed: {exc}"
-                logger.warning("random sampling unavailable, reading first documents: %s", exc)
+                self.fallback_reason = f"COLLECTION_SAMPLE probe failed: {self._describe(exc)}"
+                logger.warning("random sampling unavailable, reading first documents: %s", self._describe(exc))
             return
         if rows != [True]:
             self.fallback_reason = "COLLECTION_SAMPLE probe gave an unexpected answer"
             return
         self.method = "random"
+
+    def _describe(self, exc: BaseException) -> str:
+        return type(exc).__name__ if self.quiet else str(exc)
 
     def keys(self, db: StandardDatabase, collection: str, n: int) -> list[str] | None:
         """The first *n* keys of *collection*'s draw, or ``None`` to read its first documents.
@@ -151,7 +158,7 @@ class Sampler:
                 if not isinstance(drawn, list) or not all(isinstance(k, str) for k in drawn):
                     raise ValueError(f"unexpected answer {type(drawn).__name__}")
             except Exception as exc:  # noqa: BLE001 - this collection reads first documents
-                logger.warning("could not sample %s, reading its first documents: %s", collection, exc)
+                logger.warning("could not sample %s, reading its first documents: %s", collection, self._describe(exc))
                 self.fallback_collections.append(collection)
                 drawn = None
             self._draws[collection] = drawn

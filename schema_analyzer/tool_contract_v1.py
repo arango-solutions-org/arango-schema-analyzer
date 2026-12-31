@@ -74,8 +74,18 @@ def _request_error_message(err: ValidationError) -> str:
     return f"{where} is not valid ({rule})"
 
 
-def validate_request_v1(request: dict[str, Any]) -> list[str]:
-    return [_request_error_message(err) for err in sorted(_request_validator.iter_errors(request), key=str)]
+def validate_request_v1(request: dict[str, Any], *, withhold_values: bool = False) -> list[str]:
+    """The request's validation errors (empty = valid).
+
+    ``withhold_values`` reports only where each error is, never the message: a JSON Schema
+    message repeats the value it rejects, and a request carrying a consent declaration
+    must not have it echoed (issue #70). Otherwise each message leaves out any value that
+    could be a secret (:func:`_request_error_message`).
+    """
+    errors = sorted(_request_validator.iter_errors(request), key=str)
+    if withhold_values:
+        return sorted({f"{'/'.join(str(p) for p in err.absolute_path) or 'request'} is not valid" for err in errors})
+    return [_request_error_message(err) for err in errors]
 
 
 def validate_response_v1(response: dict[str, Any]) -> list[str]:
