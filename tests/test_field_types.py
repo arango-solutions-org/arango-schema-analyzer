@@ -189,6 +189,40 @@ def test_evidence_replaces_a_guessed_type_but_never_a_declared_datatype():
     assert props["city"] == {"name": "city", "type": "string"}
 
 
+def test_a_property_only_the_mapping_has_is_typed_too():
+    snapshot = snapshot_physical_schema(NestedFakeDB({"people": PEOPLE}))
+    data = _llm_written(snapshot)
+    data["conceptualSchema"]["entities"][0]["properties"] = []
+    assert apply_field_types(data, snapshot) == 3
+    entries = data["physicalMapping"]["entities"]["Person"]["properties"]
+    assert {name: entry.get("type") for name, entry in entries.items()} == {
+        "years": "integer",
+        "label": "string",
+        "amount": "number",
+        "city": None,
+    }
+
+
+def test_a_nested_value_is_not_typed_from_a_top_level_attribute_of_its_name():
+    snapshot = snapshot_physical_schema(NestedFakeDB({"people": PEOPLE}))
+    data = _llm_written(snapshot)
+    data["conceptualSchema"]["entities"][0]["properties"] = [{"name": "age", "type": "string"}]
+    entry = {"path": ["address", "age"]}
+    data["physicalMapping"]["entities"]["Person"]["properties"] = {"age": dict(entry)}
+    assert apply_field_types(data, snapshot) == 0
+    assert data["conceptualSchema"]["entities"][0]["properties"] == [{"name": "age", "type": "string"}]
+    assert data["physicalMapping"]["entities"]["Person"]["properties"] == {"age": entry}
+
+
+def test_every_row_of_a_repeated_entity_is_typed():
+    snapshot = snapshot_physical_schema(NestedFakeDB({"people": PEOPLE}))
+    data = _llm_written(snapshot)
+    entities = data["conceptualSchema"]["entities"]
+    entities.append({"name": "Person", "properties": [{"name": "years", "type": "string"}]})
+    apply_field_types(data, snapshot)
+    assert [e["properties"][0]["type"] for e in entities] == ["integer", "integer"]
+
+
 def test_an_older_snapshot_leaves_types_alone():
     snapshot = snapshot_physical_schema(NestedFakeDB({"people": PEOPLE}))
     for col in snapshot["collections"]:

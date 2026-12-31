@@ -41,7 +41,7 @@ from .defaults import (
     FK_MIN_CONFIDENCE,
     FK_OVERLAP_VETO_ON_ZERO,
 )
-from .utils import singularize
+from .utils import observed_field_names, singularize
 
 logger = logging.getLogger(__name__)
 
@@ -613,19 +613,6 @@ def _json_type(value: Any) -> str:
     return UNKNOWN_TYPE
 
 
-def _observed_field_names(entry: dict[str, Any]) -> list[str]:
-    observed = entry.get("observed_fields")
-    if not isinstance(observed, dict):
-        return []
-    if isinstance(observed.get("fields"), list):
-        return [f for f in observed["fields"] if isinstance(f, str)]
-    names: set[str] = set()
-    for fields in (observed.get("by_type") or {}).values():
-        if isinstance(fields, list):
-            names.update(f for f in fields if isinstance(f, str))
-    return sorted(names)
-
-
 def _unique_single_fields(entry: dict[str, Any]) -> set[str]:
     """Fields carrying a unique index — the 1:1 evidence §6.4.1 wants before a FK column."""
     out: set[str] = set()
@@ -655,7 +642,7 @@ def collection_shapes_from_snapshot(snapshot: dict[str, Any]) -> dict[str, Colle
             continue
 
         samples = [d for d in (entry.get("sample_documents") or []) if isinstance(d, dict)]
-        fields: dict[str, str] = {f: UNKNOWN_TYPE for f in _observed_field_names(entry)}
+        fields: dict[str, str] = {f: UNKNOWN_TYPE for f in sorted(observed_field_names(entry))}
         sample_values: dict[str, list[Any]] = {}
         for doc in samples:
             for key, value in doc.items():

@@ -153,19 +153,6 @@ def _detect_candidate_type_fields(sample: dict[str, Any]) -> list[str]:
     return allow_listed + broadened
 
 
-def _iter_scalar_values(v: Any):
-    if v is None:
-        return
-    if isinstance(v, (str, int, float, bool)):
-        yield v
-        return
-    if isinstance(v, list):
-        for x in v:
-            if isinstance(x, (str, int, float, bool)):
-                yield x
-        return
-
-
 #: Share of an edge field's observed value mass that must name the edge's own
 #: endpoint collections for the field to count as an *endpoint mirror*. Such a
 #: field (``destination_sub_type = "aws_ec2_instance"`` on a ``CAN_ACCESS``

@@ -54,7 +54,6 @@ CSI_VERSION_LISTS = "1.2"
 #: or ``embedding`` (how a stored geometry or vector is to be read; issue #45). It
 #: includes 1.2, and is written only when one of the keys is actually used.
 CSI_VERSION_SEARCH = "1.3"
-CSI_VERSIONS = (CSI_VERSION, CSI_VERSION_NESTED, CSI_VERSION_LISTS, CSI_VERSION_SEARCH)
 
 #: Keys an entity property mapping may hold besides its location (``field`` / ``path``),
 #: plus any key starting with ``x-``. Everything else is refused by readers.
@@ -650,7 +649,7 @@ def from_csi(csi: dict[str, Any]) -> dict[str, Any]:
     ``csiDirection``). ``to_csi`` writes them all again; ``producer`` is not kept, since
     it names the tool that writes a document.
 
-    Accepts every ``csiVersion`` in :data:`CSI_VERSIONS`; a property mapping's ``path``
+    Accepts every ``csiVersion`` from ``"1"`` to ``"1.3"``; a property mapping's ``path``
     (a value inside a nested object), ``multiValued`` (an attribute holding a list),
     ``geometry`` and ``embedding`` are carried through unchanged, so ``to_csi`` →
     ``from_csi`` round-trips them.

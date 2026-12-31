@@ -237,3 +237,12 @@ positive examples, then anything checked and deliberately left alone.
   entity, relationship or property name must be added to `csi/naming.apply_owl_naming`, and
   to `test_no_reference_keeps_an_old_name`. Still open: entity-name clashes in `baseline.py`
   (needs a PRD rule) and everything under "Lower".
+- **2026-12-30, fixed the "Lower" findings and the cleanup** from the second audit. One
+  property walk, `utils.iter_mapped_owners`, serves `field_types`, `allowed_values` and
+  `list_values` (`nested_fields.apply_field_locations` keeps its own: it deletes while
+  walking). `analyzer._build_result` builds the result on every path, with or without a
+  model. `statistics._TypeCounts` counts types sharing a field in one query; it still counts
+  live, because a snapshot may be cached or capped. The first plural fix in `domain_detect`
+  folded the vocabularies too, which let one word name a domain and read the `intelligence`
+  pack as `graphrag`: compare detection on the bundled packs after any scoring change. Still
+  open: entity-name clashes in `baseline.py` (needs a PRD rule).

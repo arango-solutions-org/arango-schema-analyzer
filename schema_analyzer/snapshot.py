@@ -26,6 +26,7 @@ from .allowed_values import entry as allowed_entry
 from .defaults import (
     FULL_LABEL_SET_HARD_CAP,
     MAX_TYPE_VALUE_LENGTH,
+    MIN_TYPE_VALUE_COUNT,
     PROPERTY_SAMPLE_LIMIT,
     PROPERTY_SAMPLE_PER_UNREACHED_TYPE,
     SAMPLE_VALUE_OVERFLOW_K,
@@ -1321,7 +1322,7 @@ def snapshot_physical_schema(
     include_samples_in_snapshot: bool = False,
     graph_scope: str | None = None,
     sample_value_top_k: int | None = None,
-    min_type_value_count: int = 0,
+    min_type_value_count: int = MIN_TYPE_VALUE_COUNT,
     nested_field_depth: int = 0,
     property_sample_limit: int | None = None,
     allowed_value_limit: int | None = None,
