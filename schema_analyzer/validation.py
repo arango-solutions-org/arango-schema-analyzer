@@ -32,6 +32,7 @@ _INDEXES_SCHEMA: dict[str, Any] = {
             "name": {"type": "string"},
             "vci": {"type": "boolean"},
             "deduplicate": {"type": "boolean"},
+            "geoJson": {"type": "boolean"},
             "storedValues": {"type": "array", "items": {"type": "string"}},
         },
     },

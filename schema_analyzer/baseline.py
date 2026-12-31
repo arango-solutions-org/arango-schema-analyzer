@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._arango import geo_index_flag
 from .conceptual import ConceptualSchema
 from .defaults import UNRESOLVED_ENDPOINT
 from .field_types import UNKNOWN
@@ -360,7 +361,7 @@ def _extract_indexes_for_mapping(col: dict[str, Any]) -> list[dict[str, Any]]:
     inclusion in the physical mapping.
 
     In addition to the core shape (type, fields, unique, sparse, name) the
-    exporter propagates three flags that downstream transpilers need but
+    exporter propagates four flags that downstream transpilers need but
     that the raw python-arango response carries unobtrusively:
 
       - ``vci`` — vertex-centric index marker. Surfaced when either the
@@ -376,6 +377,10 @@ def _extract_indexes_for_mapping(col: dict[str, Any]) -> list[dict[str, Any]]:
 
       - ``storedValues`` — when present and non-empty, lets projection
         planners read columns from the index without a document fetch.
+
+      - ``geoJson`` — on a geo index, true or false as the database reports it
+        (issue #45). A ``false`` index finds no GeoJSON value and reads an array
+        as ``[latitude, longitude]``. Absent means the flag is not known.
     """
     result: list[dict[str, Any]] = []
     for idx in col.get("indexes") or []:
@@ -404,6 +409,9 @@ def _extract_indexes_for_mapping(col: dict[str, Any]) -> list[dict[str, Any]]:
             filtered = [str(f) for f in stored_values if isinstance(f, str) and f]
             if filtered:
                 entry["storedValues"] = filtered
+        flag = geo_index_flag(idx)
+        if flag is not None:
+            entry["geoJson"] = flag
         result.append(entry)
     return result
 
@@ -464,6 +472,39 @@ def mark_list_type_fields(physical_mapping: Any, snapshot: dict[str, Any]) -> No
                 continue
             if (mapping.get(collection_key), mapping.get("typeField")) in lists:
                 mapping["labelsField"] = mapping["typeField"]
+
+
+def mark_geo_index_flags(physical_mapping: Any, snapshot: dict[str, Any]) -> None:
+    """Set ``geoJson`` on every geo index entry to what the database reports (issue #45).
+
+    An LLM writes the ``indexes`` of its own mapping and is not asked for the flag; a
+    value it wrote anyway is replaced. An entry is matched by index name, else by its
+    fields. Where no index matches, or two on the same fields disagree, the key is left
+    out: absent means the flag is not known.
+    """
+    if not isinstance(physical_mapping, dict):
+        return
+    by_name: dict[tuple[Any, Any], bool | None] = {}
+    by_fields: dict[tuple[Any, tuple[Any, ...]], set[bool | None]] = {}
+    for col in snapshot.get("collections") or []:
+        for idx in (col.get("indexes") or []) if isinstance(col, dict) else []:
+            if isinstance(idx, dict) and idx.get("type") == "geo":
+                flag = geo_index_flag(idx)
+                by_name[col.get("name"), idx.get("name")] = flag
+                by_fields.setdefault((col.get("name"), tuple(idx.get("fields") or [])), set()).add(flag)
+    for section, collection_key in (("entities", "collectionName"), ("relationships", "edgeCollectionName")):
+        for mapping in (physical_mapping.get(section) or {}).values():
+            if not isinstance(mapping, dict):
+                continue
+            collection = mapping.get(collection_key)
+            for entry in mapping.get("indexes") or []:
+                if not isinstance(entry, dict) or entry.get("type") != "geo":
+                    continue
+                entry.pop("geoJson", None)
+                flags = by_fields.get((collection, tuple(entry.get("fields") or [])), set())
+                flag = by_name.get((collection, entry.get("name")), next(iter(flags)) if len(flags) == 1 else None)
+                if flag is not None:
+                    entry["geoJson"] = flag
 
 
 def _add_indexes_and_properties(

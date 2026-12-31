@@ -148,6 +148,7 @@
                         "name": { "type": "string" },
                         "vci": { "type": "boolean" },
                         "deduplicate": { "type": "boolean" },
+                        "geoJson": { "type": "boolean", "description": "Geo index only: how the index reads its attribute. False: an array is [latitude, longitude] and a GeoJSON value is not found. Absent: not known (issue #45)." },
                         "storedValues": { "type": "array", "items": { "type": "string" } }
                       }
                     }
@@ -209,6 +210,7 @@
                         "name": { "type": "string" },
                         "vci": { "type": "boolean" },
                         "deduplicate": { "type": "boolean" },
+                        "geoJson": { "type": "boolean", "description": "Geo index only: how the index reads its attribute. False: an array is [latitude, longitude] and a GeoJSON value is not found. Absent: not known (issue #45)." },
                         "storedValues": { "type": "array", "items": { "type": "string" } }
                       }
                     }
@@ -960,10 +962,10 @@
         "csi": {
           "type": "object",
           "additionalProperties": true,
-          "description": "Conceptual Schema Interchange (CSI) v1 document (direction-agnostic conceptual model + ArangoDB physical mapping + provenance). csiVersion is the lowest version the document needs: \"1.2\" when some property mapping carries `multiValued` (its attribute holds a list), \"1.1\" when one uses `path` (a value inside a nested object), and \"1\" otherwise, so readers of version 1 keep working. The full rules, including the strict entity property-mapping shape, are in docs/csi/v1/csi.schema.json; see to_csi().",
+          "description": "Conceptual Schema Interchange (CSI) v1 document (direction-agnostic conceptual model + ArangoDB physical mapping + provenance). csiVersion is the lowest version the document needs: \"1.3\" when some property mapping carries `geometry` or `embedding`, \"1.2\" when some property mapping carries `multiValued` (its attribute holds a list), \"1.1\" when one uses `path` (a value inside a nested object), and \"1\" otherwise, so readers of version 1 keep working. The full rules, including the strict entity property-mapping shape, are in docs/csi/v1/csi.schema.json; see to_csi().",
           "required": ["csiVersion", "conceptualModel", "arangoPhysicalMapping", "provenance"],
           "properties": {
-            "csiVersion": { "type": "string", "enum": ["1", "1.1", "1.2"] },
+            "csiVersion": { "type": "string", "enum": ["1", "1.1", "1.2", "1.3"] },
             "conceptualModel": { "type": "object", "additionalProperties": true },
             "arangoPhysicalMapping": { "type": "object", "additionalProperties": true },
             "provenance": { "type": "object", "additionalProperties": true }

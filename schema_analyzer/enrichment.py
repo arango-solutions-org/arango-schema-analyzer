@@ -21,7 +21,8 @@ from typing import Any
 
 from .allowed_values import apply_allowed_values
 from .arango_products import detect_arango_products
-from .baseline import add_label_aliases, mark_list_type_fields
+from .baseline import add_label_aliases, mark_geo_index_flags, mark_list_type_fields
+from .csi import PROPERTY_SEARCH_KEYS, prefix_unknown_keys
 from .field_types import apply_field_types
 from .graph_membership import compute_graph_membership
 from .graphrag import detect_graphrag
@@ -134,6 +135,28 @@ def _apply_list_type_fields(data: dict[str, Any], snapshot: dict[str, Any]) -> N
     """Mark every mapping whose type field holds a list of labels (PRD §3.3), whoever
     wrote it. Runs before statistics, which count by it."""
     mark_list_type_fields(data.get("physicalMapping"), snapshot)
+
+
+def _apply_geo_index_flags(data: dict[str, Any], snapshot: dict[str, Any]) -> None:
+    """Take every geo index's ``geoJson`` flag from the database, whoever wrote the mapping."""
+    mark_geo_index_flags(data.get("physicalMapping"), snapshot)
+
+
+def _set_aside_llm_search_keys(data: dict[str, Any]) -> None:
+    """Keep an LLM-written ``geometry`` / ``embedding`` as ``x-geometry`` / ``x-embedding`` (PRD CSI 1.3).
+
+    Readers act on the plain keys, and a wrong guess swaps the axes or searches the
+    wrong text without an error. They ignore an ``x-`` key.
+    """
+    physical = data.get("physicalMapping")
+    entities = physical.get("entities") if isinstance(physical, dict) else None
+    for spec in entities.values() if isinstance(entities, dict) else []:
+        props = spec.get("properties") if isinstance(spec, dict) else None
+        if not isinstance(props, dict):
+            continue
+        for name, entry in list(props.items()):
+            if isinstance(entry, dict) and any(key in entry for key in PROPERTY_SEARCH_KEYS):
+                props[name] = prefix_unknown_keys(entry, set(entry) - set(PROPERTY_SEARCH_KEYS))
 
 
 def _apply_nested_fields(data: dict[str, Any], snapshot: dict[str, Any]) -> None:

@@ -124,6 +124,17 @@ def test_stable_index_digest_responds_to_identity_fields():
     assert _stable_index_digest(base) != _stable_index_digest({**base, "deduplicate": False})
 
 
+def test_stable_index_digest_responds_to_geojson_only_when_true():
+    """Issue #45: the flag decides what a geo index finds. Digests without it stay as they were."""
+    base = {"type": "geo", "fields": ["loc"], "unique": False, "sparse": True}
+    assert _stable_index_digest(base) == "geo|loc||s||"
+    assert _stable_index_digest({**base, "geo_json": False}) == "geo|loc||s||"
+    assert _stable_index_digest({**base, "geo_json": True}) == "geo|loc||s|||g"
+    assert _stable_index_digest({**base, "geoJson": True}) == "geo|loc||s|||g"  # the server's spelling
+    persistent = {"type": "persistent", "fields": ["loc"]}
+    assert _stable_index_digest({**persistent, "geo_json": True}) == _stable_index_digest(persistent)
+
+
 def test_stable_index_digest_primary_is_empty():
     assert _stable_index_digest({"type": "primary", "fields": ["_key"], "unique": True}) == ""
 

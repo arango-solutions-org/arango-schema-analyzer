@@ -70,6 +70,12 @@ def relationship_location(spec: dict[str, Any]) -> Location | None:
     return ("edge", edges)
 
 
+def is_lat_lon_pair(entry: dict[str, Any]) -> bool:
+    """Whether a property mapping stores a point in two attributes (``geometry.fields``, CSI 1.3)."""
+    geometry = entry.get("geometry")
+    return isinstance(geometry, dict) and geometry.get("encoding") == "latLonPair"
+
+
 def property_locations(spec: dict[str, Any]) -> dict[str, Location]:
     """Property name → where its value is stored, for each locatable property of *spec*."""
     props = spec.get("properties")
@@ -88,7 +94,11 @@ def property_locations(spec: dict[str, Any]) -> dict[str, Location]:
     out: dict[str, Location] = {}
     for name, entry in props.items():
         entry = entry if isinstance(entry, dict) else {}
-        if isinstance(entry.get("path"), list):
+        if is_lat_lon_pair(entry):  # stored in two attributes, not under the property's name
+            fields = entry["geometry"].get("fields")
+            names = fields if isinstance(fields, list) else []
+            out[name] = ("latLonPair", tuple(tuple(n) if isinstance(n, list) else (n,) for n in names))
+        elif isinstance(entry.get("path"), list):
             out[name] = ("path", tuple(entry["path"]))
         elif isinstance(entry.get("field"), str):
             out[name] = ("field", entry["field"])

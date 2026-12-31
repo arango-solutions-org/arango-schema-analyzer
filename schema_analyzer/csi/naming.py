@@ -33,6 +33,7 @@ from importlib import resources
 from typing import Any
 
 from ..errors import SchemaAnalyzerError
+from .id_carry import is_lat_lon_pair
 
 __all__ = [
     "lower_camel",
@@ -492,13 +493,19 @@ def _rename_properties(
             entry = {}
         # A nested value already names its location with ``path``; adding
         # ``field`` too would make the mapping invalid (never both, CSI 1.1).
-        if "path" not in entry:
+        # So does a point stored in two attributes, with ``geometry.fields`` (CSI 1.3).
+        if "path" not in entry and not is_lat_lon_pair(entry):
             entry.setdefault("field", old)
         new_prop_map[new] = entry
     # Preserve any pre-existing mapped properties we didn't rename.
     for k, v in prop_map.items():
         if k not in renames and k not in new_prop_map:
             new_prop_map[k] = v
+    # An embedding names the property it was made from; follow the rename.
+    for entry in new_prop_map.values():
+        embedding = entry.get("embedding") if isinstance(entry, dict) else None
+        if isinstance(embedding, dict) and isinstance(embedding.get("of"), str):
+            embedding["of"] = renames.get(embedding["of"], embedding["of"])
     if new_prop_map:
         spec["properties"] = new_prop_map
     # Mapping ids (issue #42) are keyed like ``properties``; follow the rename.

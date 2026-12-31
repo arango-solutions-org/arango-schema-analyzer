@@ -278,12 +278,13 @@ under `metadata.nestedFields.arraysSkipped`.
 
 **CSI version.** A CSI document whose property mappings use `path` declares
 `csiVersion: "1.1"`, and one that marks a list attribute `multiValued` declares `"1.2"`
-(which includes 1.1). Every other document still declares `"1"`, so readers that
+(which includes 1.1). One that says how a geometry or an embedding is stored (`geometry`,
+`embedding`) declares `"1.3"` (which includes 1.2). Every other document still declares `"1"`, so readers that
 accept only `"1"` keep working after an analyzer upgrade. A reader that sees
 `path` in a `"1"` document must refuse it. Entity property mappings in CSI are
 strict: besides `field` / `path` they may hold only `type`, `indexed`, `unique`,
-`required`, `role`, `sentinelValues`, `numericLike`, `sampleValues`, `multiValued` (1.2
-only), or a key starting with `x-`. The reader side of this format is arango-sparql-py#84.
+`required`, `role`, `sentinelValues`, `numericLike`, `sampleValues`, `multiValued` (from 1.2
+on), `geometry` and `embedding` (1.3 only), or a key starting with `x-`. The reader side of this format is arango-sparql-py#84.
 
 ---
 

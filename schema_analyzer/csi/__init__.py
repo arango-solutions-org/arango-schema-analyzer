@@ -50,11 +50,16 @@ CSI_VERSION_NESTED = "1.1"
 #: reader that does not know the key would read the whole list as one value, so
 #: :func:`to_csi` writes it only when the key is actually used.
 CSI_VERSION_LISTS = "1.2"
-CSI_VERSIONS = (CSI_VERSION, CSI_VERSION_NESTED, CSI_VERSION_LISTS)
+#: The version a document declares when some entity property mapping carries ``geometry``
+#: or ``embedding`` (how a stored geometry or vector is to be read; issue #45). It
+#: includes 1.2, and is written only when one of the keys is actually used.
+CSI_VERSION_SEARCH = "1.3"
+CSI_VERSIONS = (CSI_VERSION, CSI_VERSION_NESTED, CSI_VERSION_LISTS, CSI_VERSION_SEARCH)
 
 #: Keys an entity property mapping may hold besides its location (``field`` / ``path``),
 #: plus any key starting with ``x-``. Everything else is refused by readers.
 PROPERTY_LOCATION_KEYS = ("field", "path")
+PROPERTY_SEARCH_KEYS = ("geometry", "embedding")
 PROPERTY_DESCRIPTIVE_KEYS = (
     "type",
     "indexed",
@@ -65,6 +70,7 @@ PROPERTY_DESCRIPTIVE_KEYS = (
     "numericLike",
     "sampleValues",
     "multiValued",
+    *PROPERTY_SEARCH_KEYS,
 )
 
 #: A publisher URI or mapping id: absolute http(s), no query or fragment (``$defs/MappingId``).
@@ -187,7 +193,8 @@ def to_csi(
     document :func:`validate_csi` would refuse: a malformed publisher URI, ids carried
     from another publisher (never re-minted), a ``propertyIds`` key whose property
     is gone (never dropped silently), a ``columns[].property`` naming no property or
-    one another column already names, two conceptual relationships sharing a ``type``,
+    one another column already names, a malformed ``geometry`` or ``embedding``, two
+    conceptual relationships sharing a ``type``,
     or OWL naming merging two properties into one name.
     It also refuses a ``previous`` whose ids are invalid or whose ``provenance.source``
     ``kind`` or ``ref`` differs or is stated on one side only, two entries sharing a
@@ -297,6 +304,7 @@ def _to_csi(
         )
     doc = _lift_attribute_references(doc)
     doc = _settle_property_mappings(doc, metadata if isinstance(metadata, dict) else {})
+    _refuse_bad_search_keys(doc)
     reserved: frozenset[str] | None = None
     if previous is not None:
         from .naming import lower_camel
@@ -488,12 +496,14 @@ def _property_key_used(physical: Any, key: str, kinds: tuple[str, ...]) -> bool:
 
 def _csi_version_for(physical: Any) -> str:
     """The lowest version whose readers can read *physical*'s property mappings."""
+    if any(_property_key_used(physical, key, ("entities",)) for key in PROPERTY_SEARCH_KEYS):
+        return CSI_VERSION_SEARCH
     if _property_key_used(physical, "multiValued", ("entities",)):
         return CSI_VERSION_LISTS
     return CSI_VERSION_NESTED if _property_key_used(physical, "path", ("entities", "relationships")) else CSI_VERSION
 
 
-def _prefix_unknown_keys(entry: dict[str, Any], allowed: set[str]) -> dict[str, Any]:
+def prefix_unknown_keys(entry: dict[str, Any], allowed: set[str]) -> dict[str, Any]:
     """*entry* with each key CSI does not allow kept under an ``x-`` prefix.
 
     The prefix is repeated until the key is free (``description`` beside an existing
@@ -513,8 +523,9 @@ def _prefix_unknown_keys(entry: dict[str, Any], allowed: set[str]) -> dict[str, 
 def _settle_property_mappings(doc: dict[str, Any], metadata: dict[str, Any]) -> dict[str, Any]:
     """Make the document's property mappings valid CSI and pick its version (issue #33).
 
-    * ``csiVersion`` is ``"1.1"`` only when some property mapping uses ``path``, and
-      ``"1.2"`` only when some entity property mapping carries ``multiValued``, so an
+    * ``csiVersion`` is ``"1.1"`` only when some property mapping uses ``path``,
+      ``"1.2"`` only when some entity property mapping carries ``multiValued``, and
+      ``"1.3"`` only when one carries ``geometry`` or ``embedding``, so an
       analyzer upgrade never turns a document an older reader can read into one it
       refuses.
     * An entity property mapping is strict: a key that is neither a location, a
@@ -545,7 +556,7 @@ def _settle_property_mappings(doc: dict[str, Any], metadata: dict[str, Any]) -> 
                 continue
             for name, entry in list(props.items()):
                 if isinstance(entry, dict):
-                    props[name] = _prefix_unknown_keys(entry, allowed)
+                    props[name] = prefix_unknown_keys(entry, allowed)
     if conflicts:
         doc.setdefault("provenance", {})["unresolvedFieldLocations"] = conflicts
     doc["csiVersion"] = _csi_version_for(doc.get("arangoPhysicalMapping"))
@@ -639,9 +650,10 @@ def from_csi(csi: dict[str, Any]) -> dict[str, Any]:
     ``csiDirection``). ``to_csi`` writes them all again; ``producer`` is not kept, since
     it names the tool that writes a document.
 
-    Accepts ``csiVersion`` ``"1"``, ``"1.1"`` and ``"1.2"``; a property mapping's ``path``
-    (a value inside a nested object) and ``multiValued`` (an attribute holding a list) are
-    carried through unchanged, so ``to_csi`` → ``from_csi`` round-trips them.
+    Accepts every ``csiVersion`` in :data:`CSI_VERSIONS`; a property mapping's ``path``
+    (a value inside a nested object), ``multiValued`` (an attribute holding a list),
+    ``geometry`` and ``embedding`` are carried through unchanged, so ``to_csi`` →
+    ``from_csi`` round-trips them.
 
     The mapping is read from ``arangoPhysicalMapping``, else from its alias
     ``physicalMapping``; a document carrying both with different values is refused, as is
@@ -785,6 +797,55 @@ def _relational_reference_issues(document: dict[str, Any]) -> list[str]:
     return issues
 
 
+def _search_key_entries(document: dict[str, Any]) -> list[tuple[str, str, dict[str, Any], dict[str, Any]]]:
+    """``(entity, property, mapping, the entity's property mappings)`` for each entity
+    property mapping that carries ``geometry`` or ``embedding``."""
+    physical = document.get("arangoPhysicalMapping")
+    entities = physical.get("entities") if isinstance(physical, dict) else None
+    return [
+        (entity, name, entry, spec["properties"])
+        for entity, spec in (entities.items() if isinstance(entities, dict) else ())
+        if isinstance(spec, dict) and isinstance(spec.get("properties"), dict)
+        for name, entry in spec["properties"].items()
+        if isinstance(entry, dict) and any(key in entry for key in PROPERTY_SEARCH_KEYS)
+    ]
+
+
+def _embedding_source_issues(document: dict[str, Any]) -> list[str]:
+    """Each ``embedding.of`` that names no other mapped property of its entity (issue #45).
+
+    A reader would search a text by vectors of something else. JSON Schema cannot
+    compare the two names.
+    """
+    issues: list[str] = []
+    for entity, name, entry, props in _search_key_entries(document):
+        embedding = entry.get("embedding")
+        of = embedding.get("of") if isinstance(embedding, dict) else None
+        if isinstance(of, str) and (of == name or of not in props):
+            issues.append(f"property {entity}.{name}: embedding.of {of!r} is not another mapped property of {entity}")
+    return issues
+
+
+def _refuse_bad_search_keys(document: dict[str, Any]) -> None:
+    """Raise when a ``geometry`` or ``embedding`` is one :func:`validate_csi` would refuse."""
+    entries = _search_key_entries(document)
+    if not entries:
+        return
+    rules = {"$ref": "#/$defs/PropertyMapping", "$defs": load_csi_schema_v1()["$defs"]}
+    validator = Draft202012Validator(rules)
+    issues = [
+        f"property {entity}.{name}: {err.message}"
+        for entity, name, entry, _ in entries
+        for err in sorted(validator.iter_errors(entry), key=str)
+    ]
+    issues.extend(_embedding_source_issues(document))
+    if issues:
+        raise SchemaAnalyzerError(
+            "refusing to write a CSI document with an invalid geometry or embedding: " + "; ".join(issues),
+            code="INVALID_REQUEST",
+        )
+
+
 def _relationship_uniqueness_issues(document: dict[str, Any]) -> list[str]:
     """What JSON Schema cannot check about ``conceptualModel.relationships[].type`` (issue #53).
 
@@ -824,7 +885,8 @@ def validate_csi(document: dict[str, Any], *, naming: bool = True) -> list[str]:
     """Return a sorted list of CSI v1 validation error messages (empty = valid).
 
     Checks the JSON Schema, the mapping alias and mapping ids (:func:`_identity_issues`),
-    column-to-property references (:func:`_relational_reference_issues`), unique
+    column-to-property references (:func:`_relational_reference_issues`), the text each
+    ``embedding`` was made from (:func:`_embedding_source_issues`), unique
     relationship types (:func:`_relationship_uniqueness_issues`) and, unless
     ``naming=False``, the CC-12 OWL naming convention on the conceptual layer (entities
     singular PascalCase, properties/relationships lowerCamel).
@@ -833,6 +895,7 @@ def validate_csi(document: dict[str, Any], *, naming: bool = True) -> list[str]:
     issues = [err.message for err in sorted(validator.iter_errors(document), key=str)]
     issues.extend(_identity_issues(document))
     issues.extend(_relational_reference_issues(document))
+    issues.extend(_embedding_source_issues(document))
     issues.extend(_relationship_uniqueness_issues(document))
     if naming:
         from .naming import naming_issues
