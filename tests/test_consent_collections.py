@@ -1046,3 +1046,40 @@ def test_the_live_endpoint_seed_selects_kind_as_the_type_field(name):
         }
         assert all(isinstance(g["value"], str) for g in top)  # the object ranks outside the top-K
         assert _pick_best_type_field(entry) == "kind"
+
+
+# ── The live tests' query recorder ───────────────────────────────────────
+
+
+class _WrapperDB:
+    """python-arango's shape: ``aql`` builds a new ``AQL`` object on every access."""
+
+    @property
+    def aql(self):
+        from arango.aql import AQL
+
+        return AQL.__new__(AQL)
+
+
+def test_patching_one_aql_wrapper_records_nothing(monkeypatch):
+    from arango.aql import AQL
+
+    monkeypatch.setattr(AQL, "execute", lambda self, query, bind_vars=None, **kw: iter([query]))
+    db, seen = _WrapperDB(), []
+    monkeypatch.setattr(db.aql, "execute", lambda query, bind_vars=None, **kw: seen.append(query) or iter([]))
+    list(db.aql.execute("Q1"))  # a fresh wrapper: the old live pattern never sees it
+    assert seen == []
+
+
+def test_the_live_recorder_records_every_aql_wrapper_without_reentering(monkeypatch):
+    from arango.aql import AQL
+
+    from .integration.test_consent_live import _record
+
+    monkeypatch.setattr(AQL, "execute", lambda self, query, bind_vars=None, **kw: iter([f"row of {query}"]))
+    db = _WrapperDB()
+    queries, returned = _record(db, monkeypatch)
+    assert list(db.aql.execute("Q2", bind_vars={"@c": "a"})) == ["row of Q2"]  # forwarded, no recursion
+    assert list(db.aql.execute("Q3")) == ["row of Q3"]
+    assert [q for q, _ in queries] == ["Q2", "Q3"] and returned == ["row of Q2", "row of Q3"]
+    assert queries[0][1] == {"@c": "a"}

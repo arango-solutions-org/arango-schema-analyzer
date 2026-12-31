@@ -101,15 +101,7 @@ def test_a_full_analysis_returns_nothing_withheld_from_any_query(seeded, monkeyp
         ),
         expected_source_id=f"arango:{db_name}",
     )
-    returned: list = []
-    real_execute = db.aql.execute
-
-    def recording(query, bind_vars=None, **kwargs):
-        rows = list(real_execute(query, bind_vars=bind_vars, **kwargs))
-        returned.extend(rows)
-        return iter(rows)
-
-    monkeypatch.setattr(db.aql, "execute", recording)
+    queries, returned = _record(db, monkeypatch)
     result = AgenticSchemaAnalyzer(llm_provider=None).analyze_physical_schema(
         db,
         consent=policy,
@@ -118,6 +110,8 @@ def test_a_full_analysis_returns_nothing_withheld_from_any_query(seeded, monkeyp
         include_samples_in_snapshot=True,
         sample_limit_per_collection=10,
     )
+    assert queries and returned  # the recorder saw the analysis; absence below means something
+    assert any(RAW_DOC in q for q, _ in queries)  # and a projected read of accounts ran
     text = json.dumps(returned, default=str) + json.dumps(result.model_dump(), default=str)
     for secret in (*SECRETS, "payroll", "tax_id", "Tax_ID"):
         assert secret not in text, secret
@@ -230,18 +224,9 @@ def test_endpoint_types_never_return_a_type_field_holding_a_withheld_attribute(f
         declaration(db_name, "exclude", {"columns": {"people": ["kind.secret"]}}),
         expected_source_id=f"arango:{db_name}",
     )
-    queries: list = []
-    returned: list = []
-    real_execute = db.aql.execute
-
-    def recording(query, bind_vars=None, **kwargs):
-        rows = list(real_execute(query, bind_vars=bind_vars, **kwargs))
-        queries.append((query, dict(bind_vars or {})))
-        returned.extend(rows)
-        return iter(rows)
-
-    monkeypatch.setattr(db.aql, "execute", recording)
+    queries, returned = _record(db, monkeypatch)
     snap = snapshot_physical_schema(db, consent=policy)
+    assert queries and returned  # the recorder saw the snapshot
     entries = {c["name"]: c for c in snap["collections"]}
     lookups = {bv.get("@ec") for q, bv in queries if "DOCUMENT(e._from)" in q}
 
@@ -269,18 +254,26 @@ def test_endpoint_types_never_return_a_type_field_holding_a_withheld_attribute(f
 
 
 def _record(db, monkeypatch) -> tuple[list, list]:
-    """Every query the analyzer sends to ``db`` and every row the server returns."""
+    """Every query sent through python-arango's AQL wrapper and every row returned.
+
+    ``db.aql`` builds a new ``AQL`` object on each access, so patching one instance
+    records nothing; the class method is patched instead, forwarding to the original
+    unbound ``AQL.execute`` (through ``db.aql.execute`` it would re-enter itself). Every
+    caller asserts the recording is non-empty, so a recorder that misses goes red.
+    """
+    from arango.aql import AQL
+
     queries: list = []
     returned: list = []
-    real_execute = db.aql.execute
+    original = AQL.execute
 
-    def recording(query, bind_vars=None, **kwargs):
-        rows = list(real_execute(query, bind_vars=bind_vars, **kwargs))
+    def recording(self, query, bind_vars=None, **kwargs):
+        rows = list(original(self, query, bind_vars=bind_vars, **kwargs))
         queries.append((query, dict(bind_vars or {})))
         returned.extend(rows)
         return iter(rows)
 
-    monkeypatch.setattr(db.aql, "execute", recording)
+    monkeypatch.setattr(AQL, "execute", recording)
     return queries, returned
 
 
@@ -320,6 +313,7 @@ def test_qualified_exclusions_withhold_dotted_collections(fresh_database, monkey
     queries, returned = _record(db, monkeypatch)
     snap = snapshot_physical_schema(db, consent=_policy(db_name, {"tables": declared}))
     assert {c["name"] for c in snap["collections"]} == offered
+    assert queries and returned  # the recorder saw the snapshot
     assert not _bound_collections(queries) & withheld
     assert "SECRET-DOT" not in json.dumps(returned, default=str) + json.dumps(snap, default=str)
 
@@ -404,7 +398,7 @@ def _server_rows(db, aql: str, binds: dict) -> list:
 
 #: The outside-blocks scan, in batches of this many 256-code-point blocks, each bounded.
 LOWER_SCAN_BATCH_BLOCKS = 256
-LOWER_SCAN_BATCH_SECONDS = 60
+LOWER_SCAN_BATCH_SECONDS = 50  # under the client's 60s read timeout
 
 
 def test_the_server_lower_cases_nothing_outside_the_checked_blocks(seeded):
@@ -436,6 +430,11 @@ def test_the_server_lower_cases_nothing_outside_the_checked_blocks(seeded):
     assert lowered == [], [f"U+{int(cp):04X} -> {''.join(f'U+{ord(x):04X}' for x in lc)}" for cp, lc in lowered]
 
 
+#: The SUBSTITUTE check, in batches of this many 256-code-point blocks, each bounded.
+SUBSTITUTE_SCAN_BATCH_BLOCKS = 1
+SUBSTITUTE_SCAN_BATCH_SECONDS = 50  # under the client's 60s read timeout
+
+
 def test_server_lower_then_substitute_folds_as_the_table_or_the_character_is_withheld(seeded):
     from schema_analyzer.consent import _folding, fold_parity_blocks, fold_table, unsafe_characters
     from schema_analyzer.snapshot import _EACH_CHARACTER, _FOLD_DETAIL_AQL
@@ -447,7 +446,21 @@ def test_server_lower_then_substitute_folds_as_the_table_or_the_character_is_wit
         + _EACH_CHARACTER
         + " LET f = SUBSTITUTE(LOWER(c), @consentFold) FILTER f != c RETURN [cp, f]"
     )
-    server_fold = {int(cp): f for cp, f in _server_rows(db, folded_aql, {"blocks": spans, "consentFold": fold_table()})}
+    # 28 blocks in one query exceeded the client's 60s read timeout: one block a query,
+    # each under its own server budget. A failed or timed-out batch raises, so the
+    # check is then incomplete, never a pass.
+    batches = [spans[k : k + SUBSTITUTE_SCAN_BATCH_BLOCKS] for k in range(0, len(spans), SUBSTITUTE_SCAN_BATCH_BLOCKS)]
+    server_fold: dict[int, str] = {}
+    elapsed: list[float] = []
+    fold = fold_table()
+    for batch in batches:
+        start = time.perf_counter()
+        rows = db.aql.execute(
+            folded_aql, bind_vars={"blocks": batch, "consentFold": fold}, max_runtime=SUBSTITUTE_SCAN_BATCH_SECONDS
+        )
+        server_fold.update({int(cp): f for cp, f in rows})
+        elapsed.append(time.perf_counter() - start)
+    assert len(elapsed) == len(batches)  # every batch answered
     lowered = {int(cp): str(lc) for cp, lc in _server_rows(db, _FOLD_DETAIL_AQL, {"blocks": spans})}
     unsafe = set(unsafe_characters(lowered, [tuple(s) for s in spans]))
     table = _folding()
@@ -459,7 +472,10 @@ def test_server_lower_then_substitute_folds_as_the_table_or_the_character_is_wit
     }
     # Where the server's AQL fold and the table disagree, the parity check withholds the character.
     assert disagree <= unsafe, sorted(hex(ord(c)) for c in disagree - unsafe)[:20]
-    print(f"\nserver folds {len(disagree)} character(s) unlike the table; {len(unsafe)} withheld as unsafe")
+    print(
+        f"\nserver folds {len(disagree)} character(s) unlike the table; {len(unsafe)} withheld as unsafe; "
+        f"SUBSTITUTE scan {len(batches)} batches, {sum(elapsed):.1f}s total, slowest {max(elapsed):.1f}s"
+    )
 
 
 def test_random_sampling_under_consent_probes_and_draws_only_offered_collections(fresh_database, monkeypatch):
