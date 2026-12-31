@@ -938,13 +938,18 @@
         "diff": {
           "type": "object",
           "additionalProperties": true,
-          "description": "Structural diff between input.previousAnalysis and input.analysis (PRD §3.13.3): added/removed/changed entities & relationships, mapping-style flips, and the health-score delta.",
+          "description": "Structural diff between input.previousAnalysis and input.analysis (PRD §3.13.3): added/removed/changed entities & relationships (properties, property types and endpoints), mapping-style flips, mappings that read another place, and the health-score delta.",
           "required": ["changed", "entities", "relationships", "mappingStyles"],
           "properties": {
             "changed": { "type": "boolean" },
             "entities": { "type": "object", "additionalProperties": true },
             "relationships": { "type": "object", "additionalProperties": true },
             "mappingStyles": { "type": "object", "additionalProperties": true },
+            "mappingLocations": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Mappings in both analyses that read another place, such as a renamed collection: {entities, relationships}, each a list of {name, changes: [{key, from, to}]}. key is a mapping key (collectionName, edgeCollectionName, typeValue, ...) or properties.<name> for the attribute a property reads."
+            },
             "healthScore": { "type": "object", "additionalProperties": true },
             "summary": { "type": "object", "additionalProperties": true }
           }

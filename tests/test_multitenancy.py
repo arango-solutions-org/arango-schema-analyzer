@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from schema_analyzer.analyzer import _apply_multitenancy
 from schema_analyzer.multitenancy import classify_multitenancy
 
@@ -307,6 +309,40 @@ class TestCollectionPerTenant:
         block = classify_multitenancy(_data({}), snap)
         assert block is not None
         assert block["style"] == "none"
+
+    @pytest.mark.parametrize(
+        "names",
+        [
+            ["old_Orders", "new_Orders", "Users"],
+            # The shard-family example of PRD §6.2.
+            ["IBEX_Documents", "MAROCCHINO_Documents", "MOR1KX_Documents", "OR1200_Documents"],
+            ["Orders__2025", "Orders__2026"],
+            # Two bases, but no two prefixes share both.
+            ["old_Orders", "new_Orders", "raw_Users", "clean_Users"],
+            # Each prefix has two of the three bases, but they agree on one only.
+            ["a1_Orders", "a1_Users", "b1_Users", "b1_Items", "c1_Orders", "d1_Items"],
+            ["a1_Orders", "b1_Orders", "a1_Users", "c1_Users", "b1_Items", "c1_Items", "d1_Lines", "e1_Lines"],
+        ],
+        ids=["rename", "shard family", "partitions", "unrelated pairs", "overlap of one", "scattered"],
+    )
+    def test_one_repeated_base_is_not_tenancy(self, names):
+        block = classify_multitenancy(_data({}), _snapshot([_col(n) for n in names]))
+        assert block["style"] == "none"
+        assert block["physicalEnforcement"] is False
+
+    def test_evidence_names_only_the_tenants_that_qualify(self):
+        """A tenant may miss a base, and unrelated names do not join in."""
+        names = ["acme_Orders", "acme_Users", "acme_Items", "globex_Orders", "globex_Users", "globex_Items"]
+        names += ["initech_Orders", "initech_Users", "tmp_Orders", "acme_Audit", "Countries"]
+        block = classify_multitenancy(_data({}), _snapshot([_col(n) for n in names]))
+        assert block["style"] == "collection_per_tenant"
+        assert block["evidence"] == {
+            "tenantCount": 3,
+            "baseCount": 3,
+            "tenants": ["acme", "globex", "initech"],
+            "bases": ["Items", "Orders", "Users"],
+            "namingPatternIndex": 1,
+        }
 
 
 # ---------------------------------------------------------------------------

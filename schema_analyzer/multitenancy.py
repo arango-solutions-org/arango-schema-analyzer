@@ -39,11 +39,14 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
+from collections.abc import Iterable
 from typing import Any, Literal
 
 from .defaults import (
     MAX_TENANT_DISTINCT_VALUES,
     MIN_TENANT_FIELD_COVERAGE_FRACTION,
+    MIN_TENANT_SHARED_BASES,
     TENANT_COLLECTION_NAMING_PATTERNS,
     TENANT_DATABASE_NAMING_PATTERNS,
     TENANT_DISCRIMINATOR_FIELDS,
@@ -361,49 +364,47 @@ def _detect_discriminator_field(
 def _detect_collection_per_tenant(user_cols: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Style 4: ``<base>__<tenant>`` (or ``<tenant>_<base>``) naming.
 
-    Triggers when at least two distinct tenant values cluster against
-    a consistent ``base`` set (i.e. each tenant has the same set of
-    base names). Single-pattern matches don't trigger — naming-only
-    evidence is fragile and we want at least 2 tenants × ≥1 base
-    before we claim physical-per-tenant separation.
+    Naming is weak evidence, so it takes a set of bases repeated for several tenants
+    (PRD §6.2): at least two tenants that each hold more than half of the bases shared
+    between tenants, and at least :data:`MIN_TENANT_SHARED_BASES` such bases among them.
+    One base under several prefixes is not enough: that is a rename (``old_Orders``,
+    ``new_Orders``) or a shard family (``IBEX_Documents``, ``MOR1KX_Documents``), which
+    is explicitly not multitenancy. The evidence names only the tenants and bases that
+    qualify.
     """
-    if len(user_cols) < 2:
-        return None
-    compiled = _DEFAULT_TENANT_COLLECTION_PATTERNS_COMPILED
-
-    by_tenant: dict[str, set[str]] = {}
-    by_base: dict[str, set[str]] = {}
+    names_by_pattern: list[dict[str, set[str]]] = [{} for _ in _DEFAULT_TENANT_COLLECTION_PATTERNS_COMPILED]
     for entry in user_cols:
-        name = entry["name"]
-        for rx in compiled:
-            m = rx.match(name)
-            if not m:
-                continue
-            tenant = m.group("tenant")
-            base = m.group("base")
-            by_tenant.setdefault(tenant, set()).add(base)
-            by_base.setdefault(base, set()).add(tenant)
-            break
-    if len(by_tenant) < 2:
-        return None
-    if not any(len(tenants) >= 2 for tenants in by_base.values()):
-        return None
+        for by_tenant, rx in zip(names_by_pattern, _DEFAULT_TENANT_COLLECTION_PATTERNS_COMPILED, strict=True):
+            m = rx.match(entry["name"])
+            if m:
+                by_tenant.setdefault(m.group("tenant"), set()).add(m.group("base"))
+                break
 
-    return {
-        "style": "collection_per_tenant",
-        "tenantKey": [],
-        "physicalEnforcement": True,
-        "evidence": {
-            "tenantCount": len(by_tenant),
-            "baseCount": len(by_base),
-            "tenants": sorted(by_tenant.keys())[:MAX_TENANT_DISTINCT_VALUES],
-            "bases": sorted(by_base.keys()),
-            "namingPatternIndex": next(
-                (i for i, _ in enumerate(compiled)),
-                0,
-            ),
-        },
-    }
+    for index, by_tenant in enumerate(names_by_pattern):
+        shared = _repeated_bases(by_tenant.values())
+        tenants = {t: bases & shared for t, bases in by_tenant.items() if 2 * len(bases & shared) > len(shared)}
+        bases = _repeated_bases(tenants.values())
+        if len(tenants) < 2 or len(bases) < MIN_TENANT_SHARED_BASES:
+            continue
+        return {
+            "style": "collection_per_tenant",
+            "tenantKey": [],
+            "physicalEnforcement": True,
+            "evidence": {
+                "tenantCount": len(tenants),
+                "baseCount": len(bases),
+                "tenants": sorted(tenants)[:MAX_TENANT_DISTINCT_VALUES],
+                "bases": sorted(bases),
+                "namingPatternIndex": index,
+            },
+        }
+    return None
+
+
+def _repeated_bases(base_sets: Iterable[set[str]]) -> set[str]:
+    """The bases that two or more tenants hold."""
+    counts = Counter(base for bases in base_sets for base in bases)
+    return {base for base, count in counts.items() if count >= 2}
 
 
 def _detect_database_per_tenant_hint(snapshot: dict[str, Any]) -> dict[str, Any] | None:

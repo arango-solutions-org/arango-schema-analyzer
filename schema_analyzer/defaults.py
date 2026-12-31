@@ -145,6 +145,10 @@ TENANT_DISCRIMINATOR_FIELDS: tuple[str, ...] = (
     "customerId",
     "workspaceId",
 )
+# Collections that several tenants must each have before the naming patterns below are
+# read as one set of collections per tenant (PRD §6.2). With one, any rename or shard
+# family (``old_Orders`` / ``new_Orders``) would count.
+MIN_TENANT_SHARED_BASES: int = 2
 # Collection-per-tenant naming pattern (PRD §6.2 bullet 4, case 4).
 # A regex with two named groups: ``base`` (the conceptual base name)
 # and ``tenant`` (the per-tenant discriminator). Both groups must

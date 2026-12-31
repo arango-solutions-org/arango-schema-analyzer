@@ -34,6 +34,9 @@ class AnalysisMetadata(BaseModel):
     # a full snapshot — see schema_analyzer.incremental.
     shape_fingerprint: str | None = Field(default=None, alias="shapeFingerprint")
     counts_fingerprint: str | None = Field(default=None, alias="countsFingerprint")
+    # A hash of the options that shape a result (PRD §3.13.3), so an incremental run
+    # asking for others does not get this one back. Model and prompt are not in it.
+    options_fingerprint: str | None = Field(default=None, alias="optionsFingerprint")
     # Bitemporal stamping (PRD §3.13.5). Transaction time is when we learned the
     # schema (an explicit alias of ``analysis_completed_at`` so consumers need not
     # know field names); valid time is when the definition became true. ArangoDB

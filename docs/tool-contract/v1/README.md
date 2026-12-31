@@ -38,8 +38,9 @@ The tool is designed to be callable via:
 - `owl`: export conceptual schema + physical mapping as OWL
   (`turtle` by default, or `jsonld` via `outputOptions.owlFormat`)
 - `diff`: structural diff of `input.previousAnalysis` vs `input.analysis`
-  (added/removed/changed entities & relationships, mapping-style flips,
-  health-score delta)
+  (added/removed/changed entities & relationships, including their properties and
+  property types; mapping-style flips in `mappingStyles`; mappings that read another
+  collection, type value or attribute in `mappingLocations`; health-score delta)
 - `resolve`: flattened label/relationship-type → AQL resolution index for a
   Cypher transpiler, built from `input.analysis`
 - `csi`: Conceptual Schema Interchange v1 document (`to_csi`) for
@@ -143,7 +144,9 @@ the full description of each option. Unknown keys are refused.
 - `domainContext`: business-domain priors that replace automatic domain detection.
 - `input.analysis`: required by `export`, `docs`, `owl`, `resolve`, `csi` and `diff`.
 - `input.previousAnalysis`: required by `diff`; on `analyze` it runs incremental analysis
-  against that prior result.
+  against that prior result. The prior is reused only when it was made with the same
+  `analysisOptions`; otherwise the analysis runs in full. Another `llm` model or prompt
+  alone does not start one.
 
 ## Examples
 

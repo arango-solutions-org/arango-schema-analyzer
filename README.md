@@ -156,7 +156,8 @@ arangodb-schema-analyzer owl      --database mydb --format jsonld
 `analyze` also takes:
 
 - `--prior-run FILE` — a saved `analyze` result; runs incremental analysis against it, so
-  valid time carries back while the physical shape is unchanged
+  valid time carries back while the physical shape is unchanged. A run with other
+  analysis options than the saved one analyzes in full
 - `--declared-references FILE` — references you declare (`chunks.document_id` →
   `documents._key`), each verified against the database before it is merged
 
@@ -204,8 +205,9 @@ Exports (see `schema_analyzer/__init__.py`):
 - `build_cypher_resolution_index(analysis)` — flattened label/rel-type → AQL
   lookup for a Cypher transpiler (built on the `PhysicalMapping` AQL helpers)
 - `diff_analyses(previous, current)` — structural diff between two analyses
-  (added/removed/changed entities & relationships, mapping-style flips,
-  health-score delta)
+  (added/removed/changed entities & relationships, including their properties and
+  property types; mapping-style flips; mappings that read another place, such as a
+  renamed collection; health-score delta)
 - `export_conceptual_model_as_owl_turtle(analysis)` — OWL Turtle export
   (with `rdfs:subClassOf`, functional/inverse-functional characteristics,
   observed cardinality, and `owl:inverseOf`)
@@ -235,7 +237,9 @@ Exports (see `schema_analyzer/__init__.py`):
 - `refresh_statistics(db, prior)` — stats-only refresh that preserves the cached
   conceptual schema + physical mapping (see `AnalysisResult.metadata.incrementalRefresh`)
 - `AgenticSchemaAnalyzer.analyze_incremental(db, *, prior=...)` — full re-analysis
-  on shape change, stats-only refresh on count change, reuse when unchanged
+  on shape change or when the prior was made with other options, stats-only refresh on
+  count change, reuse when unchanged. Pass the same options on every run; another model or
+  prompt alone does not start a new analysis
 - `AgenticSchemaAnalyzer(domain_context=...)` / `domainContext` request field —
   supply explicit business-domain priors that override auto-detection
 - `RedactionOptions(strip_samples/mask_field_values/mask_field_names)` /
@@ -376,6 +380,7 @@ Selected parameters:
 | `TENANT_SCOPE_ROOT_NAMES` | `("Tenant",)` | Entity names treated as tenant roots |
 | `TENANT_SCOPE_FIELD_REGEX` | `^tenant[_-]?(id&#124;key)$` | Denormalised tenant-reference field detector (regex pipe escaped as `&#124;` to avoid breaking the markdown table) |
 | `MIN_TENANT_FIELD_COVERAGE_FRACTION` | 0.5 | Threshold for `discriminator_field` multitenancy |
+| `MIN_TENANT_SHARED_BASES` | 2 | Collections several tenants must each have for `collection_per_tenant` |
 | `MIN_SHARD_FAMILY_SIZE` | 2 | Min members for a shard-family group |
 
 The tenant-scope defaults can also be set with `SCHEMA_ANALYZER_TENANT_ROOT_NAMES`
