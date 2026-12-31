@@ -215,7 +215,8 @@ arangodb-schema-analyzer analyze --database crm --consent consent.json    # also
   Case folding is full Unicode case folding with the published table
   `docs/consent/v1/case_folding.json` (so `straße` matches `STRASSE`), fixed to one
   Unicode version (16.0.0, provisional until agreed) and never taken from the running
-  Python. Inside the database, ArangoDB's `LOWER` plus that table folds names; each
+  Python. Inside the database, ArangoDB's `LOWER` and then that table, looked up one code point at
+  a time (not `SUBSTITUTE`, which matches by locale collation), fold names; each
   analysis first reads the server's `LOWER` over every block the table folds in, and an
   attribute whose name holds a character the server folds differently is withheld, with
   a warning that gives only the count.

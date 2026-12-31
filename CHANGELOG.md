@@ -45,7 +45,9 @@
       (16.0.0, proposed), never with the interpreter's `str.casefold()`: every Python,
       and contextual-data-fabric and r2g-arango with the same table, match alike.
       `scripts/generate_case_folding.py` regenerates it.
-    - Inside AQL, `LOWER` plus that table. Each analysis first reads the server's `LOWER`
+    - Inside AQL, `LOWER` and then that table, looked up one code point at a time (never
+      `SUBSTITUTE`, which matches by the server locale's ICU collation and so rewrites
+      characters the table does not fold). Each analysis first reads the server's `LOWER`
       over every block the table folds in; an attribute whose name holds a character
       the server folds differently is withheld, with a count-only warning, and a check
       that cannot run refuses the analysis.

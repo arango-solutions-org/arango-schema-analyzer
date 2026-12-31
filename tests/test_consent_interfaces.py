@@ -361,7 +361,7 @@ def test_names_fold_with_the_table_on_every_interpreter(name, folded):
 
 
 def test_lower_then_the_aql_table_gives_the_table_s_folding_for_every_code_point():
-    # What the queries compute (LOWER, then SUBSTITUTE with fold_table) on a server that
+    # What the queries compute (LOWER, then fold_table looked up by code point) on a server that
     # lower-cases as this interpreter does, or that leaves a non-ASCII character as it is
     # (every server lower-cases ASCII): the table's folding either way.
     table = fold_table()
@@ -505,3 +505,16 @@ def test_a_server_that_folds_as_the_table_is_safe_on_every_interpreter():
     agreeing = {cp: _table_fold(chr(cp)) for cp in range(block[0], block[1] + 1) if _table_fold(chr(cp)) != chr(cp)}
     assert 0xA7CB in agreeing
     assert unsafe_characters(agreeing, [block]) == ()
+
+
+def test_the_in_query_fold_keeps_its_ascii_shortcut_and_looks_the_table_up_by_code_point():
+    # No unit test runs AQL, so the emitted text is pinned. AQL needs the doubled
+    # backslash for its regex engine to see \x00; a single one never matches "payroll",
+    # and every name would pay for the lookup.
+    from schema_analyzer.consent import _AQL_FOLD_LETS
+
+    aql = _AQL_FOLD_LETS.format(k="k")
+    assert "REGEX_TEST(kLower, '^[\\\\x00-\\\\x7F]*$') ? kLower : " in aql
+    assert "LOWER(SUBSTITUTE(k, '\"', ''))" in aql  # quote removal, as before
+    assert "CONCAT(FOR kCh IN SPLIT(kLower, '') RETURN HAS(@consentFold, kCh) ? @consentFold[kCh] : kCh)" in aql
+    assert "SUBSTITUTE(kLower" not in aql  # collation-matched substitution, never again

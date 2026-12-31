@@ -89,12 +89,20 @@ REFUSALS = frozenset(
 #: does not (other Unicode data), :func:`unsafe_characters` finds the characters, and a
 #: name holding one is never offered (``@consentUnsafe``).
 #:
+#: The table is applied one code point at a time (``SPLIT(x, '')`` and a lookup in
+#: ``@consentFold``), never with ``SUBSTITUTE``: AQL ``SUBSTITUTE`` matches its search
+#: strings by the server locale's ICU collation, so a table key also rewrites other
+#: characters (``U+2DE1`` as ``U+1C80``, ``U+A785`` as ``s``), and differently per
+#: locale. With the lookup, ``LOWER`` is the only server-dependent step, which the
+#: parity check reads.
+#:
 #: Two ``LET``s after a loop over names ``{k}``, binding the folded name to ``{k}Folded``,
-#: so each name folds once. The table is costly per name, so a name ``LOWER`` leaves all
-#: ASCII skips it: no table entry is ASCII.
+#: so each name folds once. An all-ASCII result of ``LOWER`` is already folded (no table
+#: entry is ASCII); the server may still evaluate the lookup for it.
 _AQL_FOLD_LETS = (
     "LET {k}Lower = LOWER(SUBSTITUTE({k}, '\"', '')) "
-    r"LET {k}Folded = REGEX_TEST({k}Lower, '^[\\x00-\\x7F]*$') ? {k}Lower : SUBSTITUTE({k}Lower, @consentFold) "
+    r"LET {k}Folded = REGEX_TEST({k}Lower, '^[\\x00-\\x7F]*$') ? {k}Lower : "
+    "CONCAT(FOR {k}Ch IN SPLIT({k}Lower, '') RETURN HAS(@consentFold, {k}Ch) ? @consentFold[{k}Ch] : {k}Ch) "
 )
 _AQL_UNSAFE = "LENGTH(FOR {u} IN @consentUnsafe FILTER CONTAINS({k}, {u}) LIMIT 1 RETURN 1) > 0"
 

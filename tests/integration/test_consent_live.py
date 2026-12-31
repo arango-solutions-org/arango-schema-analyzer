@@ -300,13 +300,13 @@ def test_qualified_exclusions_withhold_dotted_collections(fresh_database, monkey
         db.create_collection("crm.payroll")
     except Exception as exc:  # noqa: BLE001 - the server's naming mode decides
         pytest.skip(f"server refuses a dot in a collection name (extended names off): {type(exc).__name__}")
-    db.collection("crm.payroll").insert({"_key": "x", "salary": "SECRET-DOT"})
-    for name, doc in (
-        ("payroll", {"salary": "SECRET-DOT"}),
-        ("sales.payroll", {"salary": "SECRET-DOT"}),
-        ("crm.accounts", {"name": "Ann"}),
-    ):
-        db.create_collection(name).insert({"_key": "k", **doc})
+    # One marker per collection: a withheld collection's must never come back, and an
+    # offered collection's must, which proves its rows were read.
+    markers = {"crm.payroll": "ROW-CRM-PAYROLL", "payroll": "ROW-PAYROLL", "sales.payroll": "ROW-SALES-PAYROLL"}
+    markers["crm.accounts"] = "ROW-CRM-ACCOUNTS"
+    db.collection("crm.payroll").insert({"_key": "x", "note": markers["crm.payroll"]})
+    for name in ("payroll", "sales.payroll", "crm.accounts"):
+        db.create_collection(name).insert({"_key": "k", "note": markers[name]})
     # Reachable: without a declaration every one of them is read.
     unrestricted = {c["name"] for c in snapshot_physical_schema(db)["collections"]}
     assert withheld | offered <= unrestricted
@@ -315,7 +315,11 @@ def test_qualified_exclusions_withhold_dotted_collections(fresh_database, monkey
     assert {c["name"] for c in snap["collections"]} == offered
     assert queries and returned  # the recorder saw the snapshot
     assert not _bound_collections(queries) & withheld
-    assert "SECRET-DOT" not in json.dumps(returned, default=str) + json.dumps(snap, default=str)
+    rows, out = json.dumps(returned, default=str), json.dumps(snap, default=str)
+    for name in withheld:
+        assert markers[name] not in rows + out, name
+    for name in offered:
+        assert markers[name] in rows, name  # control: the offered rows were read
 
 
 def test_denormalization_is_never_measured_over_a_withheld_nested_attribute(fresh_database, monkeypatch):
@@ -430,13 +434,17 @@ def test_the_server_lower_cases_nothing_outside_the_checked_blocks(seeded):
     assert lowered == [], [f"U+{int(cp):04X} -> {''.join(f'U+{ord(x):04X}' for x in lc)}" for cp, lc in lowered]
 
 
-#: The SUBSTITUTE check, in batches of this many 256-code-point blocks, each bounded.
-SUBSTITUTE_SCAN_BATCH_BLOCKS = 1
-SUBSTITUTE_SCAN_BATCH_SECONDS = 50  # under the client's 60s read timeout
+#: The in-query fold check, in batches of this many 256-code-point blocks, each bounded.
+FOLD_SCAN_BATCH_BLOCKS = 1
+FOLD_SCAN_BATCH_SECONDS = 50  # under the client's 60s read timeout
 
 
-def test_server_lower_then_substitute_folds_as_the_table_or_the_character_is_withheld(seeded):
-    from schema_analyzer.consent import _folding, fold_parity_blocks, fold_table, unsafe_characters
+def test_the_in_query_fold_folds_as_the_declaration_or_the_character_is_withheld(seeded):
+    # The projection's own fold (_AQL_FOLD_LETS: quote removal, LOWER, the code-point table
+    # lookup) on every character of the checked blocks, against the declaration's fold
+    # (_fold). Any character where they differ must be one the parity check withholds;
+    # one it does not is a finding, listed in full.
+    from schema_analyzer.consent import _AQL_FOLD_LETS, _fold, fold_parity_blocks, fold_table, unsafe_characters
     from schema_analyzer.snapshot import _EACH_CHARACTER, _FOLD_DETAIL_AQL
 
     _, db = seeded
@@ -444,37 +452,39 @@ def test_server_lower_then_substitute_folds_as_the_table_or_the_character_is_wit
     folded_aql = (
         'LET hx = "0123456789ABCDEF" FOR blk IN @blocks '
         + _EACH_CHARACTER
-        + " LET f = SUBSTITUTE(LOWER(c), @consentFold) FILTER f != c RETURN [cp, f]"
+        + " "
+        + _AQL_FOLD_LETS.format(k="c")
+        + "FILTER cFolded != c RETURN [cp, cFolded]"
     )
-    # 28 blocks in one query exceeded the client's 60s read timeout: one block a query,
-    # each under its own server budget. A failed or timed-out batch raises, so the
-    # check is then incomplete, never a pass.
-    batches = [spans[k : k + SUBSTITUTE_SCAN_BATCH_BLOCKS] for k in range(0, len(spans), SUBSTITUTE_SCAN_BATCH_BLOCKS)]
+    # One block a query, each under its own server budget; a failed or timed-out batch
+    # raises, so the check is then incomplete, never a pass.
+    batches = [spans[k : k + FOLD_SCAN_BATCH_BLOCKS] for k in range(0, len(spans), FOLD_SCAN_BATCH_BLOCKS)]
     server_fold: dict[int, str] = {}
     elapsed: list[float] = []
     fold = fold_table()
     for batch in batches:
         start = time.perf_counter()
         rows = db.aql.execute(
-            folded_aql, bind_vars={"blocks": batch, "consentFold": fold}, max_runtime=SUBSTITUTE_SCAN_BATCH_SECONDS
+            folded_aql, bind_vars={"blocks": batch, "consentFold": fold}, max_runtime=FOLD_SCAN_BATCH_SECONDS
         )
         server_fold.update({int(cp): f for cp, f in rows})
         elapsed.append(time.perf_counter() - start)
     assert len(elapsed) == len(batches)  # every batch answered
     lowered = {int(cp): str(lc) for cp, lc in _server_rows(db, _FOLD_DETAIL_AQL, {"blocks": spans})}
     unsafe = set(unsafe_characters(lowered, [tuple(s) for s in spans]))
-    table = _folding()
     disagree = {
         chr(cp)
         for lo, hi in spans
         for cp in range(lo, hi + 1)
-        if not 0xD800 <= cp <= 0xDFFF and server_fold.get(cp, chr(cp)) != table.get(chr(cp), chr(cp))
+        if not 0xD800 <= cp <= 0xDFFF and server_fold.get(cp, chr(cp)) != _fold(chr(cp))
     }
-    # Where the server's AQL fold and the table disagree, the parity check withholds the character.
-    assert disagree <= unsafe, sorted(hex(ord(c)) for c in disagree - unsafe)[:20]
+    uncovered = sorted(disagree - unsafe)
+    assert uncovered == [], [
+        f"U+{ord(c):04X} server {server_fold.get(ord(c), c)!r} declaration {_fold(c)!r}" for c in uncovered
+    ]
     print(
-        f"\nserver folds {len(disagree)} character(s) unlike the table; {len(unsafe)} withheld as unsafe; "
-        f"SUBSTITUTE scan {len(batches)} batches, {sum(elapsed):.1f}s total, slowest {max(elapsed):.1f}s"
+        f"\nin-query fold differs from the declaration on {len(disagree)} character(s); {len(unsafe)} withheld "
+        f"as unsafe; {len(batches)} batches, {sum(elapsed):.1f}s total, slowest {max(elapsed):.1f}s"
     )
 
 
