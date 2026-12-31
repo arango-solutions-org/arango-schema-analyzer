@@ -654,7 +654,7 @@ Schema-analyzer distinguishes between **physical shape** changes (which invalida
 
 | Capability | Requirement |
 |---|---|
-| **Shape fingerprint** | Cheap `fingerprint_physical_shape(db)` probe — hashes only the collection set, per-collection type, and per-collection sorted index digests `(type, fields, unique, sparse, vci, deduplicate)` with auto-generated `name` and `id` excluded. Stable under ordinary writes. |
+| **Shape fingerprint** | Cheap `fingerprint_physical_shape(db)` probe — hashes only the collection set, per-collection type, and per-collection sorted index digests `(type, fields, unique, sparse, vci, deduplicate, geoJson)` with auto-generated `name` and `id` excluded. Stable under ordinary writes. |
 | **Counts fingerprint** | Cheap `fingerprint_physical_counts(db)` probe — shape fingerprint concatenated with per-collection `count()`. Changes whenever either the shape or any collection's row count changes. |
 | **Change-state contract** | **Shipped.** `incremental.assess_change_state(db, prior_shape, prior_counts)` derives the four-valued status: `unchanged` (both match), `stats_changed` (shape matches, counts differ), `shape_changed` (shape differs), `no_cache` (no prior fingerprint recorded). Prior runs stamp `metadata.shapeFingerprint` / `countsFingerprint` for the comparison. |
 | **Stats-only refresh** | **Shipped.** `incremental.refresh_statistics(db, prior)` (and the `stats_changed` branch of `analyze_incremental`) preserves the cached `conceptual_schema` and `physical_mapping` and recomputes only derived statistics from a minimal `db.collections()` snapshot. Analyzer invocation, OWL regeneration, type-discriminator detection, and sample extraction are skipped; result carries `metadata.incrementalRefresh = "stats_only"`. |
@@ -665,6 +665,7 @@ Schema-analyzer distinguishes between **physical shape** changes (which invalida
 
 - The existing `fingerprint_physical_schema(snapshot)` (§4.1) remains the correct key for a full-snapshot cache. The new shape and counts fingerprints are cheap probes intended for "is refreshing worth it?" decisions, not replacements.
 - Auto-generated index identifiers (`name`, `id`) MUST NOT contribute to the shape fingerprint; ArangoDB may assign different values to semantically-equivalent indexes across restarts.
+- `geoJson` changes the digest only when it is true (issue #45), so the fingerprint of a database without such an index is the same as before. A database that has one is analyzed in full once after the upgrade.
 - Transient failures on individual collections (e.g. `indexes()` or `count()` raises) MUST degrade gracefully — the fingerprint function contributes a sentinel rather than propagating the exception.
 - Both probes accept an optional `exclude_collections` iterable so callers using a database-resident cache can self-exclude their bookkeeping collection and avoid fingerprint self-perturbation.
 
@@ -912,6 +913,36 @@ is arango-sparql-py (`phys:multiValued` / `multiValued`). **Implementation**:
 `csi/v1/csi.schema.json` (`multiValued`, the second `allOf` rule),
 `csi/__init__.py` (`_csi_version_for`).
 
+**CSI 1.3: stored geometries and embeddings (issue #45).** An entity property mapping may
+carry two more keys. A reader needs them to answer a geospatial or vector search.
+- **`geometry`** says how a geometry is stored: `encoding` (required: `geojson`, `wkt`,
+  `latLonPair`, or `lonLatArray` for a bare `[longitude, latitude]`), `model` (`geography`,
+  the default, or `planar`) and `srid` (an integer, default 4326). A `latLonPair` names its
+  two attributes in `fields`, latitude first, each one literal name or a list with one name
+  per level; its property mapping has no `field` or `path`. No other encoding has `fields`.
+  A `latLonPair` or `lonLatArray` cannot also be `multiValued`.
+- **`embedding`** says the attribute holds a vector, with every part optional: `of` (another
+  mapped property of the same entity, the one the vectors were made from), `space` (the
+  consumer's name for the model), `metric` (`cosine`, `l2` or `innerProduct`), `dimensions`
+  (a positive integer) and `index` (the vector index's name).
+
+Either object may also hold keys starting with `x-`; any other key is refused. A document
+that uses either key declares `csiVersion` `"1.3"`, and only then (1.3 includes 1.1's
+`path` and 1.2's `multiValued`): the schema refuses both keys in an earlier version. The
+rule covers entity property mappings only, as for `multiValued`. `validate_csi` checks all
+of the above, and `to_csi` refuses (`INVALID_REQUEST`) a mapping that breaks it. OWL naming
+renames `of` with the property it names, and adds no `field` to a `latLonPair`. For mapping
+ids, the location of a `latLonPair` is its two `fields`. `from_csi` keeps both keys.
+
+The analyzer does not detect either key yet: `to_csi` writes the ones a mapping already
+has, from `from_csi` or from a person. It never takes them from an LLM's answer, where a
+wrong guess would swap the axes or search the wrong text without an error; such a key is
+kept as `x-geometry` / `x-embedding`, which readers ignore. The OWL, JSON-LD and Cypher
+exports do not carry the two keys. Detection from geo and vector indexes follows once
+contextual-data-fabric reads 1.3. The reader is arango-sparql-py 0.18.0.
+**Implementation**: `csi/v1/csi.schema.json` (`$defs/Geometry`, `$defs/Embedding`, the
+third `allOf` rule), `csi/__init__.py`, `csi/naming.py`, `csi/id_carry.py`.
+
 **CSI relational mappings and mapping ids (issue #42) — _shipped_.** Additive on every
 CSI version; `csiVersion` is unchanged. **Relational source:** an entity mapping, and a
 relationship mapping read from a join table, may carry `relation`
@@ -1125,6 +1156,14 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
   (embedding/vector fields) + extracted entities + similarity / mention edges +
   vector indexes, with a low/medium/high confidence and per-entry
   `graphRagRole`. Complements the Autograph product detector.
+- **Geo index flag (issue #45).** An `indexes` entry of type `geo` carries `geoJson`, true or
+  false, as the database reports it. ArangoDB uses an index made with `geoJson: false` (the
+  default) for a GeoJSON attribute too and returns no rows, and for a
+  `[longitude, latitude]` array it swaps the axes, so a consumer must see the flag before it
+  picks the index. The value always comes from the database, also when an LLM wrote the
+  mapping. An entry without the key means the flag is not known, never that it is false.
+  **Implementation**: `baseline.py` (`_extract_indexes_for_mapping`,
+  `mark_geo_index_flags`).
 - **Vertex-Centric Index (VCI) detection.** _Shipped in 0.7.0_; the measured
   duplication fraction in 0.24.0. Identify VCI usage on edge
   collections and surface it as a first-class signal on the physical
