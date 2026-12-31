@@ -303,7 +303,8 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
 
             # One sampler for the snapshot and the analysis, so metadata.sampling says
             # why a random sample fell back and metadata.serverVersion names the server.
-            snapshot_kwargs = _snapshot_kwargs(analysis_options)
+            requested = _snapshot_kwargs(analysis_options)
+            snapshot_kwargs = dict(requested)
             sampler = Sampler(snapshot_kwargs.pop("sampling"), snapshot_kwargs.pop("sampling_seed"))
             snapshot = snapshot_physical_schema(db, **snapshot_kwargs, _sampler=sampler)
 
@@ -334,8 +335,9 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
                 "use_cache": bool(analysis_options.get("useCache", True)),
                 # The request schema's enum has already rejected any other value.
                 "entity_strategy": analysis_options.get("entityStrategy") or "auto",
-                # Sampling options are not repeated here: ``_snapshot`` is always passed,
-                # so the analyzer never takes its own snapshot.
+                # Not read again, since ``_snapshot`` is passed: they are recorded with the
+                # result and compared with the prior run's (PRD §3.13.3).
+                **requested,
                 "_snapshot": snapshot,
                 "_sampler": sampler,
             }

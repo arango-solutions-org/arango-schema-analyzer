@@ -28,6 +28,30 @@
   `labelValue`, the entity's name is the label; the CSI export now records the old name as
   `labelValue`. The analyzer always writes `labelValue`, so this affects only mappings from
   elsewhere.
+- **An incremental analysis no longer ignores new options.** With an unchanged database,
+  `analyze_incremental`, `input.previousAnalysis` and `--prior-run` returned the prior
+  result even when the run asked for something else, such as `allowedValueLimit`,
+  `entityStrategy` or `detectForeignKeys`. A prior made with other options is now analyzed
+  again in full, and its valid time is kept. Results record their options as a hash in the
+  new `metadata.optionsFingerprint`.
+  - **Pass the same options on every run.** Leaving out an option the prior had also starts
+    a full analysis, which calls the model when one is configured.
+  - A prior from an earlier release records no options and is taken to have used the
+    defaults. Another model, provider or prompt alone does not start a new analysis.
+- **`diff` reports more changes.** It answered `changed: false` when a relationship gained
+  or lost a property, when the type of a property changed, or when a collection was
+  renamed. The first two are now in `relationships.changed` and `entities.changed`. A
+  mapping that reads another collection, type value or attribute is listed in the new
+  `mappingLocations`, with the old and the new value. A type that only one of the analyses
+  knows is not a change.
+- **Two collections with a common name are not tenants.** `old_Orders` and `new_Orders`, or a
+  family such as `IBEX_Documents` and `MOR1KX_Documents`, were reported as
+  `collection_per_tenant` with `physicalEnforcement: true`. It now takes at least two
+  collections that several tenants each have (`acme_Orders`, `acme_Users`, `globex_Orders`,
+  `globex_Users`). A database whose tenants have one collection each is no longer
+  detected, because its names look the same as a rename. `evidence` lists only the tenants
+  and collections that match, and `namingPatternIndex` is the pattern that did; it was
+  always 0.
 - **A request that is not a JSON object gets an error response.** `run_tool` and the command
   line crashed on a list, a number or `null`; the command line also crashed on invalid JSON.
   Both now answer `INVALID_REQUEST`. An unreadable `--request`, `--prior-run` or

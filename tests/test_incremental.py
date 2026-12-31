@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import copy
 
+import pytest
+
 from schema_analyzer.analyzer import AgenticSchemaAnalyzer
+from schema_analyzer.defaults import DEFAULT_SAMPLING_SEED, PROPERTY_SAMPLE_LIMIT, SAMPLE_VALUE_TOP_K
 from schema_analyzer.incremental import (
     CHANGE_NO_CACHE,
     CHANGE_SHAPE_CHANGED,
@@ -320,3 +323,146 @@ def test_excluded_collections_never_trigger_a_rerun():
     db._cols["cache"]._c = 99  # only the excluded collection moved again
     fifth = analyzer.analyze_incremental(db, prior=fourth, exclude_collections=["cache"], use_cache=False)
     assert fifth.metadata.incremental_refresh == "unchanged"
+
+
+# ── Options (PRD §3.13.3): a prior made with others is not reused ────────────
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"allowed_value_limit": 5},
+        {"entity_strategy": "collection"},
+        {"max_entity_types": 3},
+        {"min_type_value_count": 2},
+        {"nested_field_depth": 2},
+        {"property_sample_limit": 7},
+        {"sampling": "first"},
+        {"sampling_seed": "7"},
+        {"sample_limit_per_collection": 2, "include_samples_in_snapshot": True},
+    ],
+    ids=lambda o: next(iter(o)),
+)
+def test_other_options_are_analyzed_again_and_then_reused(options):
+    db = _FakeDB()
+    prior = _pin_valid_from(_prior_result(db))
+    analyzer = AgenticSchemaAnalyzer()
+    asked = analyzer.analyze_incremental(db, prior=prior, use_cache=False, **options)
+    assert asked.metadata.incremental_refresh is None
+    # The schema did not change, so valid time still goes back to the prior's (§3.13.5).
+    assert asked.metadata.valid_time == {"from": _T0}
+    assert asked.metadata.valid_time_source == "fingerprint-continuity"
+    assert asked.metadata.predecessor_fingerprint == prior.metadata.shape_fingerprint
+
+    same = analyzer.analyze_incremental(db, prior=asked, use_cache=False, **options)
+    assert same.metadata.incremental_refresh == "unchanged"
+    # Back to the defaults is another set of options too.
+    assert analyzer.analyze_incremental(db, prior=asked, use_cache=False).metadata.incremental_refresh is None
+
+
+def test_analyzer_settings_count_as_options():
+    db = _FakeDB()
+    prior = _prior_result(db)
+    for setting in ("detect_foreign_keys", "discover_taxonomy", "measure_denormalization"):
+        analyzer = AgenticSchemaAnalyzer(**{setting: True})
+        res = analyzer.analyze_incremental(db, prior=prior, use_cache=False)
+        assert res.metadata.incremental_refresh is None, setting
+        again = analyzer.analyze_incremental(db, prior=res, use_cache=False)
+        assert again.metadata.incremental_refresh == "unchanged", setting
+
+
+def test_other_options_also_replace_a_stats_only_refresh():
+    db = _FakeDB()
+    prior = _prior_result(db)
+    db._cols["users"]._c = 500
+    res = AgenticSchemaAnalyzer().analyze_incremental(db, prior=prior, use_cache=False, allowed_value_limit=5)
+    assert res.metadata.incremental_refresh is None
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"timeout_ms": 5000},
+        {"entity_strategy": "auto", "sampling": "auto", "min_type_value_count": 0, "nested_field_depth": 0},
+        {"property_sample_limit": PROPERTY_SAMPLE_LIMIT, "max_entity_types": SAMPLE_VALUE_TOP_K},
+        {"sampling_seed": DEFAULT_SAMPLING_SEED},
+        {"sampling_seed": "0" + DEFAULT_SAMPLING_SEED},
+        {"sample_limit_per_collection": 2},  # nothing is kept unless samples are asked for
+        {"graph_scope": None, "allowed_value_limit": None},
+    ],
+)
+def test_an_option_at_its_default_is_not_another_option(options):
+    db = _FakeDB()
+    res = AgenticSchemaAnalyzer().analyze_incremental(db, prior=_prior_result(db), use_cache=False, **options)
+    assert res.metadata.incremental_refresh == "unchanged"
+
+
+def test_a_prior_without_recorded_options_is_taken_as_the_defaults():
+    """Results of earlier releases carry no fingerprint: polling must not re-run them all."""
+    db = _FakeDB()
+    prior = _prior_result(db).model_dump(by_alias=True)
+    prior = {
+        "conceptualSchema": prior["conceptual_schema"],
+        "physicalMapping": prior["physical_mapping"],
+        "metadata": {k: v for k, v in prior["metadata"].items() if k != "optionsFingerprint"},
+    }
+    analyzer = AgenticSchemaAnalyzer()
+    assert analyzer.analyze_incremental(db, prior=prior, use_cache=False).metadata.incremental_refresh == "unchanged"
+    asked = analyzer.analyze_incremental(db, prior=prior, use_cache=False, allowed_value_limit=5)
+    assert asked.metadata.incremental_refresh is None
+
+
+def test_a_model_does_not_count_as_an_option():
+    """A run without a model must not throw away a model's answer, nor another model pay for one."""
+    db = _FakeDB()
+    prior = _prior_result(db)
+    analyzer = AgenticSchemaAnalyzer(llm_provider="openai", api_key="k", model="other", prompt_version="2")
+    assert analyzer.analyze_incremental(db, prior=prior, use_cache=False).metadata.incremental_refresh == "unchanged"
+
+
+def test_a_graph_scope_counts_as_an_option():
+    analyzer = AgenticSchemaAnalyzer()  # not run: the fake database has no named graphs
+    assert analyzer._options_fingerprint(graph_scope="g") != analyzer._options_fingerprint()
+
+
+def test_a_cached_analysis_is_stamped_with_the_options_of_its_run(tmp_path):
+    db = _FakeDB()
+    cache = {"type": "filesystem", "directory": tmp_path}
+    analyzer = AgenticSchemaAnalyzer(cache=cache, detect_foreign_keys=True)
+    first = analyzer.analyze_physical_schema(db)
+    second = analyzer.analyze_physical_schema(db)
+    assert second.metadata.cache_hit
+    assert second.metadata.options_fingerprint == first.metadata.options_fingerprint is not None
+
+
+def test_run_tool_applies_new_options_to_a_prior_run(monkeypatch):
+    """The options reach the comparison through the contract, where the snapshot is passed in."""
+    import schema_analyzer.tool as tool_mod
+
+    monkeypatch.setattr(tool_mod, "_connect_db", lambda conn: _FakeDB())
+
+    def run(prior=None, **options):
+        request = {
+            "contractVersion": "1",
+            "operation": "analyze",
+            "connection": {"url": "http://localhost:8529", "database": "db", "username": "root", "password": "x"},
+            "analysisOptions": {"useCache": False, **options},
+        }
+        if prior is not None:
+            request["input"] = {"previousAnalysis": prior}
+        response = tool_mod.run_tool(request)
+        assert response["ok"], response
+        return response["result"]["analysis"]
+
+    prior = run()
+    assert run(prior)["metadata"]["incrementalRefresh"] == "unchanged"
+    for options in (
+        {"allowedValueLimit": 5},
+        {"sampling": "first"},
+        {"samplingSeed": "7"},
+        {"entityStrategy": "collection"},
+        {"detectForeignKeys": True},
+    ):
+        asked = run(prior, **options)
+        assert asked["metadata"]["incrementalRefresh"] is None, options
+        assert run(asked, **options)["metadata"]["incrementalRefresh"] == "unchanged", options

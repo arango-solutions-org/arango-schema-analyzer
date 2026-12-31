@@ -25,11 +25,13 @@ from .defaults import (
     CONFIDENCE_WARNING_PENALTY,
     DEFAULT_CACHE_TTL_SECONDS,
     DEFAULT_REVIEW_THRESHOLD,
+    DEFAULT_SAMPLING_SEED,
     DEFAULT_TIMEOUT_MS,
     FINGERPRINT_DISPLAY_LENGTH,
     MAX_REPAIR_ATTEMPTS,
     MIN_LLM_BUDGET_MS,
     MIN_TYPE_VALUE_COUNT,
+    PROPERTY_SAMPLE_LIMIT,
     SAMPLE_VALUE_TOP_K,
 )
 from .domain_detect import DomainHint, detect_domain, domain_hint_from_context
@@ -69,6 +71,7 @@ from .provenance import (
     annotate_provenance,
     carry_forward_first_seen,
     compute_valid_time,
+    prior_valid_from,
     producer_versions,
     stamp_temporal_provenance,
 )
@@ -80,7 +83,7 @@ from .redaction import (
     redact_snapshot_for_egress,
     unmask_field_names,
 )
-from .sampling import Sampler, report_from_snapshot
+from .sampling import Sampler, normalize_seed, report_from_snapshot
 from .snapshot import (
     fingerprint_physical_counts,
     fingerprint_physical_schema,
@@ -88,7 +91,7 @@ from .snapshot import (
     snapshot_physical_schema,
 )
 from .types import AnalysisMetadata, AnalysisResult, now_iso
-from .utils import analysis_cache_storage_key, llm_cache_segment, stable_dumps
+from .utils import analysis_cache_storage_key, llm_cache_segment, sha256_hex, stable_dumps
 from .workflow import WorkflowResult, async_generate_validate_repair, run_generate_validate_repair
 
 logger = logging.getLogger(__name__)
@@ -172,6 +175,7 @@ _PROVENANCE_CACHE_STRIP = (
     "prompt_version",
     # Per-run bitemporal stamps (§3.13.5) — re-stamped on every cache hit by
     # _stamp_metadata, so they must not be frozen into the cached payload.
+    "options_fingerprint",
     "transaction_time",
     "valid_time",
     "valid_time_source",
@@ -392,6 +396,8 @@ class _ProvenanceStamp:
     # (§3.13.3) and stamped onto the result metadata by _stamp_metadata.
     shape_fingerprint: str | None = None
     counts_fingerprint: str | None = None
+    # The options that shape the result, hashed (:meth:`_options_fingerprint`).
+    options_fingerprint: str | None = None
     # What the snapshot's sampled reads took and the server it ran on (PRD §3.4),
     # filled in during _prepare_analysis and stamped by _stamp_metadata.
     sampling: dict[str, Any] | None = None
@@ -492,6 +498,53 @@ class AgenticSchemaAnalyzer:
             return None
         return json.dumps(present, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
+    def _options_fingerprint(
+        self,
+        *,
+        sample_limit_per_collection: int = 0,
+        include_samples_in_snapshot: bool = False,
+        graph_scope: str | None = None,
+        entity_strategy: str = "auto",
+        max_entity_types: int | None = None,
+        min_type_value_count: int = 0,
+        nested_field_depth: int = 0,
+        property_sample_limit: int | None = None,
+        allowed_value_limit: int | None = None,
+        sampling: str | None = "auto",
+        sampling_seed: str | None = None,
+        **_not_shaping: Any,
+    ) -> str:
+        """Hash of the options that shape a result, for ``metadata.optionsFingerprint``.
+
+        The cache key's options (:meth:`_options_cache_segment`) and those the snapshot
+        reads, which the cache key has through the snapshot's own fingerprint. An option
+        given its default value counts as not given. ``timeout_ms`` and ``use_cache`` do
+        not shape a result, and the model and prompt are left out on purpose: comparing
+        them would drop a model's answer, or pay for a new one, on every polling run.
+        """
+        kept_samples = int(sample_limit_per_collection or 0) if include_samples_in_snapshot else 0
+        # The first documents are the same whatever the seed.
+        seed = DEFAULT_SAMPLING_SEED if sampling == "first" else normalize_seed(sampling_seed)
+        snapshot_options = {
+            "graphScope": graph_scope or None,
+            "maxEntityTypes": None if max_entity_types == SAMPLE_VALUE_TOP_K else max_entity_types,
+            "minTypeValueCount": min_type_value_count or None,
+            "nestedFieldDepth": nested_field_depth or None,
+            "propertySampleLimit": None if property_sample_limit == PROPERTY_SAMPLE_LIMIT else property_sample_limit,
+            "allowedValueLimit": allowed_value_limit,
+            "sampling": None if sampling == "auto" else sampling,
+            "samplingSeed": None if seed == DEFAULT_SAMPLING_SEED else seed,
+        }
+        given = {name: value for name, value in snapshot_options.items() if value is not None}
+        return sha256_hex(
+            json.dumps(
+                [given, self._options_cache_segment(entity_strategy, kept_samples)],
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
+            )
+        )
+
     def _review_required(self, confidence: float) -> bool:
         return confidence < self.review_threshold
 
@@ -524,6 +577,7 @@ class AgenticSchemaAnalyzer:
                 "physical_schema_fingerprint": physical_fingerprint,
                 "shape_fingerprint": prov.shape_fingerprint,
                 "counts_fingerprint": prov.counts_fingerprint,
+                "options_fingerprint": prov.options_fingerprint,
                 "valid_time": valid_time,
                 "valid_time_source": valid_time_source,
                 "predecessor_fingerprint": predecessor,
@@ -562,6 +616,19 @@ class AgenticSchemaAnalyzer:
         or an ``_AnalysisContext`` with prepared values for the LLM workflow.
         """
         started = time.time()
+        prov.options_fingerprint = self._options_fingerprint(
+            sample_limit_per_collection=sample_limit_per_collection,
+            include_samples_in_snapshot=include_samples_in_snapshot,
+            graph_scope=graph_scope,
+            entity_strategy=entity_strategy,
+            max_entity_types=max_entity_types,
+            min_type_value_count=min_type_value_count,
+            nested_field_depth=nested_field_depth,
+            property_sample_limit=property_sample_limit,
+            allowed_value_limit=allowed_value_limit,
+            sampling=sampling,
+            sampling_seed=sampling_seed,
+        )
 
         if _snapshot is None and _sampler is None:
             _sampler = Sampler(sampling, sampling_seed)
@@ -816,6 +883,11 @@ class AgenticSchemaAnalyzer:
         * ``unchanged`` → return the prior result annotated ``incrementalRefresh
           = "unchanged"``.
 
+        A prior made with other options is analyzed again in full, whatever the change
+        state: pass the same options on every run. Changing only the model or the prompt
+        does not count (see :meth:`_options_fingerprint`). A prior from a release that did
+        not record its options is taken to have used the defaults.
+
         With no ``prior``, this is just a full analysis.
         """
         if prior is None:
@@ -829,9 +901,11 @@ class AgenticSchemaAnalyzer:
             exclude_collections=exclude_collections,
         )
         status = state["status"]
-        logger.info("Incremental analysis change-state: %s", status)
+        prior_options = pr.metadata.options_fingerprint or AgenticSchemaAnalyzer()._options_fingerprint()
+        same_options = prior_options == self._options_fingerprint(**analyze_kwargs)
+        logger.info("Incremental analysis change-state: %s (same options: %s)", status, same_options)
 
-        if status not in (CHANGE_SHAPE_CHANGED, CHANGE_NO_CACHE):
+        if same_options and status not in (CHANGE_SHAPE_CHANGED, CHANGE_NO_CACHE):
             try:
                 if status == CHANGE_STATS_CHANGED:
                     return refresh_statistics(db, pr, exclude_collections=exclude_collections)
@@ -858,9 +932,17 @@ class AgenticSchemaAnalyzer:
             {"conceptualSchema": result.conceptual_schema, "physicalMapping": result.physical_mapping},
             {"conceptualSchema": pr.conceptual_schema, "physicalMapping": pr.physical_mapping},
         )
-        # §3.13.5: the shape changed (or there was no prior fingerprint), so valid
-        # time stays `observed` (the full analysis already stamped it); record the
-        # predecessor shape fingerprint so consumers can link the two versions.
+        # §3.13.5: valid time follows the shape, not the reason for this analysis. With
+        # the prior's shape (other options, or a prior that could not be carried) it goes
+        # back to the prior's; otherwise it stays `observed`. Either way the predecessor
+        # is recorded so consumers can link the two versions.
+        completed = result.metadata.analysis_completed_at or now_iso()
+        valid_time, valid_time_source, predecessor = compute_valid_time(
+            completed_at=completed,
+            current_shape_fingerprint=state["shapeFingerprint"],
+            prior_shape_fingerprint=pr.metadata.shape_fingerprint,
+            prior_valid_from=prior_valid_from(pr.metadata),
+        )
         # The full analysis stamps fingerprints of the whole database; keep the ones
         # just compared (with ``exclude_collections``) so the next run compares like
         # with like instead of seeing a shape change every time.
@@ -869,7 +951,9 @@ class AgenticSchemaAnalyzer:
             physical_mapping=result.physical_mapping,
             metadata=result.metadata.model_copy(
                 update={
-                    "predecessor_fingerprint": pr.metadata.shape_fingerprint,
+                    "valid_time": valid_time,
+                    "valid_time_source": valid_time_source,
+                    "predecessor_fingerprint": predecessor,
                     "shape_fingerprint": state["shapeFingerprint"],
                     "counts_fingerprint": state["countsFingerprint"],
                 }
