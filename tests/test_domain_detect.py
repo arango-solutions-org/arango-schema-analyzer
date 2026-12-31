@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from schema_analyzer.domain_detect import (
     DomainHint,
     _build_spec_keywords,
     _extract_signal_tokens,
+    _load_domain_specs,
     _score,
     detect_domain,
 )
@@ -209,6 +212,26 @@ class TestDetectDomain:
     def test_empty_snapshot_returns_none(self):
         hint = detect_domain({"collections": [], "graphs": []})
         assert hint is None
+
+    @pytest.mark.parametrize("plural", [False, True])
+    def test_every_bundled_spec_is_detected_from_its_own_entity_names(self, plural):
+        specs = _load_domain_specs()
+        assert len(specs) == 5
+        for spec in specs:
+            names = [e["name"] for e in spec["entities"]]
+            if plural:
+                names = [f"{n[:-1]}ies" if re.search("[^aeiou]y$", n) else f"{n}s" for n in names]
+            hint = detect_domain(_make_snapshot(collection_names=names))
+            assert hint is not None and hint.domain == spec["domain"]
+
+    @pytest.mark.parametrize("name", ["documents", "document", "users", "orders"])
+    def test_one_word_names_no_domain(self, name):
+        assert detect_domain(_make_snapshot(collection_names=[name])) is None
+
+    def test_a_word_said_once_counts_once_in_either_number(self):
+        assert _score({"movies"}, {"movie", "movies", "film", "actor"}) == (0.25, ["movies"])
+        assert _score({"claims"}, {"claim", "policy"}) == (0.5, ["claim"])
+        assert _score({"claim", "claims"}, {"claim", "policy"}) == (0.5, ["claim"])
 
     def test_domain_spec_match_has_spec_attached(self):
         snap = _make_snapshot(

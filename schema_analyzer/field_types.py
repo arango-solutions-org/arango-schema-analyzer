@@ -13,6 +13,7 @@ milliseconds stay ``integer``, since nothing in a number says it is one.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -107,26 +108,40 @@ def merge_kinds(maps: list[Any]) -> dict[str, int]:
 _TYPE_VALUE_KEY: dict[str, str] = {"LABEL": "typeValue", "LABELS": "labelValue", "GENERIC_WITH_TYPE": "typeValue"}
 
 
-def _evidence(col: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
-    """``{attribute: {kind: count}}`` for one mapping entry (empty when the snapshot has none)."""
+def owner_evidence(
+    col: dict[str, Any],
+    spec: dict[str, Any],
+    *,
+    whole_key: str,
+    by_type_key: str,
+    merge: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
+) -> dict[str, Any]:
+    """What the sample recorded per attribute for one mapping entry (empty when nothing).
+
+    A style with a type value reads that value's bucket under *by_type_key*. Any other
+    reads the whole collection's record under *whole_key*, else what
+    *merge* makes of the collection and the buckets of every type value.
+    """
     observed = col.get("observed_fields")
     if not isinstance(observed, dict):
         return {}
-    by_type = observed.get("field_kinds_by_type")
+    by_type = observed.get(by_type_key)
     key = _TYPE_VALUE_KEY.get(str(spec.get("style") or ""))
     if key and isinstance(by_type, dict):
         bucket = by_type.get(str(spec.get(key)))
         return bucket if isinstance(bucket, dict) else {}
-    whole = observed.get("field_kinds")
+    whole = observed.get(whole_key)
     if isinstance(whole, dict):
         return whole
-    if isinstance(by_type, dict):
-        merged: dict[str, list[Any]] = {}
-        for bucket in by_type.values():
-            for attribute, kinds in (bucket if isinstance(bucket, dict) else {}).items():
-                merged.setdefault(attribute, []).append(kinds)
-        return {attribute: merge_kinds(maps) for attribute, maps in merged.items()}
-    return {}
+    return merge(col, by_type) if isinstance(by_type, dict) else {}
+
+
+def _merged_kinds(_col: dict[str, Any], by_type: dict[str, Any]) -> dict[str, Any]:
+    merged: dict[str, list[Any]] = {}
+    for bucket in by_type.values():
+        for attribute, kinds in (bucket if isinstance(bucket, dict) else {}).items():
+            merged.setdefault(attribute, []).append(kinds)
+    return {attribute: merge_kinds(maps) for attribute, maps in merged.items()}
 
 
 def _write_conceptual(prop: dict[str, Any], ft: FieldType, kinds: dict[str, int]) -> None:
@@ -146,58 +161,33 @@ def apply_field_types(data: dict[str, Any], snapshot: dict[str, Any]) -> int:
     """Write each property's sampled type (PRD §3.2); return how many were typed.
 
     For every entity and relationship whose mapping reads a collection with kind counts
-    (snapshot format 4), each conceptual property that reads a top-level attribute (the
-    mapping entry's ``field``, or its own name) the sample holds gets ``type``,
+    (snapshot format 4), each property that reads a top-level attribute (the mapping
+    entry's ``field``, or its own name) the sample holds is typed: conceptually with ``type``,
     ``typeEvidence`` and, when the type has one, ``datatype`` with ``datatypeSource:
     "sampled"``; its property mapping entry gets ``type`` and, for a date or date-time,
     ``encoding``. Evidence replaces whatever type the baseline or the LLM wrote; a
     property with no evidence (a nested ``path`` value, an older snapshot) is left as it
     is. Mutates *data*.
     """
-    from .utils import collections_by_name
+    from .utils import collections_by_name, iter_mapped_owners
 
-    collections = collections_by_name(snapshot)
-    pm = data.get("physicalMapping")
-    cs = data.get("conceptualSchema")
     count = 0
-    for kind, coll_key, key in (
-        ("entities", "collectionName", "name"),
-        ("relationships", "edgeCollectionName", "type"),
-    ):
-        specs = pm.get(kind) if isinstance(pm, dict) else None
-        elements = cs.get(kind) if isinstance(cs, dict) else None
-        if not isinstance(specs, dict) or not isinstance(elements, list):
-            continue
-        by_owner = {str(e.get(key)): e for e in elements if isinstance(e, dict)}
-        for owner, spec in specs.items():
-            if not isinstance(spec, dict):
+    for spec, col, properties in iter_mapped_owners(data, collections_by_name(snapshot)):
+        evidence = owner_evidence(
+            col, spec, whole_key="field_kinds", by_type_key="field_kinds_by_type", merge=_merged_kinds
+        )
+        for prop in properties:
+            kinds = observed_kinds(evidence.get(prop.attribute))
+            if not kinds:
                 continue
-            col = collections.get(str(spec.get(coll_key) or spec.get("collectionName") or ""))
-            element = by_owner.get(str(owner))
-            if col is None or element is None:
-                continue
-            evidence = _evidence(col, spec)
-            if not evidence:
-                continue
-            raw_entries = spec.get("properties")
-            entries: dict[str, Any] = raw_entries if isinstance(raw_entries, dict) else {}
-            for prop in element.get("properties") or []:
-                if not isinstance(prop, dict) or not isinstance(prop.get("name"), str):
-                    continue
-                entry = entries.get(prop["name"])
-                if isinstance(entry, dict) and "path" in entry:
-                    continue
-                field = entry.get("field") if isinstance(entry, dict) else None
-                kinds = observed_kinds(evidence.get(field if isinstance(field, str) and field else prop["name"]))
-                if not kinds:
-                    continue
-                ft = infer_type(kinds)
-                _write_conceptual(prop, ft, kinds)
-                if isinstance(entry, dict):
-                    entry["type"] = ft.type
-                    if ft.encoding:
-                        entry["encoding"] = ft.encoding
-                    else:
-                        entry.pop("encoding", None)
-                count += 1
+            ft = infer_type(kinds)
+            for conceptual in prop.conceptual:
+                _write_conceptual(conceptual, ft, kinds)
+            if prop.entry is not None:
+                prop.entry["type"] = ft.type
+                if ft.encoding:
+                    prop.entry["encoding"] = ft.encoding
+                else:
+                    prop.entry.pop("encoding", None)
+            count += 1
     return count

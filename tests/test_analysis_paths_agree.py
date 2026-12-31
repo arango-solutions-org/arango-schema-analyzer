@@ -19,6 +19,8 @@ import pytest
 import schema_analyzer.analyzer as analyzer_mod
 import schema_analyzer.taxonomy as taxonomy_mod
 from schema_analyzer.analyzer import AgenticSchemaAnalyzer
+from schema_analyzer.cache import FilesystemCache
+from schema_analyzer.defaults import BASELINE_NO_LLM_CONFIDENCE
 from schema_analyzer.errors import SchemaAnalyzerError
 
 PATHS = ["no_llm", "llm", "llm_fallback"]
@@ -156,3 +158,39 @@ def test_taxonomy_WhenDiscoveryProposesClasses_ShouldReachTheConceptualSchemaOnE
     assert [c["conceptualClass"] for c in result.conceptual_schema.get("abstractClasses") or []] == ["Party"]
     pairs = {(p["subClass"], p["superClass"]) for p in result.conceptual_schema.get("subClassOfProposals") or []}
     assert ("Account", "Party") in pairs
+
+
+@pytest.mark.parametrize(("probe", "status"), [({"status": "ok"}, "ok"), ({"status": "degraded"}, "degraded")])
+def test_taxonomyStatus_WhenContainmentIsMeasured_ShouldCarryTheProbeAccounting(probe, status, monkeypatch):
+    """A probe that ran out of budget used to read ``ok``."""
+
+    def discover(data, *, report, **kwargs):
+        report.update({**probe, "probes": 64, "maxProbes": 64, "unmeasured": 8})
+        return {"abstractClasses": [], "subClassOf": []}
+
+    monkeypatch.setattr(taxonomy_mod, "TAXONOMY_AVAILABLE", True)
+    monkeypatch.setattr(taxonomy_mod, "discover", discover)
+    result = _analyze("no_llm", monkeypatch, _lpg_snapshot(), discover_taxonomy=True)
+    assert result.metadata.taxonomy_status == {
+        "status": status,
+        "abstractClasses": 0,
+        "probes": 64,
+        "maxProbes": 64,
+        "unmeasured": 8,
+    }
+
+
+@pytest.mark.parametrize("path", ["no_llm", "llm_fallback"])
+def test_baselineAnswer_ShouldBeMarkedForReviewWhateverTheThreshold(path, monkeypatch):
+    result = _analyze(path, monkeypatch, _lpg_snapshot(), review_threshold=0.0)
+    assert (result.metadata.review_required, result.metadata.used_baseline) == (True, True)
+    assert {e["source"] for e in result.conceptual_schema["entities"]} == {"baseline"}
+
+
+def test_noLlmAnswer_ShouldBeCachedAndNameNoModel(tmp_path):
+    analyzer = AgenticSchemaAnalyzer(cache=FilesystemCache(tmp_path))
+    first, second = (analyzer.analyze_physical_schema(db=None, _snapshot=_lpg_snapshot()) for _ in range(2))
+    assert (first.metadata.cache_hit, second.metadata.cache_hit) == (False, True)
+    assert first.metadata.model is None and first.metadata.repair_attempts == 0
+    assert first.metadata.confidence == BASELINE_NO_LLM_CONFIDENCE
+    assert len(first.metadata.warnings) == 1

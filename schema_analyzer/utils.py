@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
 _AQL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -179,6 +181,67 @@ def collections_by_name(snapshot: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if isinstance(c, dict) and isinstance(c.get("name"), str):
             out[c["name"]] = c
     return out
+
+
+@dataclass
+class MappedProperty:
+    """One property of a mapping entry, from the conceptual side, the mapping side or both."""
+
+    name: str
+    #: The stored top-level attribute it reads: the mapping's ``field``, else its own name.
+    attribute: str
+    #: The conceptual properties of that name; several only when rows repeat an owner.
+    conceptual: list[dict[str, Any]]
+    #: Its entry in the mapping's ``properties``, or ``None`` when it has none.
+    entry: dict[str, Any] | None
+
+
+def iter_mapped_owners(
+    data: dict[str, Any], collections: dict[str, dict[str, Any]]
+) -> Iterator[tuple[dict[str, Any], dict[str, Any], list[MappedProperty]]]:
+    """``(mapping entry, snapshot collection, properties)`` for each entity and relationship.
+
+    The one walk for the passes that write what the sample says about an attribute, so that
+    they cover the same properties: every conceptual property, mapped or not (a model may
+    leave its mapping entry out), then those only the mapping has. A value inside a nested
+    object (``path``) is left out, since it reads no top-level attribute, and so is an owner
+    whose collection *collections* does not hold.
+    """
+    pm = data.get("physicalMapping")
+    cs = data.get("conceptualSchema")
+    for kind, coll_key, key in (
+        ("entities", "collectionName", "name"),
+        ("relationships", "edgeCollectionName", "type"),
+    ):
+        specs = pm.get(kind) if isinstance(pm, dict) else None
+        if not isinstance(specs, dict):
+            continue
+        conceptual: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        elements = cs.get(kind) if isinstance(cs, dict) else None
+        for element in elements if isinstance(elements, list) else []:
+            props = element.get("properties") if isinstance(element, dict) else None
+            for prop in props if isinstance(props, list) else []:
+                if isinstance(prop, dict) and isinstance(prop.get("name"), str):
+                    conceptual.setdefault(str(element.get(key)), {}).setdefault(prop["name"], []).append(prop)
+        for owner, spec in specs.items():
+            if not isinstance(spec, dict):
+                continue
+            col = collections.get(str(spec.get(coll_key) or spec.get("collectionName") or ""))
+            if col is None:
+                continue
+            raw_entries = spec.get("properties")
+            entries: dict[str, Any] = raw_entries if isinstance(raw_entries, dict) else {}
+            named = conceptual.get(str(owner), {})
+            rows: list[MappedProperty] = []
+            for name in dict.fromkeys([*named, *(str(n) for n in entries)]):
+                entry = entries.get(name)
+                entry = entry if isinstance(entry, dict) else None
+                if entry is not None and "path" in entry:
+                    continue
+                field = entry.get("field") if entry is not None else None
+                attribute = field if isinstance(field, str) and field else name
+                rows.append(MappedProperty(name, attribute, named.get(name, []), entry))
+            yield spec, col, rows
 
 
 def mapping_collection_names(physical_mapping: Any) -> list[str]:
