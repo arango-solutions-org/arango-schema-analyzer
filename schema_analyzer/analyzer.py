@@ -39,6 +39,7 @@ from .enrichment import (
     _apply_allowed_values,
     _apply_collection_name_allowlist,
     _apply_field_types,
+    _apply_geo_index_flags,
     _apply_graph_membership,
     _apply_graphrag,
     _apply_label_aliases,
@@ -54,6 +55,7 @@ from .enrichment import (
     _apply_tenant_scope,
     _apply_vci,
     _arango_product_for,
+    _set_aside_llm_search_keys,
 )
 from .errors import SchemaAnalyzerError
 from .incremental import (
@@ -106,6 +108,7 @@ def _apply_snapshot_passes(db: Any, data: dict[str, Any], snapshot: dict[str, An
     """
     _apply_label_aliases(data)
     _apply_list_type_fields(data, snapshot)
+    _apply_geo_index_flags(data, snapshot)
     _apply_nested_fields(data, snapshot)
     _apply_list_values(data, snapshot)
     _apply_field_types(data, snapshot)
@@ -1043,6 +1046,7 @@ class AgenticSchemaAnalyzer:
             repair_attempts = outcome.repair_attempts
             if prep.field_name_map:
                 data = unmask_field_names(data, prep.field_name_map)
+            _set_aside_llm_search_keys(data)
             _apply_collection_name_allowlist(data, prep.snapshot, warnings)
             _apply_reconciliation(data, prep.snapshot, warnings, multi_label=prep.entity_strategy == "labels")
             # Here too, so rows that cannot be merged fall back to the baseline like any

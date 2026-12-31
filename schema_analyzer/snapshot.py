@@ -17,6 +17,7 @@ from ._arango import (
     collection_indexes,
     collection_properties,
     database_graphs,
+    geo_index_flag,
     graph_properties,
     is_edge_type,
 )
@@ -1055,7 +1056,7 @@ def _stable_index_digest(idx: dict[str, Any]) -> str:
         return ""
     fields = idx.get("fields")
     fields_part = ",".join(str(f) for f in fields) if isinstance(fields, list) else ""
-    return "|".join(
+    digest = "|".join(
         [
             str(idx.get("type") or ""),
             fields_part,
@@ -1067,6 +1068,8 @@ def _stable_index_digest(idx: dict[str, Any]) -> str:
             "d" if idx.get("deduplicate") is False else "",
         ]
     )
+    # Added only when true, so every other index keeps the digest it always had.
+    return f"{digest}|g" if geo_index_flag(idx) else digest
 
 
 def _iter_user_collections(
@@ -1112,7 +1115,7 @@ def fingerprint_physical_shape(
     Hashes only the user-collection set, each collection's type
     (``document`` vs ``edge``), and each collection's sorted set of index
     digests (``type``, ``fields``, ``unique``, ``sparse``, ``vci``,
-    ``deduplicate``). Auto-generated index ``name`` / ``id`` are excluded.
+    ``deduplicate``, and ``geoJson`` when true). Auto-generated index ``name`` / ``id`` are excluded.
 
     **Stable** under ordinary writes (INSERT / UPDATE / REMOVE).
 

@@ -70,6 +70,17 @@ def collection_indexes(col: StandardCollection) -> list[dict[str, Any]]:
     return cast("list[dict[str, Any]]", col.indexes() or [])
 
 
+def geo_index_flag(index: dict[str, Any]) -> bool | None:
+    """The ``geoJson`` flag of a geo index; ``None`` for another index or when not reported.
+
+    python-arango calls the key ``geo_json``, the server ``geoJson``.
+    """
+    if index.get("type") != "geo":
+        return None
+    flag = index.get("geo_json", index.get("geoJson"))
+    return flag if isinstance(flag, bool) else None
+
+
 def database_graphs(db: StandardDatabase) -> Any:
     return db.graphs()
 
