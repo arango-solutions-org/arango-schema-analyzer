@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .field_types import _TYPE_VALUE_KEY, infer_type
+from .field_types import infer_type, merge_kinds, owner_evidence
 
 #: Observed-field keys holding the lists, whole-collection and per type value.
 WHOLE_KEY = "allowed_values"
@@ -65,24 +65,6 @@ def _as_counts(record: Any) -> dict[str, int] | None:
     return out
 
 
-def _evidence(col: dict[str, Any], spec: dict[str, Any], limit: int) -> dict[str, Any]:
-    """``{attribute: allowedValues record}`` for one mapping entry."""
-    observed = col.get("observed_fields")
-    if not isinstance(observed, dict):
-        return {}
-    by_type = observed.get(BY_TYPE_KEY)
-    key = _TYPE_VALUE_KEY.get(str(spec.get("style") or ""))
-    if key and isinstance(by_type, dict):
-        bucket = by_type.get(str(spec.get(key)))
-        return bucket if isinstance(bucket, dict) else {}
-    whole = observed.get(WHOLE_KEY)
-    if isinstance(whole, dict):
-        return whole
-    if isinstance(by_type, dict):
-        return _merged(observed, by_type, limit, documents=col.get("count"))
-    return {}
-
-
 def _merged(observed: dict[str, Any], by_type: dict[str, Any], limit: int, *, documents: Any = None) -> dict[str, Any]:
     """Lists for a collection mapped whole over its type values.
 
@@ -111,7 +93,6 @@ def _merged(observed: dict[str, Any], by_type: dict[str, Any], limit: int, *, do
     for attribute, tvs in holders.items():
         total: dict[str, int] = {}
         complete = all_docs_read
-        kinds: dict[str, int] = {}
         for tv in tvs:
             bucket = by_type.get(tv)
             record = bucket.get(attribute) if isinstance(bucket, dict) else None
@@ -121,10 +102,8 @@ def _merged(observed: dict[str, Any], by_type: dict[str, Any], limit: int, *, do
             complete = complete and bool(record.get("complete"))
             for value, n in counts.items():
                 total[value] = total.get(value, 0) + n
-            for kind, n in ((kinds_by_type.get(tv) or {}).get(attribute) or {}).items():
-                if isinstance(n, int):
-                    kinds[kind] = kinds.get(kind, 0) + n
         else:
+            kinds = merge_kinds([(kinds_by_type.get(tv) or {}).get(attribute) for tv in tvs])
             if qualifies(total, kinds, limit):
                 out[attribute] = entry(total, complete=complete)
     return out
@@ -140,46 +119,27 @@ def apply_allowed_values(data: dict[str, Any], snapshot: dict[str, Any]) -> int:
     limit = valid_limit(snapshot.get("allowed_value_limit"))
     if limit is None:
         return 0
-    from .utils import collections_by_name
+    from .utils import collections_by_name, iter_mapped_owners
 
-    collections = collections_by_name(snapshot)
-    pm = data.get("physicalMapping")
-    cs = data.get("conceptualSchema")
     count = 0
-    for kind, coll_key, key in (
-        ("entities", "collectionName", "name"),
-        ("relationships", "edgeCollectionName", "type"),
-    ):
-        specs = pm.get(kind) if isinstance(pm, dict) else None
-        elements = cs.get(kind) if isinstance(cs, dict) else None
-        if not isinstance(specs, dict) or not isinstance(elements, list):
+    for spec, col, properties in iter_mapped_owners(data, collections_by_name(snapshot)):
+        evidence = owner_evidence(
+            col,
+            spec,
+            whole_key=WHOLE_KEY,
+            by_type_key=BY_TYPE_KEY,
+            merge=lambda c, by_type: _merged(c["observed_fields"], by_type, limit, documents=c.get("count")),
+        )
+        if not evidence:
             continue
-        by_owner = {str(e.get(key)): e for e in elements if isinstance(e, dict)}
-        for owner, spec in specs.items():
-            if not isinstance(spec, dict):
-                continue
-            col = collections.get(str(spec.get(coll_key) or spec.get("collectionName") or ""))
-            element = by_owner.get(str(owner))
-            if col is None or element is None:
-                continue
-            evidence = _evidence(col, spec, limit)
-            if not evidence:
-                continue
-            raw_entries = spec.get("properties")
-            entries: dict[str, Any] = raw_entries if isinstance(raw_entries, dict) else {}
-            for prop in element.get("properties") or []:
-                if not isinstance(prop, dict) or not isinstance(prop.get("name"), str):
+        for prop in properties:
+            record = evidence.get(prop.attribute)
+            counts = _as_counts(record)
+            for conceptual in prop.conceptual:
+                if not counts or conceptual.get("type") != "string" or not isinstance(record, dict):
+                    conceptual.pop("allowedValues", None)
                     continue
-                mapping = entries.get(prop["name"])
-                if isinstance(mapping, dict) and "path" in mapping:
-                    continue
-                field = mapping.get("field") if isinstance(mapping, dict) else None
-                record = evidence.get(field if isinstance(field, str) and field else prop["name"])
-                counts = _as_counts(record)
-                if not counts or prop.get("type") != "string" or not isinstance(record, dict):
-                    prop.pop("allowedValues", None)
-                    continue
-                prop["allowedValues"] = entry(counts, complete=bool(record.get("complete")))
+                conceptual["allowedValues"] = entry(counts, complete=bool(record.get("complete")))
                 count += 1
     return count
 

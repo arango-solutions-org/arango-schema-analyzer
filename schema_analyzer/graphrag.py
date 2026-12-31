@@ -19,7 +19,6 @@ trip a false positive.
 
 from __future__ import annotations
 
-import logging
 import re
 from typing import Any
 
@@ -34,8 +33,6 @@ from .defaults import (
     GRAPHRAG_VECTOR_INDEX_TYPES,
 )
 from .utils import observed_field_names
-
-logger = logging.getLogger(__name__)
 
 _CHUNK_NAME_RE = tuple(re.compile(p) for p in GRAPHRAG_CHUNK_NAME_PATTERNS)
 _ENTITY_NAME_RE = tuple(re.compile(p) for p in GRAPHRAG_ENTITY_NAME_PATTERNS)

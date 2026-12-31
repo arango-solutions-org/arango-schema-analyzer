@@ -294,7 +294,7 @@ def test_run_json_error_envelopes_keep_their_exact_shape():
     run_json = build_app()._tool_manager.get_tool("arangodb_schema_analyzer_run_json").fn
     assert json.dumps(run_json("[1]")) == (
         '{"contractVersion": "1", "operation": null, "ok": false, '
-        '"error": {"code": "INVALID_REQUEST", "message": "request_json must be a JSON object"}}'
+        '"error": {"code": "INVALID_REQUEST", "message": "the request must be a JSON object"}}'
     )
     resp = run_json("{not json")
     assert list(resp) == ["contractVersion", "operation", "ok", "error"]

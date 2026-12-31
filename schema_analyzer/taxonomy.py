@@ -20,6 +20,10 @@ from .utils import normalize_analysis_dict
 
 logger = logging.getLogger(__name__)
 
+#: Collection pairs :func:`measure_key_containment` compares at most: every pair of nine
+#: collections is already 72.
+MAX_CONTAINMENT_PROBES = 64
+
 try:  # pragma: no cover - import guard
     from conceptual_taxonomy import (
         Discriminator,
@@ -105,7 +109,8 @@ def measure_key_containment(
     db: Any,
     physical_mapping: dict[str, Any],
     *,
-    max_probes: int = 64,
+    max_probes: int = MAX_CONTAINMENT_PROBES,
+    report: dict[str, Any] | None = None,
 ) -> tuple[list[Any], list[Any]]:
     """Find collections whose ``_key`` set is a subset of another's.
 
@@ -116,6 +121,10 @@ def measure_key_containment(
     Returns ``(containment, measurements)`` — the second carries the disjointness and
     completeness counts that make ``owl:disjointWith`` and a covering axiom *earned* rather
     than assumed (PRD §6.3, SPEC §4.3.1).
+
+    ``report``, when given, is filled with the probe accounting, in the shape
+    ``metadata.vci.denormalizationStatus`` has: ``status`` is ``degraded`` when a pair was
+    left unmeasured because ``max_probes`` ran out, or when a query failed.
     """
     if not TAXONOMY_AVAILABLE or db is None:
         return [], []
@@ -132,15 +141,22 @@ def measure_key_containment(
                 collections[name] = collection
 
     containment: list[Any] = []
-    probes = 0
+    probes = unmeasured = failed = 0
     child_hits: dict[str, list[str]] = {}
 
     for child, child_collection in sorted(collections.items()):
         for parent, parent_collection in sorted(collections.items()):
-            if child == parent or probes >= max_probes:
+            if child == parent:
+                continue
+            if probes >= max_probes:
+                unmeasured += 1
                 continue
             probes += 1
-            ratio = _key_containment_ratio(db, child_collection, parent_collection)
+            row = _key_containment(db, child_collection, parent_collection)
+            if row is None:
+                failed += 1
+                continue
+            ratio = row.get("ratio")
             if ratio is not None and ratio >= 0.99:
                 containment.append(KeyContainment(child=child, parent=parent, ratio=ratio))
                 child_hits.setdefault(parent, []).append(child)
@@ -150,7 +166,9 @@ def measure_key_containment(
         if len(children) < 2:
             continue
         overlap = _specialization_counts(db, collections[parent], [collections[c] for c in children])
-        if overlap is not None:
+        if overlap is None:
+            failed += 1
+        else:
             measurements.append(
                 SpecializationMeasurement(
                     parent=parent,
@@ -159,13 +177,19 @@ def measure_key_containment(
                     parent_key_count=overlap["total"],
                 )
             )
+    if report is not None:
+        report.update({"status": "degraded" if unmeasured or failed else "ok", "probes": probes})
+        report["maxProbes"] = max_probes
+        report.update({k: n for k, n in (("unmeasured", unmeasured), ("failed", failed)) if n})
+    if unmeasured:
+        logger.warning("key containment: %d of %d collection pairs not compared", unmeasured, probes + unmeasured)
     return containment, measurements
 
 
 _CONTAINMENT_AQL = """
 LET keys = (FOR d IN @@child LIMIT @sample RETURN d._key)
 LET hits = LENGTH(FOR k IN keys FILTER DOCUMENT(@parent, k) != null RETURN 1)
-RETURN LENGTH(keys) == 0 ? null : hits / LENGTH(keys)
+RETURN {ratio: LENGTH(keys) == 0 ? null : hits / LENGTH(keys)}
 """
 
 _SPECIALIZATION_AQL = """
@@ -183,7 +207,8 @@ RETURN {
 """
 
 
-def _key_containment_ratio(db: Any, child: str, parent: str, sample: int = 200) -> float | None:
+def _key_containment(db: Any, child: str, parent: str, sample: int = 200) -> dict[str, Any] | None:
+    """``{"ratio": ...}`` (``None`` in it for an empty child), or ``None`` when the query failed."""
     row = aql_first(
         db,
         _CONTAINMENT_AQL,
@@ -192,7 +217,7 @@ def _key_containment_ratio(db: Any, child: str, parent: str, sample: int = 200) 
         what=f"key containment probe for {child} in {parent}",
         level=logging.WARNING,
     )
-    return None if row is None else float(row)
+    return row if isinstance(row, dict) else None
 
 
 def _specialization_counts(db: Any, parent: str, children: list[str], sample: int = 200) -> dict[str, int] | None:
@@ -213,11 +238,13 @@ def discover(
     db: Any = None,
     namer: Any = None,
     measure_containment: bool = False,
+    report: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Run abstraction discovery over an analysis and return the proposals.
 
     ``None`` when the optional dependency is absent. Containment measurement is opt-in for
-    the same reason FK probing is: it is a cross-collection database cost.
+    the same reason FK probing is: it is a cross-collection database cost. ``report``
+    receives its probe accounting (:func:`measure_key_containment`).
     """
     if not TAXONOMY_AVAILABLE:
         logger.info("conceptual-taxonomy not installed; skipping abstraction discovery")
@@ -244,7 +271,7 @@ def discover(
     containment: list[Any] = []
     measurements: list[Any] = []
     if measure_containment and db is not None:
-        containment, measurements = measure_key_containment(db, physical)
+        containment, measurements = measure_key_containment(db, physical, report=report)
 
     result = discover_abstractions(
         bundle,

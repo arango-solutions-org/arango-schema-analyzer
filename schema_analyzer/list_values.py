@@ -37,10 +37,9 @@ level are a later step, as in :mod:`.nested_fields`.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from typing import Any
 
-from .utils import SYSTEM_FIELDS, collections_by_name
+from .utils import collections_by_name, iter_mapped_owners
 
 #: The key a property mapping (and a conceptual property) carries when its
 #: attribute holds a list, one value per element.
@@ -48,38 +47,6 @@ MULTI_VALUED_KEY = "multiValued"
 
 #: Index types whose field holds one value even though it is stored as an array.
 _ONE_VALUE_INDEX_TYPES = frozenset({"geo", "geo1", "geo2", "vector"})
-
-
-def classify_list(value: Any) -> str | None:
-    """``"scalars"`` for an array of scalars (or an empty one), ``"structures"`` for
-    an array holding an object or an array, ``None`` for anything that is not a list."""
-    if not isinstance(value, list):
-        return None
-    if any(isinstance(item, dict | list) for item in value):
-        return "structures"
-    return "scalars"
-
-
-def list_fields_of(docs: Iterable[Any], *, exclude: Iterable[str] = ()) -> list[str]:
-    """Top-level attributes the sampled *docs* hold as a list of scalars (sorted).
-
-    An attribute that any document holds as a list of objects or of lists is left out.
-    """
-    excluded = set(SYSTEM_FIELDS) | set(exclude)
-    scalars: set[str] = set()
-    structures: set[str] = set()
-    for doc in docs:
-        if not isinstance(doc, dict):
-            continue
-        for key, value in doc.items():
-            if not isinstance(key, str) or not key or key in excluded:
-                continue
-            kind = classify_list(value)
-            if kind == "scalars":
-                scalars.add(key)
-            elif kind == "structures":
-                structures.add(key)
-    return sorted(scalars - structures)
 
 
 def _one_value_fields(col: dict[str, Any]) -> set[str]:
@@ -105,62 +72,33 @@ def observed_list_fields(col: dict[str, Any]) -> set[str]:
     return listed - _one_value_fields(col)
 
 
-def _mark_conceptual(data: dict[str, Any], kind: str, key: str, marked: dict[str, set[str]]) -> None:
-    cs = data.get("conceptualSchema")
-    elements = cs.get(kind) if isinstance(cs, dict) else None
-    for element in elements if isinstance(elements, list) else []:
-        if not isinstance(element, dict):
-            continue
-        names = marked.get(str(element.get(key)))
-        if not names:
-            continue
-        for prop in element.get("properties") or []:
-            if isinstance(prop, dict) and prop.get("name") in names:
-                prop[MULTI_VALUED_KEY] = True
-
-
 def apply_list_values(data: dict[str, Any], snapshot: dict[str, Any]) -> int:
     """Mark the property mappings whose attribute holds a list; return how many.
 
-    For each entity and relationship property mapping that reads a top-level
-    attribute (``field``, or the property name when there is none) of a collection
-    whose sample holds that attribute as a list (:func:`observed_list_fields`), set
-    ``multiValued: true`` on the mapping and on the conceptual property of the same
-    name. Mutates *data*; writes nothing when no attribute is a list, so the output
-    of a database without lists is unchanged.
+    For each entity and relationship property that reads a top-level attribute (its
+    mapping's ``field``, or the property name when there is none) of a collection whose
+    sample holds that attribute as a list (:func:`observed_list_fields`), set
+    ``multiValued: true`` on the mapping and on the conceptual property. A property whose
+    mapping entry a model left out gets one, since that is where a reader looks. Mutates
+    *data*; writes nothing when no attribute is a list, so the output of a database
+    without lists is unchanged.
     """
-    by_collection: dict[str, set[str]] = {}
-    for name, col in collections_by_name(snapshot).items():
-        fields = observed_list_fields(col)
-        if fields:
-            by_collection[name] = fields
-    if not by_collection:
-        return 0
-
+    collections = collections_by_name(snapshot)
+    lists = {name: fields for name, col in collections.items() if (fields := observed_list_fields(col))}
     count = 0
-    pm = data.get("physicalMapping")
-    for kind, coll_key, key in (
-        ("entities", "collectionName", "name"),
-        ("relationships", "edgeCollectionName", "type"),
-    ):
-        specs = pm.get(kind) if isinstance(pm, dict) else None
-        if not isinstance(specs, dict):
-            continue
-        marked: dict[str, set[str]] = {}
-        for owner, spec in specs.items():
-            if not isinstance(spec, dict) or not isinstance(spec.get("properties"), dict):
+    for spec, col, properties in iter_mapped_owners(data, {name: collections[name] for name in lists}):
+        fields = lists[col["name"]]
+        for prop in properties:
+            if prop.attribute not in fields:
                 continue
-            lists = by_collection.get(spec.get(coll_key) or spec.get("collectionName") or "")
-            if not lists:
-                continue
-            for prop, entry in spec["properties"].items():
-                if not isinstance(entry, dict) or "path" in entry:
-                    continue
-                field = entry.get("field")
-                attribute = field if isinstance(field, str) and field else prop
-                if attribute in lists:
-                    entry[MULTI_VALUED_KEY] = True
-                    marked.setdefault(str(owner), set()).add(str(prop))
-                    count += 1
-        _mark_conceptual(data, kind, key, marked)
+            entry = prop.entry
+            if entry is None:
+                entries = spec.get("properties")
+                if not isinstance(entries, dict):
+                    entries = spec["properties"] = {}
+                entry = entries[prop.name] = {"field": prop.attribute}
+            entry[MULTI_VALUED_KEY] = True
+            for conceptual in prop.conceptual:
+                conceptual[MULTI_VALUED_KEY] = True
+            count += 1
     return count

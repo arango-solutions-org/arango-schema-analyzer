@@ -16,9 +16,10 @@ run so downstream cachers can reason about freshness).
 Bounded AQL cost by design:
 
 * One ``LENGTH(@@c)`` per non-system collection.
-* One ``COLLECT WITH COUNT`` per ``LABEL`` / ``LABELS`` / ``MULTI_LABEL``
-  entity and ``GENERIC_WITH_TYPE`` subset, and one edge count per
-  relationship entry.
+* One ``COLLECT WITH COUNT`` per type field that several ``LABEL`` entities or
+  ``GENERIC_WITH_TYPE`` relationships of a collection share, else one per
+  subset; one per ``LABELS`` / ``MULTI_LABEL`` entity, whose documents may carry
+  several labels.
 * No per-document scans; no joins; no DOCUMENT() lookups.
 
 A 100-collection / 1_000-relationship schema completes well inside the
@@ -31,7 +32,7 @@ import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from ._arango import aql_first
+from ._arango import aql_execute, aql_first
 from .defaults import (
     STATISTICS_CARDINALITY_THRESHOLD,
     STATISTICS_DEGREE_ROUND,
@@ -117,6 +118,8 @@ def compute_statistics(
             "is_edge": snap_entry.get("type") == "edge",
         }
 
+    type_counts = _TypeCounts(db, physical_mapping)
+
     # ── Entities ───────────────────────────────────────────────────────
     entity_mapping = PhysicalMapping.from_json(physical_mapping)
     for ent_name, ent_mapping in (physical_mapping.get("entities") or {}).items():
@@ -126,7 +129,9 @@ def compute_statistics(
         if not isinstance(col, str):
             continue
         style = ent_mapping.get("style")
-        if style in ("LABEL", "LABELS", "MULTI_LABEL"):
+        if style == "LABEL" and type_counts.shared(ent_mapping):
+            est = type_counts.count(ent_mapping)
+        elif style in ("LABEL", "LABELS", "MULTI_LABEL"):
             # A subset of a shared collection: count the documents
             # PhysicalMapping.aql_entity_match matches for it, by its type value or,
             # for LABELS / MULTI_LABEL (a node may carry several labels), its label.
@@ -164,7 +169,11 @@ def compute_statistics(
         if style == "GENERIC_WITH_TYPE":
             type_field = rel_mapping.get("typeField")
             type_value = rel_mapping.get("typeValue")
-            edge_count = _safe_filtered_count(db, col, type_field, type_value, rel_mapping)
+            edge_count = (
+                type_counts.count(rel_mapping)
+                if type_counts.shared(rel_mapping)
+                else _safe_filtered_count(db, col, type_field, type_value, rel_mapping)
+            )
         else:
             edge_count = counts.get(col)
         if edge_count is None:
@@ -332,6 +341,61 @@ def _safe_filtered_count(
         {"@c": collection, "field": type_field, "val": type_value},
         f"filtered COLLECT({collection}, {type_field}={type_value})",
     )
+
+
+class _TypeCounts:
+    """Documents per type value, read once for all the mappings that share a type field.
+
+    A collection with twenty types used to be scanned twenty times. A mapping whose type
+    field, value or collection is not a non-empty string is never shared; the caller counts
+    or rejects it on its own.
+    """
+
+    def __init__(self, db: StandardDatabase, physical_mapping: dict[str, Any]) -> None:
+        self._db = db
+        self._values: dict[tuple[str, str, str], set[str]] = {}
+        self._counts: dict[tuple[str, str, str], dict[str, int] | None] = {}
+        for kind, style in (("entities", "LABEL"), ("relationships", "GENERIC_WITH_TYPE")):
+            for mapping in (physical_mapping.get(kind) or {}).values():
+                key = self._key(mapping) if isinstance(mapping, dict) and mapping.get("style") == style else None
+                if key is not None:
+                    self._values.setdefault(key, set()).add(mapping["typeValue"])
+
+    @staticmethod
+    def _key(mapping: dict[str, Any]) -> tuple[str, str, str] | None:
+        """``(collection, type field, the AQL that reads a document's type)``."""
+        collection = mapping.get("edgeCollectionName") or mapping.get("collectionName")
+        type_field = mapping.get("typeField")
+        if not all(isinstance(v, str) and v for v in (collection, type_field, mapping.get("typeValue"))):
+            return None
+        return str(collection), str(type_field), type_value_ref("d[@field]", mapping)
+
+    def shared(self, mapping: dict[str, Any]) -> bool:
+        key = self._key(mapping)
+        return key is not None and len(self._values.get(key, ())) > 1
+
+    def count(self, mapping: dict[str, Any]) -> int | None:
+        """The documents of *mapping*'s type value, or ``None`` when the query failed."""
+        key = self._key(mapping)
+        if key is None:
+            return None
+        if key not in self._counts:
+            self._counts[key] = self._read(key)
+        counts = self._counts[key]
+        return None if counts is None else counts.get(mapping["typeValue"], 0)
+
+    def _read(self, key: tuple[str, str, str]) -> dict[str, int] | None:
+        collection, type_field, ref = key
+        query = (
+            f"FOR d IN @@c FILTER {ref} IN @values "
+            f"COLLECT value = {ref} WITH COUNT INTO n RETURN {{value: value, count: n}}"
+        )
+        bind_vars = {"@c": collection, "field": type_field, "values": sorted(self._values[key])}
+        try:
+            return {row["value"]: int(row["count"]) for row in aql_execute(self._db, query, bind_vars)}
+        except Exception as exc:  # noqa: BLE001 - statistics degrade to "partial", never fail an analysis
+            logger.debug("type counts for %s.%s failed: %s", collection, type_field, exc)
+            return None
 
 
 def _now_iso() -> str:

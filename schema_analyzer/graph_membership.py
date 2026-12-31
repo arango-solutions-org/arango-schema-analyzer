@@ -20,12 +20,9 @@ output for graphless/LPG databases.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from .utils import graph_collections
-
-logger = logging.getLogger(__name__)
 
 
 def _graph_collections(snapshot: dict[str, Any]) -> dict[str, dict[str, set[str]]]:
