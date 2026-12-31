@@ -1069,9 +1069,9 @@ relationship-type uniqueness validation below.
 Direct CSI validation and export continue to reject duplicate relationship types. Older
 CSI documents remain readable, and previous documents remain subject to the existing
 identity carry-forward rules. **Implementation**: `conceptual.py:38`
-(`_merge_repeated_relationship_types`), `csi/__init__.py:787`
-(`_relationship_uniqueness_issues`), `csi/__init__.py:328` (`to_csi` refuses duplicate
-types), `csi/__init__.py:822` (`validate_csi`), `tests/test_relationship_type_merge.py:136`
+(`_merge_repeated_relationship_types`), `csi/__init__.py:848`
+(`_relationship_uniqueness_issues`), `csi/__init__.py:336` (`to_csi` refuses duplicate
+types), `csi/__init__.py:883` (`validate_csi`), `tests/test_relationship_type_merge.py:136`
 (agreeing description kept), `tests/test_relationship_type_merge.py:141` (conflicting
 descriptions refused), `tests/test_relationship_type_merge.py:155` (description or
 reference given by one row kept), `tests/test_relationship_type_merge.py:163` (properties
@@ -1080,8 +1080,8 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
 (older documents readable), `conceptual.py:75-79` (disagreeing endpoints become
 `Any`), `conceptual.py:88-102` (warning in `metadata.warnings`),
 `tests/test_relationship_type_merge.py:78` and `:93` (endpoints generalized, warning),
-`analyzer.py:707-717` (cached analysis that cannot be merged is ignored),
-`analyzer.py:921-926` (incremental prior that cannot be merged is re-analyzed),
+`analyzer.py:710-720` (cached analysis that cannot be merged is ignored),
+`analyzer.py:924-929` (incremental prior that cannot be merged is re-analyzed),
 `incremental.py:134` (`revalidated_copy` merges the prior), `incremental.py:179`
 (`refresh_statistics` uses it), `tests/test_relationship_type_merge.py:385`, `:397`,
 `:431`, `:448` and `:456` (cached reuse, incremental, `refresh_statistics` refusal).
