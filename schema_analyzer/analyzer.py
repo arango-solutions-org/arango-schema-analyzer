@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -12,9 +13,10 @@ if TYPE_CHECKING:
 
     from arango.database import StandardDatabase
 
-from .baseline import infer_baseline_from_snapshot, type_value_caps_from_snapshot
+from .allowed_values import without_allowed_values
+from .baseline import infer_baseline_from_snapshot, type_value_caps_from_snapshot, untyped_documents_from_snapshot
 from .cache import AnalysisCache, cache_from_config
-from .conceptual import ConceptualSchema
+from .conceptual import ConceptualSchema, _merge_repeated_relationship_types
 from .consent import NOT_APPLIED, OUTPUT_REFUSED, ConsentError, ConsentPolicy, safe_error, same_consent
 from .defaults import (
     BASELINE_NO_LLM_CONFIDENCE,
@@ -32,9 +34,13 @@ from .defaults import (
 )
 from .domain_detect import DomainHint, detect_domain, domain_hint_from_context
 from .enrichment import (
+    _apply_allowed_values,
     _apply_collection_name_allowlist,
+    _apply_field_types,
     _apply_graph_membership,
     _apply_graphrag,
+    _apply_label_aliases,
+    _apply_list_type_fields,
     _apply_list_values,
     _apply_multitenancy,
     _apply_nested_fields,
@@ -59,9 +65,11 @@ from .incremental import (
 )
 from .mapping import PhysicalMapping
 from .provenance import (
+    annotate_enrichment_provenance,
     annotate_provenance,
     carry_forward_first_seen,
     compute_valid_time,
+    producer_versions,
     stamp_temporal_provenance,
 )
 from .providers import create_provider, get_default_model, get_provider_env_var
@@ -72,6 +80,7 @@ from .redaction import (
     redact_snapshot_for_egress,
     unmask_field_names,
 )
+from .sampling import Sampler, report_from_snapshot
 from .snapshot import (
     fingerprint_physical_counts,
     fingerprint_physical_schema,
@@ -94,8 +103,12 @@ def _apply_snapshot_passes(
     so a pass added here reaches every caller. The no-LLM path used to keep its own
     copy, which lacked ``_apply_tenant_scope``. Tenant scope runs before statistics.
     """
+    _apply_label_aliases(data)
+    _apply_list_type_fields(data, snapshot)
     _apply_nested_fields(data, snapshot)
     _apply_list_values(data, snapshot)
+    _apply_field_types(data, snapshot)
+    _apply_allowed_values(data, snapshot)
     _apply_sharding_profile(data, snapshot)
     _apply_shard_families(data)
     _apply_multitenancy(data, snapshot)
@@ -137,7 +150,11 @@ def _collection_counts(snapshot: dict[str, Any]) -> dict[str, int]:
 
 
 def _schema_json(data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The result's conceptual schema and physical mapping, normalised, for every analysis path."""
+    """The result's conceptual schema and physical mapping, normalised, for every analysis path.
+
+    Relationships sharing a type are merged first (:func:`_merge_repeated_relationship_types`).
+    """
+    _merge_repeated_relationship_types(data)
     cs = data.get("conceptualSchema")
     cs = cs if isinstance(cs, dict) else {}
     pm = data.get("physicalMapping")
@@ -161,6 +178,14 @@ _PROVENANCE_CACHE_STRIP = (
     "valid_time",
     "valid_time_source",
     "predecessor_fingerprint",
+    # The producing library/contract versions (§3.13.1) describe this run, not
+    # the run that filled the cache, so a cache hit after an upgrade is re-stamped.
+    "library_version",
+    "contract_version",
+    # Which documents were read and on what server describe this run too (§3.4); a
+    # random snapshot's method and seed are already in the fingerprint, so the key.
+    "sampling",
+    "server_version",
 )
 
 
@@ -228,6 +253,18 @@ def _is_cached_fallback(cached: dict[str, Any]) -> bool:
     return bool(md.get("used_baseline") or md.get("usedBaseline"))
 
 
+def _kept_sample_count(snapshot: dict[str, Any]) -> int:
+    """The most sample documents any collection in ``snapshot`` carries; 0 when none were kept."""
+    return max(
+        (
+            len(col.get("sample_documents") or col.get("sample_edges") or [])
+            for col in snapshot.get("collections") or []
+            if isinstance(col, dict)
+        ),
+        default=0,
+    )
+
+
 def _infer_baseline(snapshot: dict[str, Any], entity_strategy: str) -> dict[str, Any]:
     """Deterministic baseline inference under the requested entity modeling strategy."""
     return infer_baseline_from_snapshot(
@@ -271,7 +308,8 @@ def _bound_snapshot_value_counts(snapshot: dict[str, Any], top_k: int) -> dict[s
 
 
 def _build_prompt(snapshot: dict[str, Any], *, domain_hint: DomainHint | None = None) -> str:
-    snapshot_json = stable_dumps(snapshot)
+    # Observed allowed values are real data values and never part of a prompt (#93).
+    snapshot_json = stable_dumps(without_allowed_values(snapshot))
 
     domain_block = ""
     if domain_hint:
@@ -401,6 +439,10 @@ class _ProvenanceStamp:
     # The consent policy this run applies (issue #70). Held on the per-run stamp, never
     # on the analyzer, so concurrent runs cannot see each other's policy.
     consent: ConsentPolicy | None = None
+    # What the snapshot's sampled reads took and the server it ran on (PRD §3.4),
+    # filled in during _prepare_analysis and stamped by _stamp_metadata.
+    sampling: dict[str, Any] | None = None
+    server_version: str | None = None
 
 
 @dataclass
@@ -441,6 +483,10 @@ class AgenticSchemaAnalyzer:
     # which probes for the Arango analogue of class-table inheritance.
     discover_taxonomy: bool = False
     measure_key_containment: bool = False
+    # Measure how often each denormalized edge field (a VCI signal, PRD §6.2) holds the same
+    # value as its endpoint vertex. Detection is snapshot-only; measuring reads edges and
+    # their vertices, so it is opt-in like the other cross-collection probes.
+    measure_denormalization: bool = False
 
     def __post_init__(self) -> None:
         # Set for the duration of an analysis so enrichment can probe; the analyzer itself
@@ -451,6 +497,50 @@ class AgenticSchemaAnalyzer:
 
     def _effective_system_prompt(self) -> str:
         return self.system_prompt if self.system_prompt else _default_system_prompt()
+
+    def _options_cache_segment(self, entity_strategy: str, kept_samples: int = 0) -> str | None:
+        """The analysis options that change a result, for the cache key.
+
+        Without them a cached ``auto`` analysis was served for an
+        ``entity_strategy="collection"`` request, and a cached plain analysis for one
+        asking for foreign keys or a taxonomy. Only options set away from their default
+        are recorded, so an analysis with every option at its default keeps its key.
+
+        ``kept_samples`` is the most sample documents any collection in the snapshot
+        carries. The fingerprint leaves samples out, but tenancy detection, foreign-key
+        inference and the prompt read them. ``review_threshold`` is not here: a cache hit
+        applies the caller's own threshold (:meth:`_review_required`).
+        """
+        redaction = self.redaction if self.redaction is not None and self.redaction.active else None
+        screen = redaction.screen_field_values if redaction is not None else None
+        options = {
+            "entityStrategy": None if entity_strategy == "auto" else entity_strategy,
+            "detectForeignKeys": self.detect_foreign_keys or None,
+            "sampleForeignKeyOverlap": self.sample_fk_overlap or None,
+            "declaredReferences": self.declared_references or None,
+            "discoverTaxonomy": self.discover_taxonomy or None,
+            "measureKeyContainment": self.measure_key_containment or None,
+            "measureDenormalization": self.measure_denormalization or None,
+            "keptSamples": kept_samples or None,
+            "goldReference": self.gold_reference or None,
+            "domainContext": self.domain_context or None,
+            "redaction": None
+            if redaction is None
+            else {
+                "stripSamples": redaction.strip_samples,
+                "maskFieldValues": redaction.mask_field_values,
+                "maskFieldNames": redaction.mask_field_names,
+                # A caller's screening function has no value to hash; its name stands in.
+                "screen": None if screen is None else f"{screen.__module__}.{screen.__qualname__}",
+            },
+        }
+        present = {name: value for name, value in options.items() if value is not None}
+        if not present:
+            return None
+        return json.dumps(present, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+    def _review_required(self, confidence: float) -> bool:
+        return confidence < self.review_threshold
 
     def _repair_limit(self) -> int:
         return self.max_repair_attempts if self.max_repair_attempts is not None else MAX_REPAIR_ATTEMPTS
@@ -487,6 +577,9 @@ class AgenticSchemaAnalyzer:
                 "cache_hit": cache_hit,
                 "prompt_version": self.prompt_version,
                 "consent": prov.consent.provenance() if prov.consent is not None else None,
+                "sampling": prov.sampling,
+                "server_version": prov.server_version,
+                **producer_versions(),
             }
         )
 
@@ -504,7 +597,12 @@ class AgenticSchemaAnalyzer:
         max_entity_types: int | None = None,
         min_type_value_count: int = 0,
         nested_field_depth: int = 0,
+        property_sample_limit: int | None = None,
+        allowed_value_limit: int | None = None,
+        sampling: str = "auto",
+        sampling_seed: str | None = None,
         _snapshot: dict[str, Any] | None = None,
+        _sampler: Sampler | None = None,
     ) -> AnalysisResult | _AnalysisContext:
         """Shared setup for sync and async analysis paths.
 
@@ -517,6 +615,8 @@ class AgenticSchemaAnalyzer:
         if _snapshot is not None and consent is not None and not same_consent(_snapshot.get("consent"), consent):
             # A snapshot taken without this policy may hold what it withholds.
             raise ConsentError(NOT_APPLIED)
+        if _snapshot is None and _sampler is None:
+            _sampler = Sampler(sampling, sampling_seed)
         snapshot = _snapshot or snapshot_physical_schema(
             db,
             sample_limit_per_collection=sample_limit_per_collection,
@@ -526,8 +626,18 @@ class AgenticSchemaAnalyzer:
             min_type_value_count=min_type_value_count,
             nested_field_depth=nested_field_depth,
             consent=consent,
+            property_sample_limit=property_sample_limit,
+            allowed_value_limit=allowed_value_limit,
+            _sampler=_sampler,
         )
         snapshot["generated_at"] = now_iso()
+        # A sampler the snapshot used knows why it fell back and the server version; a
+        # snapshot handed in without one still says whether it was random.
+        if _sampler is not None and _sampler.started:
+            prov.sampling = _sampler.report()
+            prov.server_version = _sampler.server_version
+        else:
+            prov.sampling = report_from_snapshot(snapshot)
         fingerprint = fingerprint_physical_schema(snapshot, include_samples=False)
 
         # Cheap change-detection probes (§3.13.3), stamped onto the result so a
@@ -537,10 +647,14 @@ class AgenticSchemaAnalyzer:
             prov.shape_fingerprint = fingerprint_physical_shape(db, consent=consent)
             prov.counts_fingerprint = fingerprint_physical_counts(db, consent=consent)
         except Exception as exc:  # pragma: no cover - defensive
-            logger.debug("shape/counts fingerprint probe failed: %s", exc)
+            logger.debug("shape/counts fingerprint probe failed: %s", safe_error(exc, consent))
 
         api_key = self.api_key or (_api_key_from_env(self.llm_provider) if self.llm_provider else None)
-        use_llm = bool(self.llm_provider and api_key)
+        llm_configured = bool(self.llm_provider and api_key)
+        # entity_strategy="collection" is deterministic and LLM-free (PRD §3.4): one entity
+        # per document collection, one relationship per edge collection, whatever a model
+        # would have proposed.
+        use_llm = llm_configured and entity_strategy != "collection"
         system_effective = self._effective_system_prompt()
         llm_segment: str | None = None
         model: str | None = None
@@ -555,7 +669,11 @@ class AgenticSchemaAnalyzer:
                 prompt_version=self.prompt_version,
                 system_prompt=system_effective,
             )
-        cache_storage_key = analysis_cache_storage_key(fingerprint, llm_cache_segment=llm_segment)
+        cache_storage_key = analysis_cache_storage_key(
+            fingerprint,
+            llm_cache_segment=llm_segment,
+            options_segment=self._options_cache_segment(entity_strategy, _kept_sample_count(snapshot)),
+        )
 
         if use_cache and self.cache is not None:
             cached = self.cache.get(cache_storage_key)
@@ -581,12 +699,28 @@ class AgenticSchemaAnalyzer:
             if cached:
                 logger.info("Cache hit for key prefix %s", cache_storage_key[:FINGERPRINT_DISPLAY_LENGTH])
                 parsed = AnalysisResult.model_validate(cached)
+                # An entry cached by an earlier release may repeat a relationship type
+                # (issue #53); one that cannot be merged is ignored like a fallback.
+                merged = {
+                    "conceptualSchema": parsed.conceptual_schema,
+                    "metadata": {"warnings": parsed.metadata.warnings},
+                }
+                try:
+                    _merge_repeated_relationship_types(merged)
+                except SchemaAnalyzerError as e:
+                    logger.info("Ignoring cached analysis that cannot be merged: %s", e)
+                    cached = None
+            if cached:
                 stamped = self._stamp_metadata(
                     parsed.metadata,
                     prov=prov,
                     physical_fingerprint=fingerprint,
                     cache_hit=True,
                 )
+                # The threshold decides a flag, not the analysis, so it is applied here rather
+                # than keyed: another threshold must not cost another model call. A baseline
+                # is always up for review.
+                stamped.review_required = stamped.used_baseline or self._review_required(stamped.confidence)
                 return AnalysisResult(
                     conceptual_schema=parsed.conceptual_schema,
                     physical_mapping=parsed.physical_mapping,
@@ -599,7 +733,11 @@ class AgenticSchemaAnalyzer:
             logger.info("Domain %s=%s (confidence=%.2f)", source, domain_hint.domain, domain_hint.confidence)
 
         if not use_llm:
-            logger.info("No LLM provider configured; falling back to baseline inference")
+            if llm_configured:
+                baseline_warning = "entityStrategy 'collection' is deterministic; the LLM was not used"
+            else:
+                baseline_warning = "LLM provider not configured; returning deterministic baseline inference"
+            logger.info("%s", baseline_warning)
             baseline = _infer_baseline(snapshot, entity_strategy)
             stats_holder: dict[str, Any] = {
                 "physicalMapping": baseline.get("physicalMapping", {}),
@@ -613,6 +751,7 @@ class AgenticSchemaAnalyzer:
             baseline_fk_status = self._detect_attribute_relationships(stats_holder, snapshot, consent)
             baseline_declared_status = self._apply_declared_references(stats_holder, consent)
             baseline_taxonomy_status = self._discover_taxonomy(stats_holder, consent)
+            self._measure_denormalization(stats_holder, snapshot, consent)
             consent_warnings = _withhold_unoffered(stats_holder, consent, snapshot)
 
             baseline_conceptual, baseline_physical = _schema_json(stats_holder)
@@ -634,7 +773,8 @@ class AgenticSchemaAnalyzer:
                 detected_patterns=list(stats_holder["metadata"].get("detectedPatterns", [])),
                 entity_type_caps=baseline.get("entityTypeCaps") or None,
                 relationship_type_caps=baseline.get("relationshipTypeCaps") or None,
-                warnings=["LLM provider not configured; returning deterministic baseline inference", *consent_warnings],
+                untyped_documents=baseline.get("untypedDocuments") or None,
+                warnings=[baseline_warning, *consent_warnings],
                 foreign_key_status=baseline_fk_status,
                 declared_reference_status=baseline_declared_status,
                 taxonomy_status=baseline_taxonomy_status,
@@ -715,8 +855,13 @@ class AgenticSchemaAnalyzer:
         max_entity_types: int | None = None,
         min_type_value_count: int = 0,
         nested_field_depth: int = 0,
+        property_sample_limit: int | None = None,
+        allowed_value_limit: int | None = None,
+        sampling: str = "auto",
+        sampling_seed: str | None = None,
         _snapshot: dict[str, Any] | None = None,
         consent: ConsentPolicy | None = None,
+        _sampler: Sampler | None = None,
     ) -> AnalysisResult:
         """Analyze ``db``'s physical schema.
 
@@ -740,7 +885,12 @@ class AgenticSchemaAnalyzer:
             max_entity_types=max_entity_types,
             min_type_value_count=min_type_value_count,
             nested_field_depth=nested_field_depth,
+            property_sample_limit=property_sample_limit,
+            allowed_value_limit=allowed_value_limit,
+            sampling=sampling,
+            sampling_seed=sampling_seed,
             _snapshot=_snapshot,
+            _sampler=_sampler,
         )
         if isinstance(prep, AnalysisResult):
             return prep
@@ -754,6 +904,7 @@ class AgenticSchemaAnalyzer:
                 prompt=prep.prompt,
                 timeout_ms=prep.remaining_ms,
                 max_repair_attempts=prep.max_repair_attempts,
+                consent=prov.consent,
             )
         except SchemaAnalyzerError as e:
             outcome = e
@@ -788,6 +939,13 @@ class AgenticSchemaAnalyzer:
         """
         if prior is None or not same_consent(_prior_consent(prior), consent):
             return self.analyze_physical_schema(db, consent=consent, **analyze_kwargs)
+        # A consent record is three public values: a prior carrying it may still name
+        # what the declaration withholds, and a fast path would emit its mappings as is.
+        carried = coerce_prior(prior)
+        if consent is not None and consent.output_violations(
+            {"physicalMapping": carried.physical_mapping, "conceptualSchema": carried.conceptual_schema}
+        ):
+            return self.analyze_physical_schema(db, consent=consent, **analyze_kwargs)
 
         pr = coerce_prior(prior)
         state = assess_change_state(
@@ -800,42 +958,51 @@ class AgenticSchemaAnalyzer:
         status = state["status"]
         logger.info("Incremental analysis change-state: %s", status)
 
-        if status in (CHANGE_SHAPE_CHANGED, CHANGE_NO_CACHE):
-            result = self.analyze_physical_schema(db, consent=consent, **analyze_kwargs)
-            # Elements that survived the schema change keep the firstSeenAt of
-            # the run that first discovered them (PRD §3.13.2).
-            carry_forward_first_seen(
-                {"conceptualSchema": result.conceptual_schema, "physicalMapping": result.physical_mapping},
-                {"conceptualSchema": pr.conceptual_schema, "physicalMapping": pr.physical_mapping},
-            )
-            # §3.13.5: the shape changed (or there was no prior fingerprint), so valid
-            # time stays `observed` (the full analysis already stamped it); record the
-            # predecessor shape fingerprint so consumers can link the two versions.
-            # The full analysis stamps fingerprints of the whole database; keep the ones
-            # just compared (with ``exclude_collections``) so the next run compares like
-            # with like instead of seeing a shape change every time.
-            return AnalysisResult(
-                conceptual_schema=result.conceptual_schema,
-                physical_mapping=result.physical_mapping,
-                metadata=result.metadata.model_copy(
-                    update={
-                        "predecessor_fingerprint": pr.metadata.shape_fingerprint,
-                        "shape_fingerprint": state["shapeFingerprint"],
-                        "counts_fingerprint": state["countsFingerprint"],
-                    }
-                ),
-            )
-        if status == CHANGE_STATS_CHANGED:
-            return refresh_statistics(db, pr, exclude_collections=exclude_collections, consent=consent)
+        if status not in (CHANGE_SHAPE_CHANGED, CHANGE_NO_CACHE):
+            try:
+                if status == CHANGE_STATS_CHANGED:
+                    return refresh_statistics(db, pr, exclude_collections=exclude_collections, consent=consent)
+                # unchanged — the fingerprint match just revalidated every element.
+                conceptual, physical, update = revalidated_copy(pr)
+                update["incremental_refresh"] = "unchanged"
+                update["cache_hit"] = True
+                return AnalysisResult(
+                    conceptual_schema=conceptual,
+                    physical_mapping=physical,
+                    metadata=pr.metadata.model_copy(update=update),
+                )
+            except SchemaAnalyzerError as e:
+                if e.code != "VALIDATION_ERROR":
+                    raise
+                # A prior from an earlier release whose repeated relationship types
+                # cannot be merged (issue #53): analyze afresh rather than carry it. The
+                # message quotes the prior's rows, which the caller supplies: a matching
+                # consent record does not make them safe to log.
+                logger.warning("Prior analysis cannot be carried forward, re-analyzing: %s", safe_error(e, consent))
 
-        # unchanged — the fingerprint match just revalidated every element.
-        conceptual, physical, update = revalidated_copy(pr)
-        update["incremental_refresh"] = "unchanged"
-        update["cache_hit"] = True
+        result = self.analyze_physical_schema(db, consent=consent, **analyze_kwargs)
+        # Elements that survived the schema change keep the firstSeenAt of
+        # the run that first discovered them (PRD §3.13.2).
+        carry_forward_first_seen(
+            {"conceptualSchema": result.conceptual_schema, "physicalMapping": result.physical_mapping},
+            {"conceptualSchema": pr.conceptual_schema, "physicalMapping": pr.physical_mapping},
+        )
+        # §3.13.5: the shape changed (or there was no prior fingerprint), so valid
+        # time stays `observed` (the full analysis already stamped it); record the
+        # predecessor shape fingerprint so consumers can link the two versions.
+        # The full analysis stamps fingerprints of the whole database; keep the ones
+        # just compared (with ``exclude_collections``) so the next run compares like
+        # with like instead of seeing a shape change every time.
         return AnalysisResult(
-            conceptual_schema=conceptual,
-            physical_mapping=physical,
-            metadata=pr.metadata.model_copy(update=update),
+            conceptual_schema=result.conceptual_schema,
+            physical_mapping=result.physical_mapping,
+            metadata=result.metadata.model_copy(
+                update={
+                    "predecessor_fingerprint": pr.metadata.shape_fingerprint,
+                    "shape_fingerprint": state["shapeFingerprint"],
+                    "counts_fingerprint": state["countsFingerprint"],
+                }
+            ),
         )
 
     async def analyze_physical_schema_async(
@@ -851,8 +1018,13 @@ class AgenticSchemaAnalyzer:
         max_entity_types: int | None = None,
         min_type_value_count: int = 0,
         nested_field_depth: int = 0,
+        property_sample_limit: int | None = None,
+        allowed_value_limit: int | None = None,
+        sampling: str = "auto",
+        sampling_seed: str | None = None,
         _snapshot: dict[str, Any] | None = None,
         consent: ConsentPolicy | None = None,
+        _sampler: Sampler | None = None,
     ) -> AnalysisResult:
         """Async version of analyze_physical_schema. Requires provider with agenerate().
 
@@ -876,7 +1048,12 @@ class AgenticSchemaAnalyzer:
             max_entity_types=max_entity_types,
             min_type_value_count=min_type_value_count,
             nested_field_depth=nested_field_depth,
+            property_sample_limit=property_sample_limit,
+            allowed_value_limit=allowed_value_limit,
+            sampling=sampling,
+            sampling_seed=sampling_seed,
             _snapshot=_snapshot,
+            _sampler=_sampler,
         )
         if isinstance(prep, AnalysisResult):
             return prep
@@ -890,6 +1067,7 @@ class AgenticSchemaAnalyzer:
                 prompt=prep.prompt,
                 timeout_ms=prep.remaining_ms,
                 max_repair_attempts=prep.max_repair_attempts,
+                consent=prov.consent,
             )
         except SchemaAnalyzerError as e:
             outcome = e
@@ -920,20 +1098,25 @@ class AgenticSchemaAnalyzer:
             if prep.field_name_map:
                 data = unmask_field_names(data, prep.field_name_map)
             _apply_collection_name_allowlist(data, prep.snapshot, warnings)
-            _apply_reconciliation(data, prep.snapshot, warnings)
+            _apply_reconciliation(data, prep.snapshot, warnings, multi_label=prep.entity_strategy == "labels")
+            # Here too, so rows that cannot be merged fall back to the baseline like any
+            # unusable answer; _schema_json's later pass is then a no-op.
+            _merge_repeated_relationship_types(data)
         except SchemaAnalyzerError as e:
-            logger.warning("%s failed, falling back to baseline: %s", label, e)
+            # The message can repeat the model's answer, which may name a withheld item.
+            reason = safe_error(e, prov.consent)
+            logger.warning("%s failed, falling back to baseline: %s", label, reason)
             baseline = _infer_baseline(prep.snapshot, prep.entity_strategy)
             data = {
                 "conceptualSchema": baseline.get("conceptualSchema", {}),
                 "physicalMapping": baseline.get("physicalMapping", {}),
                 "metadata": {
-                    "warnings": [str(e)],
+                    "warnings": [reason],
                     "detectedPatterns": baseline.get("detectedPatterns", []),
                 },
             }
             warnings.append("LLM workflow failed; returning deterministic baseline inference")
-            errors.append(str(e))
+            errors.append(reason)
             repair_attempts = 0
 
         _apply_snapshot_passes(db, data, prep.snapshot, prov.consent)
@@ -1007,6 +1190,23 @@ class AgenticSchemaAnalyzer:
             data, self.declared_references, containment=aql_containment(self._db), consent=consent
         )
 
+    def _measure_denormalization(
+        self, data: dict[str, Any], snapshot: dict[str, Any], consent: ConsentPolicy | None = None
+    ) -> None:
+        """Duplication fractions for denormalized edge fields, on request (PRD §6.2).
+
+        Writes ``duplication`` onto each measured ``duplicatedFields`` entry and the probe
+        accounting to ``metadata.vci.denormalizationStatus``.
+        """
+        if not self.measure_denormalization or self._db is None:
+            return
+        from .vci import measure_denormalization
+
+        status = measure_denormalization(self._db, data, snapshot, consent=consent)
+        summary = (data.get("metadata") or {}).get("vci")
+        if status is not None and isinstance(summary, dict):
+            summary["denormalizationStatus"] = status
+
     def _discover_taxonomy(self, data: dict[str, Any], consent: ConsentPolicy | None = None) -> dict[str, Any] | None:
         """Class abstractions, via the shared ``conceptual-taxonomy`` library (PRD §6.3)."""
         if not self.discover_taxonomy:
@@ -1058,8 +1258,10 @@ class AgenticSchemaAnalyzer:
         # (discriminators are not used at all).
         entity_type_caps: list[dict[str, Any]] = []
         relationship_type_caps: list[dict[str, Any]] = []
+        untyped_documents: list[dict[str, Any]] = []
         if entity_strategy != "collection":
             entity_type_caps, relationship_type_caps = type_value_caps_from_snapshot(snapshot)
+            untyped_documents = untyped_documents_from_snapshot(snapshot)
 
         if errors:
             confidence = 0.0
@@ -1067,7 +1269,11 @@ class AgenticSchemaAnalyzer:
             reported = md.get("confidence")
             confidence = float(reported) if isinstance(reported, (int, float)) else _compute_confidence(warnings)
         confidence = max(0.0, min(1.0, confidence))
-        review_required = confidence < self.review_threshold or bool(errors)
+        review_required = self._review_required(confidence) or bool(errors)
+
+        # Before the passes below, whose additions no model wrote: tagged after them, an
+        # inferred foreign key read ``llm``.
+        annotate_provenance(data, used_baseline=bool(errors))
 
         # Relational-pattern and taxonomy enrichment run here because this is where the
         # baseline and LLM paths converge: both produce `data`, and both should gain the
@@ -1075,9 +1281,10 @@ class AgenticSchemaAnalyzer:
         fk_status = self._detect_attribute_relationships(data, snapshot, prov.consent)
         declared_status = self._apply_declared_references(data, prov.consent)
         taxonomy_status = self._discover_taxonomy(data, prov.consent)
+        self._measure_denormalization(data, snapshot, prov.consent)
         warnings.extend(_withhold_unoffered(data, prov.consent, snapshot))
 
-        annotate_provenance(data, used_baseline=bool(errors))
+        annotate_enrichment_provenance(data)
         stamp_temporal_provenance(data, now=now_iso())
         conceptual_schema, physical_mapping = _schema_json(data)
         quality_metrics, health_score = build_quality_block(
@@ -1101,6 +1308,7 @@ class AgenticSchemaAnalyzer:
             detected_domain_confidence=domain_hint.confidence if domain_hint else None,
             entity_type_caps=entity_type_caps or None,
             relationship_type_caps=relationship_type_caps or None,
+            untyped_documents=untyped_documents or None,
             **_pass_metadata(md),
             arango_product=arango_product,
             arango_product_status=arango_product_status,

@@ -62,7 +62,8 @@ def test_nested_paths_conflicts_and_csi_1_1_live(fresh_database):
     people_props = _entity_on(analysis, "people")["properties"]
     assert people_props["address.city"] == {"path": ["address", "city"], "indexed": True}
     assert people_props["address.geo.lat"] == {"path": ["address", "geo", "lat"]}
-    assert people_props["name"] == {"field": "name"}
+    # A top-level attribute is typed from its values; a nested value has no evidence (PRD §3.2).
+    assert people_props["name"] == {"field": "name", "type": "string"}
 
     # places holds "address.city" both as one attribute and as city inside address.
     places_props = _entity_on(analysis, "places")["properties"]

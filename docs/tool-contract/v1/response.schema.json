@@ -133,7 +133,7 @@
                   "collectionName": { "type": "string" },
                   "typeField": { "type": "string" },
                   "typeValue": { "type": "string" },
-                  "labelsField": { "type": "string" },
+                  "labelsField": { "type": "string", "description": "LABELS: the field listing the document's labels. LABEL: equal to typeField when the type field itself holds a list of labels; match its first label, not the whole list (PRD §3.3)." },
                   "labelValue": { "type": "string" },
                   "indexes": {
                     "type": "array",
@@ -195,6 +195,7 @@
                   "edgeCollectionName": { "type": "string" },
                   "typeField": { "type": "string" },
                   "typeValue": { "type": "string" },
+                  "labelsField": { "type": "string", "description": "On a LABEL entity or GENERIC_WITH_TYPE relationship: equal to typeField when the type field itself holds a list of labels; match its first label, not the whole list (PRD §3.3)." },
                   "indexes": {
                     "type": "array",
                     "items": {
@@ -249,6 +250,30 @@
           "properties": {
             "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
             "timestamp": { "type": "string" },
+            "libraryVersion": {
+              "type": ["string", "null"],
+              "description": "Version of arangodb-schema-analyzer that produced this result (PRD 3.13.1). Re-stamped on cache hits and incremental revalidation, so it names the run that returned the result. Null only on a result saved by an earlier version and loaded without re-running."
+            },
+            "contractVersion": {
+              "type": ["string", "null"],
+              "description": "Tool-contract version of the library that produced this result (PRD 3.13.1); matches tooling.contractVersion on the response that returns it."
+            },
+            "sampling": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "required": ["method"],
+              "description": "Which documents the sampled reads took (PRD 3.4, 'Which documents are read'). method 'random': a seeded COLLECTION_SAMPLE draw (seed given; fallbackCollections lists any collection whose draw failed and read its first documents). method 'first': the first documents ArangoDB returns, with fallbackReason when random was asked for and the server could not take one. Re-stamped on cache hits. Null only on a result saved by an earlier version.",
+              "properties": {
+                "method": { "type": "string", "enum": ["random", "first"] },
+                "seed": { "type": "string" },
+                "fallbackReason": { "type": "string" },
+                "fallbackCollections": { "type": "array", "items": { "type": "string" } }
+              }
+            },
+            "serverVersion": {
+              "type": ["string", "null"],
+              "description": "ArangoDB version string of the server analyzed, as provenance (PRD 3.13.1); it does not decide the sampling method. Null when the server did not say."
+            },
             "analyzedCollectionCounts": {
               "type": "object",
               "additionalProperties": false,
@@ -352,6 +377,19 @@
                           "code": { "type": "string" },
                           "message": { "type": "string" }
                         }
+                      }
+                    },
+                    "denormalizationStatus": {
+                      "description": "Probe accounting for analysisOptions.measureDenormalization (PRD §6.2). 'degraded' when the probe budget ran out (unmeasured) or a probe failed (failed).",
+                      "type": "object",
+                      "additionalProperties": true,
+                      "properties": {
+                        "status": { "type": "string", "enum": ["ok", "degraded"] },
+                        "probes": { "type": "integer", "minimum": 0 },
+                        "maxProbes": { "type": "integer", "minimum": 0 },
+                        "sampleSize": { "type": "integer", "minimum": 1 },
+                        "unmeasured": { "type": "integer", "minimum": 0 },
+                        "failed": { "type": "integer", "minimum": 0 }
                       }
                     }
                   }
@@ -760,7 +798,23 @@
                 "additionalProperties": true,
                 "properties": {
                   "field": { "type": "string" },
-                  "sourceCollections": { "type": "array", "items": { "type": "string" } }
+                  "sourceCollections": { "type": "array", "items": { "type": "string" } },
+                  "duplication": {
+                    "description": "Present only when analysisOptions.measureDenormalization was set (PRD §6.2): per endpoint vertex collection and side, how many sampled edges holding the field carry the same value as the vertex they point to.",
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "required": ["sourceCollection", "endpoint", "sampledEdges", "matchingEdges"],
+                      "properties": {
+                        "sourceCollection": { "type": "string" },
+                        "endpoint": { "type": "string", "enum": ["_from", "_to"] },
+                        "sampledEdges": { "type": "integer", "minimum": 0 },
+                        "matchingEdges": { "type": "integer", "minimum": 0 },
+                        "duplicationFraction": { "type": "number", "minimum": 0, "maximum": 1 }
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -832,7 +886,10 @@
               "localName": { "type": "string" },
               "label": { "type": "string" },
               "domain": { "type": "string" },
-              "attribute": { "type": "string" },
+              "attribute": {
+                "description": "The document field the value is stored in. It differs from `label` when the property was renamed. When `path` is present, read that instead.",
+                "type": "string"
+              },
               "path": {
                 "description": "Present when the value sits inside a nested object (issue #33): one name per level. Read it instead of `attribute`, whose dots would otherwise be taken as one literal name.",
                 "type": "array",
@@ -903,10 +960,10 @@
         "csi": {
           "type": "object",
           "additionalProperties": true,
-          "description": "Conceptual Schema Interchange (CSI) v1 document (direction-agnostic conceptual model + ArangoDB physical mapping + provenance). csiVersion is \"1.1\" only when some property mapping uses `path` (a value inside a nested object), and \"1\" otherwise, so readers of version 1 keep working. The full rules, including the strict entity property-mapping shape, are in docs/csi/v1/csi.schema.json; see to_csi().",
+          "description": "Conceptual Schema Interchange (CSI) v1 document (direction-agnostic conceptual model + ArangoDB physical mapping + provenance). csiVersion is the lowest version the document needs: \"1.2\" when some property mapping carries `multiValued` (its attribute holds a list), \"1.1\" when one uses `path` (a value inside a nested object), and \"1\" otherwise, so readers of version 1 keep working. The full rules, including the strict entity property-mapping shape, are in docs/csi/v1/csi.schema.json; see to_csi().",
           "required": ["csiVersion", "conceptualModel", "arangoPhysicalMapping", "provenance"],
           "properties": {
-            "csiVersion": { "type": "string", "enum": ["1", "1.1"] },
+            "csiVersion": { "type": "string", "enum": ["1", "1.1", "1.2"] },
             "conceptualModel": { "type": "object", "additionalProperties": true },
             "arangoPhysicalMapping": { "type": "object", "additionalProperties": true },
             "provenance": { "type": "object", "additionalProperties": true }

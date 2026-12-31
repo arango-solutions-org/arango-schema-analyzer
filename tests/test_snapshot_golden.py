@@ -1,6 +1,9 @@
 import json
+import re
+from datetime import datetime
 from pathlib import Path
 
+from schema_analyzer.field_types import DATE_PATTERN, DATETIME_PATTERN, KINDS
 from schema_analyzer.list_values import classify_list
 from schema_analyzer.snapshot import snapshot_physical_schema
 
@@ -31,6 +34,76 @@ class FakeGraph:
         return dict(self._props)
 
 
+def _primary(value):
+    """``_PRIMARY``: a label array groups by its first label (issue #28)."""
+    if isinstance(value, list):
+        return value[0] if value else None
+    return value
+
+
+def _kind_of(x) -> str:
+    """``snapshot._KIND_OF`` in Python (``IS_DATESTRING`` approximated by ``fromisoformat``)."""
+    if x is None:
+        return "null"
+    if isinstance(x, bool):
+        return "boolean"
+    if isinstance(x, (int, float)):
+        return "integer" if float(x).is_integer() else "decimal"
+    if isinstance(x, str):
+        for kind, pattern in (("date", DATE_PATTERN), ("datetime", DATETIME_PATTERN)):
+            if re.match(pattern, x):
+                try:
+                    datetime.fromisoformat(x.replace("Z", "+00:00"))
+                except ValueError:
+                    return "string"
+                return kind
+        return "string"
+    return "array" if isinstance(x, list) else "object"
+
+
+def _count_attributes_like_aql(docs: list[dict], field: str | None, elems: int = 50) -> list[dict]:
+    """What ``snapshot._COUNT_ATTRIBUTES`` returns for *docs* (rows sorted as COLLECT sorts)."""
+    agg: dict[tuple, dict] = {}
+    for d in docs:
+        t = _primary(d.get(field)) if field else None
+        for k in [*d.keys(), None]:
+            v = None if k is None else d[k]
+            row = agg.setdefault(
+                (t, k), {"tv": t, "name": k, "n": 0, "lists": 0, "nested": 0, "kinds": dict.fromkeys(KINDS)}
+            )
+            row["n"] += 1
+            if isinstance(v, list):
+                row["lists"] += 1
+                if any(isinstance(x, (dict, list)) for x in v):
+                    row["nested"] += 1
+            values = [] if k is None else (v[:elems] if isinstance(v, list) else [v])
+            for x in values:
+                kind = _kind_of(x)
+                row["kinds"][kind] = (row["kinds"][kind] or 0) + 1
+    return sorted(agg.values(), key=lambda r: (str(r["tv"]), r["name"] is not None, str(r["name"])))
+
+
+def _allowed_values_like_aql(
+    docs: list[dict], field: str | None, skip: list[str], elems: int = 50, max_values: int = 20
+) -> list[dict]:
+    """What ``snapshot._ALLOWED_VALUES`` returns for *docs*."""
+    agg: dict[tuple, dict[str, int]] = {}
+    for d in docs:
+        t = _primary(d.get(field)) if field else None
+        for k, v in d.items():
+            if k in skip:
+                continue
+            for x in v[:elems] if isinstance(v, list) else [v]:
+                if isinstance(x, str):
+                    values = agg.setdefault((t, k), {})
+                    values[x] = values.get(x, 0) + 1
+    return [
+        {"tv": t, "name": k, "values": [{"v": v, "n": n} for v, n in sorted(values.items())]}
+        for (t, k), values in sorted(agg.items(), key=lambda kv: (str(kv[0][0]), kv[0][1]))
+        if len(values) <= max_values
+    ]
+
+
 class FakeDB:
     def __init__(
         self, *, collections: dict, graphs: list[dict], graph_props: dict[str, dict], samples: dict[str, list[dict]]
@@ -49,8 +122,35 @@ class FakeDB:
                 name = bind_vars.get("@c") or bind_vars.get("@ec")
                 samples = self._outer._samples.get(name) or []
 
-                if "LIMIT 1 RETURN d" in query:
-                    return iter(samples[:1])
+                if "FOR k IN ATTRIBUTES(d) RETURN [k," in query:
+                    # Type-field probe: each document's names, short strings kept.
+                    max_len = bind_vars.get("maxLen", 64)
+                    return iter(
+                        [
+                            [[k, v if isinstance(v, str) and len(v) <= max_len else None] for k, v in s.items()]
+                            for s in samples[: bind_vars.get("n", 1000)]
+                        ]
+                    )
+
+                if "PUSH(ATTRIBUTES(d), null)" in query:
+                    field = bind_vars.get("field")
+                    docs = samples
+                    if "val" in bind_vars:  # one type value read on its own
+                        docs = [d for d in docs if _primary(d.get(field)) == bind_vars["val"]]
+                    docs = docs[: bind_vars.get("lim", 10000)]
+                    return iter(_count_attributes_like_aql(docs, field, bind_vars.get("elems", 50)))
+
+                if "INTO g = {v: val, n}" in query:
+                    field = bind_vars.get("field")
+                    docs = samples
+                    if "val" in bind_vars:
+                        docs = [d for d in docs if _primary(d.get(field)) == bind_vars["val"]]
+                    docs = docs[: bind_vars.get("lim", 10000)]
+                    return iter(
+                        _allowed_values_like_aql(
+                            docs, field, bind_vars["skip"], bind_vars.get("elems", 50), bind_vars["maxValues"]
+                        )
+                    )
 
                 if "COLLECT val = " in query and "WITH COUNT INTO cnt" in query:
                     field = bind_vars.get("field", "")
@@ -72,6 +172,7 @@ class FakeDB:
                         [
                             {
                                 "distinct": len(items),
+                                "present": sum(i["count"] for i in items),
                                 "top": items[:top],
                                 "overflow": items[top : top + overflow_len],
                             }

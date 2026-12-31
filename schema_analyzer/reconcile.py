@@ -23,6 +23,8 @@ from __future__ import annotations
 from typing import Any
 
 from .baseline import infer_baseline_from_snapshot
+from .defaults import UNRESOLVED_ENDPOINT
+from .fk_inference import _qualified_name
 from .utils import collections_by_name, mapping_collection_names
 
 RECONCILIATION_STRATEGY = "baseline_per_missing_collection"
@@ -156,9 +158,62 @@ def collections_referenced_by_mapping(physical_mapping: dict[str, Any]) -> set[s
     return set(mapping_collection_names(physical_mapping))
 
 
+#: Styles that must name their collection. A ``UNION`` or ``FOREIGN_KEY`` entry has none by
+#: design, so only these are filled in when the collection name is missing.
+_COLLECTION_BOUND_STYLES = frozenset(
+    {None, "COLLECTION", "LABEL", "LABELS", "MULTI_LABEL", "DEDICATED_COLLECTION", "GENERIC_WITH_TYPE"}
+)
+
+
+def _is_unplaced(entry: Any) -> bool:
+    """True for a mapping entry that should name a collection and does not, such as one
+    whose hallucinated name :func:`strip_unknown_collection_names` removed."""
+    if not isinstance(entry, dict):
+        return True
+    return entry.get("style") in _COLLECTION_BOUND_STYLES and not _collection_of(entry)
+
+
+def _collection_of(entry: dict[str, Any]) -> str | None:
+    col = entry.get("edgeCollectionName") or entry.get("collectionName")
+    return col if isinstance(col, str) and col else None
+
+
+def _entity_renames(baseline_entities: dict[str, Any], entities: dict[str, Any]) -> dict[str, str]:
+    """``{baseline entity name: mapped entity name}`` for the same stored documents.
+
+    The model may call ``users`` a ``Person`` where the baseline says ``Users``. Entries are
+    the same when they share a collection and a type value, or when the model maps the whole
+    collection to one entity; anything else stays unresolved.
+    """
+
+    def place(entry: Any) -> tuple[str, str | None] | None:
+        col = _collection_of(entry) if isinstance(entry, dict) else None
+        if col is None:
+            return None
+        value = entry.get("typeValue") or entry.get("labelValue")
+        return col, None if value is None else str(value)
+
+    by_place: dict[tuple[str, str | None], list[str]] = {}
+    for name, entry in entities.items():
+        key = place(entry)
+        if key is not None:
+            by_place.setdefault(key, []).append(name)
+    renames: dict[str, str] = {}
+    for name, entry in baseline_entities.items():
+        key = place(entry)
+        if key is None:
+            continue
+        names = by_place.get(key) or by_place.get((key[0], None), [])
+        if name not in names:
+            renames[name] = names[0] if len(names) == 1 else UNRESOLVED_ENDPOINT
+    return renames
+
+
 def reconcile_physical_mapping(
     data: dict[str, Any],
     snapshot: dict[str, Any],
+    *,
+    multi_label: bool = False,
 ) -> dict[str, Any] | None:
     """
     In-place backfill of collections that are present in the snapshot but
@@ -167,10 +222,17 @@ def reconcile_physical_mapping(
     Mutates ``data`` (the LLM's raw output dict) to add any missing entity
     or relationship entries, using the deterministic baseline's
     classification (``COLLECTION`` / ``LABEL`` / ``DEDICATED_COLLECTION`` /
-    ``GENERIC_WITH_TYPE``). Conceptual-schema counterparts for the
-    backfilled mappings are merged alongside.
+    ``GENERIC_WITH_TYPE``, and ``LABELS`` when ``multi_label`` is set, as
+    ``entityStrategy: "labels"`` asks). Conceptual-schema counterparts for the
+    backfilled mappings are merged alongside, their endpoints named as the
+    mapping names those entities.
 
-    Returns a reconciliation summary dict when backfilling occurred, or
+    A name the mapping already uses is never overwritten, unless that entry names
+    no collection. A relationship is then added as ``<type>_VIA_<COLLECTION>``, the
+    rule for repeated types (PRD §3.4); an entity is left out and its collection
+    returned in ``unmapped_collections``.
+
+    Returns a reconciliation summary dict when a collection was missing, or
     ``None`` when the LLM output already covered every snapshot collection
     (so callers can omit the ``metadata.reconciliation`` key entirely —
     the contract says do not emit an empty key).
@@ -185,11 +247,11 @@ def reconcile_physical_mapping(
         data["physicalMapping"] = pm
 
     covered = collections_referenced_by_mapping(pm)
-    missing = [n for n in snapshot_col_names if n not in covered]
-    if not missing:
+    missing_set = {n for n in snapshot_col_names if n not in covered}
+    if not missing_set:
         return None
 
-    baseline = infer_baseline_from_snapshot(snapshot)
+    baseline = infer_baseline_from_snapshot(snapshot, multi_label=multi_label)
     baseline_pm = baseline.get("physicalMapping") or {}
     baseline_cs = baseline.get("conceptualSchema") or {}
 
@@ -202,58 +264,54 @@ def reconcile_physical_mapping(
     cs_entities = cs.setdefault("entities", [])
     cs_rels = cs.setdefault("relationships", [])
 
-    existing_entity_names: set[str] = set(pm_entities.keys())
-    existing_rel_types: set[str] = set(pm_rels.keys())
-    existing_cs_entity_names: set[str] = {
-        name for e in cs_entities if isinstance(e, dict) and isinstance((name := e.get("name")), str)
-    }
-    existing_cs_rel_types: set[str] = {
-        rtype for r in cs_rels if isinstance(r, dict) and isinstance((rtype := r.get("type")), str)
-    }
-
-    missing_set = set(missing)
-    backfilled: set[str] = set()
+    cs_entity_names = {e.get("name") for e in cs_entities if isinstance(e, dict)}
+    cs_rel_types = {r.get("type") for r in cs_rels if isinstance(r, dict)}
+    unmapped: set[str] = set()
 
     for name, entry in (baseline_pm.get("entities") or {}).items():
-        if not isinstance(entry, dict):
+        col = _collection_of(entry)
+        if col not in missing_set:
             continue
-        col = entry.get("collectionName")
-        if not isinstance(col, str) or col not in missing_set:
+        if name in pm_entities and not _is_unplaced(pm_entities[name]):
+            unmapped.add(col)
             continue
-        if name not in existing_entity_names:
-            pm_entities[name] = entry
-            existing_entity_names.add(name)
-        if name not in existing_cs_entity_names:
-            for bc in baseline_cs.get("entities") or []:
-                if isinstance(bc, dict) and bc.get("name") == name:
-                    cs_entities.append(bc)
-                    existing_cs_entity_names.add(name)
-                    break
-        backfilled.add(col)
+        pm_entities[name] = entry
+        if name not in cs_entity_names:
+            cs_entities.extend(
+                e for e in baseline_cs.get("entities") or [] if isinstance(e, dict) and e.get("name") == name
+            )
+            cs_entity_names.add(name)
 
+    renames = _entity_renames(baseline_pm.get("entities") or {}, pm_entities)
+    taken = set(pm_rels) | {t for t in cs_rel_types if isinstance(t, str)}
     for rtype, entry in (baseline_pm.get("relationships") or {}).items():
-        if not isinstance(entry, dict):
+        col = _collection_of(entry)
+        if col not in missing_set:
             continue
-        col = entry.get("edgeCollectionName") or entry.get("collectionName")
-        if not isinstance(col, str) or col not in missing_set:
-            continue
-        if rtype not in existing_rel_types:
-            pm_rels[rtype] = entry
-            existing_rel_types.add(rtype)
-        if rtype not in existing_cs_rel_types:
-            for br in baseline_cs.get("relationships") or []:
-                if isinstance(br, dict) and br.get("type") == rtype:
-                    cs_rels.append(br)
-                    existing_cs_rel_types.add(rtype)
-                    break
-        backfilled.add(col)
+        name = rtype
+        if rtype in pm_rels and not _is_unplaced(pm_rels[rtype]):
+            name = _qualified_name(rtype, col, taken)
+        taken.add(name)
+        pm_rels[name] = entry
+        if name not in cs_rel_types:
+            for rel in baseline_cs.get("relationships") or []:
+                if isinstance(rel, dict) and rel.get("type") == rtype:
+                    ends = {k: renames.get(rel[k], rel[k]) for k in ("fromEntity", "toEntity") if k in rel}
+                    cs_rels.append({**rel, "type": name, **ends})
+            cs_rel_types.add(name)
 
-    if not backfilled:
+    # What the mapping gained, read back from it rather than counted along the way.
+    backfilled = missing_set & collections_referenced_by_mapping(pm)
+    unmapped -= backfilled
+    if not backfilled and not unmapped:
         return None
 
-    return {
+    summary: dict[str, Any] = {
         "llm_covered_collections": len(covered & set(snapshot_col_names)),
         "snapshot_collections": len(snapshot_col_names),
         "backfilled_collections": sorted(backfilled),
         "strategy": RECONCILIATION_STRATEGY,
     }
+    if unmapped:
+        summary["unmapped_collections"] = sorted(unmapped)
+    return summary

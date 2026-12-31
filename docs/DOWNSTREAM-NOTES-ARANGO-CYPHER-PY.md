@@ -1,5 +1,12 @@
 # Downstream migration note — `arango-cypher-py`
 
+> **Historical.** This note covers the move to the 0.2.0 work and is kept for reference.
+> 0.2.0 was never published: everything below, including the fingerprint probes (#7),
+> first reached PyPI in **0.3.0**, so read every "v0.2.0" and "not yet tagged" as 0.3.0.
+> JSON shapes have grown since. For the current ones, see
+> [`transpiler-integration.md`](transpiler-integration.md); for what changed, see
+> [`CHANGELOG.md`](../CHANGELOG.md).
+
 **Audience:** maintainers of `arango-cypher-py`
 **Upstream repo:** `ArthurKeen/arango-schema-analyzer` (package: `arangodb-schema-analyzer`)
 **Scope:** what changed in v0.2.0 and the current `main` (post-v0.2.0), and what to
@@ -198,6 +205,10 @@ baseline inference. The merge is reported in `metadata.reconciliation`:
 If `arango-cypher-py` was rejecting LLM responses with incomplete coverage,
 you can relax that check — upstream guarantees coverage now. If you were
 running your own backfill, delete it.
+
+The one exception is listed in `reconciliation.unmapped_collections`: a collection whose
+entity name the LLM already gave to another collection. It is absent from the mapping, and
+a warning names it.
 
 ### 7. Leverage richer index metadata (#2)
 

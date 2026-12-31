@@ -187,32 +187,102 @@ def test_serve_stdio_invokes_run(monkeypatch):
     assert called["transport"] == "stdio"
 
 
-def test_serve_remote_warns_without_token(monkeypatch, caplog):
-    pytest.importorskip("mcp")
+def _fake_remote(monkeypatch, host):
+    """Stub the app, the auth installer and uvicorn; return what serve() did."""
+    import sys
+
     import schema_analyzer.mcp_server as mod
 
     class FakeApp:
-        settings = type("S", (), {"host": "0.0.0.0", "port": 8000})()
+        settings = type("S", (), {"host": host, "port": 8000})()
 
         def sse_app(self):
             return object()
 
+        def streamable_http_app(self):
+            return object()
+
     monkeypatch.setattr(mod, "build_app", lambda **kw: FakeApp())
-    served = {}
-    monkeypatch.setattr(mod, "_install_auth", lambda app, token: served.setdefault("auth", True))
-
-    import sys
-
+    served: dict = {}
+    monkeypatch.setattr(mod, "_install_auth", lambda app, token: served.setdefault("auth", token))
     fake_uvicorn = type(sys)("uvicorn")
     fake_uvicorn.run = lambda app, host, port: served.setdefault("ran", (host, port))
     monkeypatch.setitem(sys.modules, "uvicorn", fake_uvicorn)
-
     monkeypatch.delenv(TOKEN_ENV_VAR, raising=False)
+    return mod, served
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.8.9.10", "::1", "[::1]", "localhost", "LocalHost"])
+def test_serve_remote_without_token_starts_on_loopback_with_a_warning(monkeypatch, caplog, host):
+    pytest.importorskip("mcp")
+    mod, served = _fake_remote(monkeypatch, host)
     with caplog.at_level("WARNING"):
-        mod.serve("sse", host="0.0.0.0", port=8000, token=None)
-    assert served["ran"] == ("0.0.0.0", 8000)
+        mod.serve("sse", host=host, port=8000, token=None)
+    assert served["ran"] == (host, 8000)
     assert "auth" not in served  # no token => no auth middleware installed
     assert any("no auth token" in r.message for r in caplog.records)
+
+
+@pytest.mark.parametrize("transport", ["sse", "streamable-http"])
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.20", "10.0.0.5", "analyzer.internal", "localhost.evil"])
+def test_serve_remote_without_token_refuses_any_other_address(monkeypatch, host, transport):
+    pytest.importorskip("mcp")
+    from schema_analyzer.errors import SchemaAnalyzerError
+
+    mod, served = _fake_remote(monkeypatch, host)
+    with pytest.raises(SchemaAnalyzerError, match=TOKEN_ENV_VAR) as exc:
+        mod.serve(transport, host=host, port=8000, token=None)
+    assert exc.value.code == "INVALID_ARGUMENT"
+    assert served == {}  # refused before building the app's routes or binding
+
+
+def test_serve_remote_with_token_starts_on_any_address_behind_the_gate(monkeypatch):
+    pytest.importorskip("mcp")
+    mod, served = _fake_remote(monkeypatch, "0.0.0.0")
+    mod.serve("streamable-http", host="0.0.0.0", port=8000, token="s3cret")
+    assert served == {"auth": "s3cret", "ran": ("0.0.0.0", 8000)}
+
+
+def test_main_refusal_exits_with_the_message_not_a_traceback(monkeypatch):
+    pytest.importorskip("mcp")
+    mod, served = _fake_remote(monkeypatch, "0.0.0.0")
+    with pytest.raises(SystemExit) as exc:
+        mod.main(["--transport", "sse", "--host", "0.0.0.0"])
+    assert str(exc.value).startswith("arangodb-schema-analyzer-mcp: Refusing to serve MCP over sse")
+    assert TOKEN_ENV_VAR in str(exc.value)
+    assert "ran" not in served
+
+
+def test_main_with_token_env_serves_off_loopback(monkeypatch):
+    pytest.importorskip("mcp")
+    mod, served = _fake_remote(monkeypatch, "0.0.0.0")
+    monkeypatch.setenv(TOKEN_ENV_VAR, "s3cret")
+    mod.main(["--transport", "sse", "--host", "0.0.0.0"])
+    assert served == {"auth": "s3cret", "ran": ("0.0.0.0", 8000)}
+
+
+@pytest.mark.parametrize(
+    ("host", "loopback"),
+    [
+        ("127.0.0.1", True),
+        ("127.255.255.254", True),
+        ("::1", True),
+        ("[::1]", True),
+        (" localhost ", True),
+        ("0.0.0.0", False),
+        ("::", False),
+        ("::ffff:127.0.0.1", True),
+        ("::ffff:10.0.0.5", False),
+        ("192.168.1.20", False),
+        ("ip6-localhost", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_loopback_host(host, loopback):
+    from schema_analyzer.mcp_server import is_loopback_host
+
+    assert is_loopback_host(host) is loopback
 
 
 def test_run_json_error_envelopes_keep_their_exact_shape():

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 from schema_analyzer.analyzer import AgenticSchemaAnalyzer
 from schema_analyzer.incremental import (
     CHANGE_NO_CACHE,
@@ -38,7 +40,8 @@ class _FakeDB:
         self._cols = cols or {"users": _Col(2, count=3), "follows": _Col(3, count=2)}
 
     def collections(self):
-        return [{"name": n, "type": c._t} for n, c in self._cols.items()]
+        # python-arango names the type here; only properties() gives the number.
+        return [{"name": n, "type": "edge" if c._t == 3 else "document"} for n, c in self._cols.items()]
 
     def collection(self, name):
         return self._cols[name]
@@ -111,25 +114,43 @@ def _prior_result(db) -> AnalysisResult:
     return AgenticSchemaAnalyzer().analyze_physical_schema(db, use_cache=False)
 
 
-def test_incremental_unchanged_returns_prior_annotated():
+_REVALIDATED = "2099-01-01T00:00:00Z"
+
+
+def _assert_only_revalidated(res: AnalysisResult, prior: AnalysisResult) -> None:
+    """``res`` is ``prior`` with nothing changed but each element's ``lastValidatedAt``."""
+    conceptual, physical = copy.deepcopy(prior.conceptual_schema), copy.deepcopy(prior.physical_mapping)
+    elements = [
+        *conceptual["entities"],
+        *conceptual["relationships"],
+        *physical["entities"].values(),
+        *physical["relationships"].values(),
+    ]
+    assert elements
+    for element in elements:
+        element["lastValidatedAt"] = _REVALIDATED
+    assert res.conceptual_schema == conceptual
+    assert res.physical_mapping == physical
+
+
+def test_incremental_unchanged_returns_prior_annotated(monkeypatch):
     db = _FakeDB()
     prior = _prior_result(db)
     assert prior.metadata.shape_fingerprint is not None
+    monkeypatch.setattr("schema_analyzer.incremental.now_iso", lambda: _REVALIDATED)
     res = AgenticSchemaAnalyzer().analyze_incremental(db, prior=prior, use_cache=False)
     assert res.metadata.incremental_refresh == "unchanged"
-    # conceptual/physical preserved verbatim
-    assert res.conceptual_schema == prior.conceptual_schema
-    assert res.physical_mapping == prior.physical_mapping
+    _assert_only_revalidated(res, prior)
 
 
-def test_incremental_stats_changed_refreshes_only_stats():
+def test_incremental_stats_changed_refreshes_only_stats(monkeypatch):
     db = _FakeDB()
     prior = _prior_result(db)
     db._cols["users"]._c = 500  # counts change, shape same
+    monkeypatch.setattr("schema_analyzer.incremental.now_iso", lambda: _REVALIDATED)
     res = AgenticSchemaAnalyzer().analyze_incremental(db, prior=prior, use_cache=False)
     assert res.metadata.incremental_refresh == "stats_only"
-    assert res.conceptual_schema == prior.conceptual_schema  # preserved
-    assert res.physical_mapping == prior.physical_mapping
+    _assert_only_revalidated(res, prior)
     assert res.metadata.counts_fingerprint != prior.metadata.counts_fingerprint
 
 

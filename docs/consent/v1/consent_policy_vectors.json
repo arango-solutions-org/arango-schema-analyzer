@@ -227,7 +227,7 @@
     {"name": "collections match case-insensitively", "mode": "exclude", "scope": {"tables": ["Payroll"]}, "table": "payroll", "column": null, "offered": false},
     {"name": "double quotes are ignored", "mode": "exclude", "scope": {"tables": ["\"Payroll\""]}, "table": "payroll", "column": null, "offered": false},
     {"name": "a qualified collection matches on its last part", "mode": "exclude", "scope": {"tables": ["payroll"]}, "table": "public.payroll", "column": null, "offered": false},
-    {"name": "a qualified declared name does not match an unqualified one", "mode": "exclude", "scope": {"tables": ["public.payroll"]}, "table": "payroll", "column": null, "offered": true},
+    {"name": "excluding a qualified name also withholds the unqualified one", "mode": "exclude", "scope": {"tables": ["public.payroll"]}, "table": "payroll", "column": null, "offered": false},
     {"name": "attributes match case-insensitively", "mode": "exclude", "scope": {"columns": {"Accounts": ["Tax_ID"]}}, "table": "accounts", "column": "tax_id", "offered": false},
     {"name": "allow: a listed collection", "mode": "allow", "scope": {"tables": ["products"]}, "table": "products", "column": null, "offered": true},
     {"name": "allow: an unlisted collection", "mode": "allow", "scope": {"tables": ["products"]}, "table": "orders", "column": null, "offered": false},

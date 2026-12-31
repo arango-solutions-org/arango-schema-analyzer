@@ -269,8 +269,10 @@ def _refuse_unoffered(refs: list[DeclaredReference], consent: ConsentPolicy) -> 
 
     for ref in refs:
         sides = ((ref.from_collection, ref.attribute), (ref.to_collection, ref.to_attribute))
+        # Verifying compares stored values whole, so an attribute that holds a withheld one
+        # (``address`` with ``address.street`` withheld) is refused too.
         if not all(
-            consent.allows_collection(c) and (a in SYSTEM_FIELDS or consent.allows_attribute(c, a)) for c, a in sides
+            consent.allows_collection(c) and (a in SYSTEM_FIELDS or not consent.serves_withheld(c, a)) for c, a in sides
         ):
             raise DeclaredReferenceError(REFERENCE_REFUSED)
 

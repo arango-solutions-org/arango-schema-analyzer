@@ -154,8 +154,9 @@ def test_to_csi_refuses_two_relationships_that_rename_to_one_name():
         to_csi(analysis)
 
 
-def test_to_csi_allows_one_relationship_type_used_twice():
-    # The same raw type on two conceptual relationships is one name, not a clash.
+def test_to_csi_refuses_one_relationship_type_used_twice_as_a_duplicate_not_a_naming_clash():
+    # The same raw type on two conceptual relationships is one name, not a naming clash;
+    # it is refused because a relationship type is unique in a document (issue #53).
     analysis = _analysis(
         [{"name": "A"}, {"name": "B"}],
         {},
@@ -164,7 +165,9 @@ def test_to_csi_allows_one_relationship_type_used_twice():
             {"type": "LINKS", "fromEntity": "B", "toEntity": "A"},
         ],
     )
-    assert [r["type"] for r in to_csi(analysis)["conceptualModel"]["relationships"]] == ["links", "links"]
+    with pytest.raises(SchemaAnalyzerError, match="duplicate relationship types.*'links' duplicates") as err:
+        to_csi(analysis)
+    assert err.value.code == "INVALID_REQUEST"
 
 
 def test_to_csi_renames_shard_family_members_and_subclass_proposals():

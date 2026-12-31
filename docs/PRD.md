@@ -19,7 +19,7 @@ The system operates as:
 - A **Python library** (`AgenticSchemaAnalyzer`)
 - A **non-interactive CLI tool** (`arangodb-schema-analyzer`) using stdin/stdout JSON per the v1 tool contract
 - An **evaluation harness** for benchmarking analysis quality across domain packs
-- An **MCP stdio server** (`arangodb-schema-analyzer-mcp`, ships in the
+- An **MCP server** (`arangodb-schema-analyzer-mcp`; stdio, SSE and streamable HTTP; ships in the
   `[mcp]` extra; see §3.11) that exposes the same operations as MCP tools
   for AI agents and IDEs
 
@@ -48,6 +48,7 @@ The system must connect to an ArangoDB database and produce a deterministic **ph
 - Named graph definitions (edge definitions, orphan collections)
 - Candidate type fields detected from sample documents
 - Sample field value distributions for type-field inference
+- Per collection (or per type value), how many sampled documents hold each attribute (§3.4)
 
 **Implementation**: `snapshot_physical_schema()` in `snapshot.py`.
 
@@ -60,6 +61,97 @@ The system must produce a **conceptual schema** with:
 
 **Implementation**: `ConceptualSchema` dataclass in `conceptual.py`.
 
+**Property types come from the sample (#21, #86).** A property's `type` says what its
+sampled values were, never a default; a consumer that sorts, compares or joins on a
+property needs to tell "observed to be an integer" from "not looked at".
+
+- **Kinds.** The §3.4 counting pass also sorts each attribute's values into kinds:
+  `null`, `boolean`, `integer` (a number with no fraction), `decimal`, `string`, `date`
+  (`YYYY-MM-DD`), `datetime` (`YYYY-MM-DDThh:mm`, then seconds, fraction and zone as
+  given), `array` and `object`. A date or date-time must also pass ArangoDB's
+  `IS_DATESTRING`, so it is one the database's date functions read. A list contributes
+  its elements (its first 50), because `type` names one element of a multi-valued
+  attribute (§6.2).
+- **Type.** From the non-null kinds: all `integer` → `integer` (`xsd:integer`);
+  `integer` and `decimal` → `number` (`xsd:double`, which is what ArangoDB stores); all
+  `boolean` → `boolean` (`xsd:boolean`); all `date` → `date` (`xsd:date`); all
+  `datetime` → `datetime` (`xsd:dateTime`); any other mix of text, dates included →
+  `string` (`xsd:string`); all `object` → `object` (no datatype); anything else, or no
+  non-null value → `unknown` (no datatype). A number is never read as a date: epoch
+  milliseconds stay `integer`, since nothing in a number says it is one.
+- **Written on.** Each conceptual property with evidence carries
+  `typeEvidence: {"values": n, "kinds": {...}}` (non-zero kinds only), and, when the type
+  has a datatype, `datatype` with `datatypeSource: "sampled"`. The entity and
+  relationship property mapping carries the same `type`, and `encoding: "iso8601"` for a
+  date or date-time (arango-query-core's `PropertyInfo.encoding`). The evidence is per
+  type value for a `LABEL` / `LABELS` / `GENERIC_WITH_TYPE` mapping, and whole-collection
+  for a `COLLECTION` / `DEDICATED_COLLECTION` one.
+- **No evidence, no claim.** The baseline writes `unknown` for a property it has no
+  evidence for (a snapshot made before format 4, a value inside a nested object). On the
+  LLM path the model's type stands only where there is no evidence; where there is, the
+  evidence replaces it, so both paths agree.
+- **Declared datatypes are kept (#86).** `to_csi(previous=…)` (tool
+  `outputOptions.csiPrevious`) takes the last published CSI document. A property whose
+  `datatypeSource` there is `"declared"` (set by a person or a producer that knows the
+  type) keeps that `datatype` and source. When this run's sample supports a different
+  datatype, the document lists it in `provenance.datatypeConflicts`
+  (`owner`, `property`, `declared`, `sampled`) rather than keep or drop it silently.
+  With a publisher URI the same document also carries mapping ids (#52; see "CSI
+  relational mappings and mapping ids").
+- **Exports.** The OWL and JSON-LD exports take `rdfs:range` from `datatype` when a
+  property has one, else from `type` as before. In CSI, `datatype`, `datatypeSource` and
+  `typeEvidence` are additive on conceptual properties, and `type` is already allowed on
+  an entity property mapping; `encoding` travels as `x-encoding` until the CSI schema
+  declares it, so a strict 1.x reader still validates the document. The snapshot format
+  moves to 4.
+
+**Implementation**: `field_types.py` (kinds → type), `snapshot.py`
+(`_COUNT_ATTRIBUTES` kinds), `baseline.py` (`unknown` default), `enrichment.py`
+(`_apply_field_types`, both paths), `csi/__init__.py` (`previous`, conflicts),
+`owl_export.py` (range from `datatype`).
+
+**Allowed values, observed (opt-in, #93).** A text property that holds a short list of
+values, such as `status` holding only `ACTIVE`, `SUSPENDED` and `CLOSED`, can report
+that list, so a query writer, an LLM or a person picks a value instead of guessing its
+spelling. The list holds real data values, so it is **off unless the caller asks**:
+`snapshot_physical_schema(allowed_value_limit=…)`,
+`analyze_physical_schema(allowed_value_limit=…)` (sync and async), and
+`analysisOptions.allowedValueLimit` (1 to 1,000) in the tool contract. The number is the
+most distinct values a list may have.
+
+- **Read.** One extra pass, run only when the option is set, over the same documents
+  the §3.4 counting pass reads (up to `property_sample_limit`, chosen as §3.4 "Which
+  documents are read" says, per type value as there), counts each distinct text value
+  of each top-level attribute. A list contributes its first 50 elements, as for `type`. System attributes are not read.
+- **Reported when the evidence supports a list.** A property gets one only when its
+  `type` is `string` (every non-null value is text; all dates is `date`, not a list), it has at
+  most `allowedValueLimit` distinct values in the sample, and the values repeat: at
+  least twice as many values were read as there are distinct ones. Without that last
+  rule, five documents with five different names would look like a list of five.
+- **Written on** the conceptual property, from both analysis paths:
+  `allowedValues: {"values": [{"value": "ACTIVE", "count": 812}, …], "complete": b}`,
+  most frequent first. `complete` is true only when the sample read every document of
+  the owner: the whole collection, or every document with that type value. Otherwise
+  the list is what the sample held, and other values may exist. The list is
+  **observed, not enforced**: nothing rejects a value outside it, and no export turns
+  it into a closed range (the OWL export emits no `owl:oneOf`). In CSI it is an
+  additive key on a conceptual property, defined in the CSI schema, with no
+  `csiVersion` change.
+- **Kept from the LLM.** The lists are removed from every copy of the snapshot sent to
+  a model, whatever the redaction settings; the model does not need them to map the
+  schema. The snapshot keeps them under `observed_fields.allowed_values` /
+  `allowed_values_by_type`, so they are part of the fingerprint and the cache key, and
+  an analysis cached without them is not reused when they are asked for.
+- **Consent.** Under a consent declaration (#70), the pass reads documents through the
+  same projection as every other document read, so an attribute the declaration
+  withholds is never read. Whichever of this and the consent work merges second
+  carries that projection over.
+
+**Implementation**: `allowed_values.py` (qualifying rules, writing),
+`snapshot.py` (`_ALLOWED_VALUES` pass), `enrichment.py` (`_apply_allowed_values`, both
+paths), `redaction.py` (removed from model egress), `tool.py`
+(`allowedValueLimit`).
+
 #### **3.3. Physical Mapping Generation**
 
 The system must produce a **conceptual → physical mapping** describing how each conceptual entity/relationship maps to ArangoDB collections:
@@ -67,10 +159,10 @@ The system must produce a **conceptual → physical mapping** describing how eac
 | Mapping Style | Entity/Relationship | Description |
 |---|---|---|
 | `COLLECTION` | Entity | One document collection per entity type |
-| `LABEL` | Entity | Shared collection filtered by `typeField == typeValue` |
+| `LABEL` | Entity | Shared collection filtered by `typeField == typeValue`; by the field's first label when it holds a list of labels (below) |
 | `LABELS` | Entity | Shared collection whose `labelsField` holds a list of labels; matches when `labelValue` (default: the entity key) is one of them (`labelValue IN doc[labelsField]`), so a node with several labels matches each. Opt-in via `entityStrategy: "labels"`. |
 | `DEDICATED_COLLECTION` | Relationship | One edge collection per relationship type |
-| `GENERIC_WITH_TYPE` | Relationship | Shared edge collection filtered by `typeField == typeValue` |
+| `GENERIC_WITH_TYPE` | Relationship | Shared edge collection filtered by `typeField == typeValue`; by the field's first label when it holds a list (below) |
 | `FOREIGN_KEY` | Relationship | Relationship carried by a scalar attribute on the source document that references a target document's key (SQL-style, never enforced by ArangoDB); compiled as a keyed document lookup, not an edge traversal. |
 | `JOIN_TABLE` | Relationship | Relationship reified as a document collection linking two entities (SQL-style junction table), optionally carrying its own properties; compiled as a two-hop traversal for a conceptually one-hop relationship. |
 
@@ -88,7 +180,25 @@ mapping's `aliases` list and copied into the transpiler-facing blocks of the
 `cypher` export and `build_cypher_resolution_index`, so a query author who
 writes the real data value resolves the entity without downstream
 normalization heuristics (see
-`docs/cypher-vocabulary-fidelity-bug-report.md` issue #1).
+`docs/cypher-vocabulary-fidelity-bug-report.md` issue #1). This holds on every analysis path, whoever named the entity: an LLM-named
+`LABEL` or `LABELS` mapping gets the alias too, kept alongside any aliases the model gave.
+
+**A type field that holds a list of labels.** Some databases store a node's type as a
+list (`labels: ["Device"]`, `labels: ["Device", "Managed"]`). A list never equals a
+text, so `typeField == typeValue` matches none of those documents. When any document of
+the collection holds a list in the type field, each `LABEL` or `GENERIC_WITH_TYPE`
+mapping on that field must also carry `labelsField`, equal to its `typeField`, on every
+analysis path, whoever wrote the mapping. A document then belongs to the mapping when
+the first label of its list, or the text itself, equals `typeValue`. The first label is
+the document's identity in every other count (§3.4), so each document belongs to one
+entity. The AQL ASA generates (`aql_entity_match`, `aql_relationship_traversal`,
+`aql_class_extent`) and `metadata.statistics` both match this way. The snapshot names
+such fields in `list_type_fields`, checked over the whole collection rather than the
+sample, and writes the key only when there is one, so a database whose type fields hold
+text keeps its snapshot, fingerprint, mappings and queries. `labelsField` on a `LABEL`
+entity is arango-query-core's marker and arango-cypher-py reads it; there a node matches
+each label it lists, as Cypher requires. A `labelsField` that names another field (extra
+labels beside a text type field) does not change the type test.
 
 **`LABELS` style (opt-in) — _shipped_ (0.18.0).** `analysisOptions.entityStrategy:
 "labels"` (Python `entity_strategy="labels"`) behaves as `auto`, except that a
@@ -98,8 +208,8 @@ one label, maps each primary label to `{"style": "LABELS", "collectionName",
 one label stays `LABEL`. `LABELS` is an ordinary label; arango-query-core's
 `MULTI_LABEL` is a parent type over the same storage, and the two share one field set
 (`labelsField` + `labelValue`, #36). The conceptual output is the same as under `auto`,
-and `auto` keeps emitting `LABEL`. Like `collection`, the strategy governs baseline
-inference (no LLM, or LLM fallback). `metadata.statistics` counts each `LABELS` (and
+and `auto` keeps emitting `LABEL`. The strategy governs baseline inference (no LLM, or
+LLM fallback); unlike `collection`, it does not bypass a configured LLM. `metadata.statistics` counts each `LABELS` (and
 `MULTI_LABEL`) entity by its own label, a `UNION` supertype as the sum of its members,
 and a relationship endpoint that lists several labels as the sum over them; the SPARQL vocabulary export, the Cypher resolution index and the OWL
 export (`phys:labelsField`, `phys:labelValue`) carry both fields. The shape is shared
@@ -108,16 +218,16 @@ with arango-query-core and arango-gql-gateway. Not yet covered: taxonomy discove
 (`infer_baseline_from_snapshot(multi_label=True)`), `mapping.py` (`aql_entity_match`),
 `statistics.py`, `exports.py::_ENTITY_RESOLUTION_KEYS`, `owl_export.py`.
 
-**Implementation**: `PhysicalMapping` dataclass in `mapping.py`, with `aql_entity_match()` and `aql_relationship_traversal()` helper methods that produce injection-safe AQL fragments; alias derivation in `baseline.py` (LABEL branch of `infer_baseline_from_snapshot`), export propagation via `exports.py::_ENTITY_RESOLUTION_KEYS`.
+**Implementation**: `PhysicalMapping` dataclass in `mapping.py`, with `aql_entity_match()` and `aql_relationship_traversal()` helper methods that produce injection-safe AQL fragments; alias derivation in `baseline.py` (`add_label_alias`, used by `infer_baseline_from_snapshot` and by the `_apply_label_aliases` pass that every analysis path runs, `enrichment.py`), export propagation via `exports.py::_ENTITY_RESOLUTION_KEYS`.
 
 #### **3.4. Hybrid Pattern Detection**
 
 The system must automatically detect and classify physical schema patterns:
 
-- **PG (Property Graph):** Distinct vertex collections, no discriminator fields → `COLLECTION` / `DEDICATED_COLLECTION` mapping.
-- **LPG (Labeled Property Graph):** Generic node/edge collections with discriminator fields (`type`, `_type`, `entityType`, `@type`, `entity_type`, `kind`, `category`, `label`; edges: `relation`, `relType`, `relationship`, `predicate`, `type`) → `LABEL` / `GENERIC_WITH_TYPE` mapping.
+- **PG (Property Graph):** Distinct vertex collections, no discriminator fields → `COLLECTION` / `DEDICATED_COLLECTION` mapping. An edge collection whose type field holds one value, different from the collection name, is mapped as `GENERIC_WITH_TYPE`.
+- **LPG (Labeled Property Graph):** Generic node/edge collections with discriminator fields (`type`, `_type`, `entityType`, `@type`, `entity_type`, `kind`, `category`, `label`; edges: `relation`, `relType`, `relationship`, `predicate`, `type`) → `LABEL` / `GENERIC_WITH_TYPE` mapping. The name `labels`, and names carrying a type-like token such as `rel_kind`, `etype` or `node_class`, are candidates too.
 
-**Type-detection ownership (2026-09-14, CDF unified-architecture paper Q-5).** This analyzer is the single owner of LPG type detection for the portfolio; `arango-ontoextract` and `arango-cypher-py` consume the `LABEL` / `GENERIC_WITH_TYPE` entries in CSI rather than re-detecting. Two tiers of candidate names: **tier-1** names (`type`, `_type`, `entityType`, `@type`, `entity_type`; edges `type`, `relation`, `relationship`, `relType`, `predicate`) are unambiguous and are accepted on coverage alone (≥ 2 observed values, broadly present), regardless of the distinct-count acceptance bound; **tier-2** names (`label`, `category`, `kind`, …) may hold a display value and must pass the full distribution gate. Edges carrying endpoint types directly (`_fromType` / `_toType` and variants) resolve per-relation domain/range without `DOCUMENT()` lookups.
+**Type-detection ownership (2026-09-14, CDF unified-architecture paper Q-5).** This analyzer is the single owner of LPG type detection for the portfolio; `arango-ontoextract` and `arango-cypher-py` consume the `LABEL` / `GENERIC_WITH_TYPE` entries in CSI rather than re-detecting. Two tiers of candidate names: **tier-1** names (`type`, `_type`, `entityType`, `@type`, `entity_type`; edges `type`, `relation`, `relationship`, `relType`, `predicate`) are unambiguous and are accepted on coverage (≥ 2 observed values, broadly present), provided every sampled value looks like a label (letters, digits, `_` and `-`, no spaces), regardless of the distinct-count acceptance bound; **tier-2** names (`label`, `category`, `kind`, …) may hold a display value and must pass the full distribution gate. Edges carrying endpoint types directly (`_fromType` / `_toType` and variants) resolve per-relation domain/range without `DOCUMENT()` lookups.
 
 **Endpoint mirrors are not relation types** (0.14.1). On an edge collection, a candidate
 field whose observed values are, by at least 90% of their mass
@@ -148,7 +258,7 @@ transparent** (see `docs/cypher-vocabulary-fidelity-bug-report.md` issue #2):
   (sync + async) / `snapshot_physical_schema(sample_value_top_k=…)`; the
   discriminator acceptance bound (`MAX_TYPE_FIELD_DISTINCT_VALUES`) scales
   with the raised cap. The bound governs **tier-2** discriminator names only; tier-1
-  names are accepted on coverage alone (see §3.7 type-detection ownership), so a rich
+  names are accepted on coverage (see "Type-detection ownership" above), so a rich
   graph is mapped to its sampled top-K types with the rest reported in the caps rather
   than collapsed to one class. LLM-egress redaction masks the new snapshot keys the
   same way as their top-K counterparts.
@@ -165,6 +275,132 @@ returning unbounded classes. **Implementation**: `snapshot.py`
 (unquoted `distinct` object key) that had silently disabled discriminator
 detection against a live database._
 
+**Several record types in one collection (#92, #46).** The sample the analyzer reads a
+collection's types and fields from must not hinge on a few documents:
+
+- **The type field is looked for across many documents.** Candidate type fields come
+  from 1,000 documents (`TYPE_FIELD_PROBE_DOCS`), not one, chosen as "Which documents
+  are read" below says. A field is judged by its value in the first document that
+  holds it. A document without a type field no
+  longer hides the field from the whole collection: before, one such document stored
+  first made a Person/Company collection a single entity, with `type` listed as an
+  ordinary property.
+- **Fields are counted, not listed from 10 documents.** One counting pass over up to
+  `property_sample_limit` documents (default 10,000, `PROPERTY_SAMPLE_LIMIT`) records,
+  per type value, how many documents were read and how many hold each attribute
+  (`observed_fields.field_counts_by_type` / `sampled_by_type`; `field_counts` /
+  `sampled` for a collection without a type field). A type value that pass does not
+  reach is read on its own, up to 100 documents. Lists of scalars (§6.2) are judged in
+  the same pass.
+- **Every attribute found is reported**, however few documents hold it, and each
+  conceptual property the baseline writes from counts carries
+  `presence: {"count": n, "sampled": m}`. A consumer decides what a rare attribute
+  means; the analyzer does not drop it.
+- **Documents without a type are reported.** Documents whose chosen type field is
+  missing or null are in no entity; `metadata.untypedDocuments` lists them
+  (`collectionName`, `typeField`, `count`), from the whole-collection count the type
+  detection already makes, so they are visible rather than silently left out.
+- **The sample size is a setting:** `snapshot_physical_schema(property_sample_limit=…)`,
+  `analyze_physical_schema(property_sample_limit=…)` (sync and async), and
+  `analysisOptions.propertySampleLimit` (1 to 1,000,000) in the tool contract. A larger
+  sample costs a longer scan; the type detection's value counts already read the whole
+  collection.
+
+The new snapshot keys name fields and type values, so redaction masks them as it masks
+`observed_fields` (`maskFieldNames`, `maskFieldValues`), and the snapshot format moves
+to 3 so cached analyses recompute. With `nestedFieldDepth` > 0, nested paths are still
+read from 10 documents per collection or type value (chosen as "Which documents are
+read" below says); top-level attributes and their counts come from the counting pass. **Implementation**: `snapshot.py`
+(`_probe_type_field_sample`, `_count_attributes`), `baseline.py`
+(`_extract_properties`, `untyped_documents_from_snapshot`), `tool.py`
+(`propertySampleLimit`).
+
+**Which documents are read: a random sample where the server can take one — _shipped_.**
+Every sampled read above takes the first documents ArangoDB returns (`FOR d IN c LIMIT
+n`). That is storage order, roughly oldest first, not a sample: a collection whose
+documents changed shape over time is judged by its oldest ones, and a collection loaded
+one type value at a time is judged by whichever type was loaded first. Measured on a
+million documents loaded `Device`, then `Port`, then `Site`, the first 10,000 were all
+`Device`, and a `Device` attribute held by the newest 11% was seen 0 times. ArangoDB 4.0
+adds `COLLECTION_SAMPLE(collection, n, seed)`: `n` keys drawn uniformly at random from
+the whole collection, the same keys for the same documents and seed. The analyzer uses
+it where the server has it:
+
+- **Where it applies.** The reads this section and §3.2 describe: the type-field probe
+  (`TYPE_FIELD_PROBE_DOCS`), the counting pass (`property_sample_limit`) and the
+  allowed-values pass over the same documents, the nested-field read, the per-type-value
+  reads below, and the optional snapshot samples (`sample_limit_per_collection`), on
+  document and edge collections alike. Not here, and unchanged: type detection's value
+  counts and the per-relationship endpoint types (§3.4, §6.2) still read every document
+  or edge, because a missed type value or endpoint pair is a wrong schema, not a less
+  precise count. The opt-in probes (foreign-key overlap §6.2, key containment §6.3,
+  duplication fraction §6.2) keep their own bounded reads; moving them is a separate
+  change.
+- **One sample per collection.** The collection's keys are drawn once with the run's
+  seed, and every read takes a prefix of them: the probe the first 1,000, the counting
+  pass the first `property_sample_limit`, the nested read the first 10, or, in a
+  collection with a type field, 10 of each type value in the seeded MD5 order below. A
+  smaller draw with the same seed is a prefix of a larger one, so every read sees the same documents.
+- **Type values the sample under-represents.** A random sample holds each type value in
+  proportion to its size: 10,000 documents from that million held 11 `Site`s. A type
+  value with fewer than `PROPERTY_SAMPLE_PER_UNREACHED_TYPE` (100) documents in the
+  sample, and more in the collection than the sample holds, is read on its own: up to
+  100 of its documents, in the order of `MD5(seed + "/" + _key)`, so they too are a
+  repeatable random choice rather than the oldest. (A value with 50 documents of which
+  the sample held 5 is read whole.) That read replaces the sample's documents of that
+  value, so each value's counts come from one read. (A faster hash with the seed
+  first, `FNV64(seed + key)`, returned 100 consecutive keys in testing and is not
+  acceptable.) A label array is matched on its first label, as every other read
+  groups it: a type value is a first label, and a document whose first label is
+  another value belongs to that value's entity, so matching by membership would count
+  a `Device` that also carries `Port` as a `Port`.
+- **Where the server cannot.** On a server without the function (every 3.x release),
+  each read is the first documents, exactly as today, so a 3.x analysis is unchanged.
+  The analyzer finds out by asking: one `COLLECTION_SAMPLE` call at the start of the
+  snapshot; an unknown-function error (AQL 1540) means first documents for the whole
+  run. It does not read the version number, which a nightly or a backport would make
+  wrong. A sample that fails for one collection falls back to first documents for that
+  collection, with a warning.
+- **Repeatable.** The seed is fixed (`DEFAULT_SAMPLING_SEED`), so the same database
+  analyzed twice gives the same result, and a cached result stays the right answer.
+  Any insert or delete changes the keys and so may change the sample; the counts
+  fingerprint changes with it.
+- **Recorded.** `metadata.sampling` says what was done: `{"method": "random" | "first",
+  "seed": "…"}` (seed with `random` only), plus `fallbackReason` when random was asked
+  for and not available, and the collections that fell back on their own.
+  `metadata.serverVersion` records the ArangoDB version string, as provenance (§3.13.1);
+  it does not decide the method. The method and the seed are part of the analysis cache
+  key, so a random and a first-documents analysis of the same database never share a
+  cached result. Per-collection and per-type-value read counts (`sampled`,
+  `sampled_by_type`) are reported as today.
+- **Settings.** `analysisOptions.sampling`: `"auto"` (default; random where available)
+  or `"first"` (first documents, as before, on any server).
+  `analysisOptions.samplingSeed`: the seed, a string of decimal digits (an unsigned
+  64-bit integer, as the server requires); a different seed draws a different sample, to
+  check a result does not hinge on one draw. Both are declared in both request-schema
+  copies and mirrored on `snapshot_physical_schema` / `analyze_physical_schema` (sync
+  and async); the two `metadata` fields in both response-schema copies.
+- **Cost.** Measured on one server, one million documents: drawing 10,000 keys takes
+  about 70 ms and 100,000 about 120 ms; reading the 10,000 documents they name, about
+  240 ms, against 4 ms for the first 10,000. A per-type-value read takes about 4 ms with
+  an index on the type field and about 360 ms without. Sampling across a sharded
+  collection is not yet measured.
+
+**Edge collections sharing a relationship type (#53) — _shipped_.** Because
+`physicalMapping.relationships` is keyed by relationship type, two edge collections
+(generic or dedicated) producing the same type must not overwrite each other. The first
+edge collection by name keeps the plain type; each subsequent colliding one is qualified
+`<type>_VIA_<COLLECTION>` (then `_<n>`), matching foreign-key qualification
+(`fk_inference._qualified_name`), in both `conceptualSchema.relationships` and
+`physicalMapping.relationships` while keeping the stored `typeValue` unchanged so names
+do not depend on collection order. In CSI, `to_csi` refuses (`INVALID_REQUEST`) a
+`FOREIGN_KEY` relationship that matches several conceptual relationships of its type
+rather than guess which one receives `reference`, and `from_csi` refuses (`ValueError`)
+restoring a `reference` that would overwrite an existing relationship mapping of that
+type. **Implementation**: `baseline.py` (`infer_baseline_from_snapshot`),
+`fk_inference.py` (`_qualified_name`), `csi/__init__.py`
+(`_lift_attribute_references`, `_restore_attribute_references`).
+
 The automatic discriminator heuristic must be **overridable**: on a pure-PG schema
 (one collection per type) whose collections carry a plausible-looking but
 non-discriminating field (e.g. a high-cardinality `region` attribute), auto
@@ -172,10 +408,12 @@ detection can shatter each collection into value-classes. Callers must be able t
 pass `entity_strategy="collection"` to `analyze_physical_schema` (sync and async)
 to skip discriminator inference entirely and map one entity per document
 collection (`COLLECTION`) and one relationship per edge collection
-(`DEDICATED_COLLECTION`), deterministically and without LLM involvement. The
+(`DEDICATED_COLLECTION`), deterministically and without LLM involvement. This holds
+when an LLM provider is configured too: the model is not asked, the analysis takes the
+baseline path, and `metadata.warnings` says why. The
 default `entity_strategy="auto"` preserves the detection behavior above.
 
-**Implementation**: Baseline heuristic inference in `baseline.py` (`infer_baseline_from_snapshot()`); `entity_strategy` override in `analyzer.py` (`analyze_physical_schema`, threaded via `_prepare_analysis` to `infer_baseline_from_snapshot(collection_per_entity=…)`, which skips discriminator selection in its entity and relationship branches); cap sampling/reporting in `snapshot.py` (`_detect_type_fields_via_collect`) and `baseline.py` (`type_value_caps_from_snapshot`).
+**Implementation**: Baseline heuristic inference in `baseline.py` (`infer_baseline_from_snapshot()`); `entity_strategy` override in `analyzer.py` (`analyze_physical_schema`; `_prepare_analysis` skips the LLM for `collection` and threads the strategy to `infer_baseline_from_snapshot(collection_per_entity=…)`, which skips discriminator selection in its entity and relationship branches); cap sampling/reporting in `snapshot.py` (`_detect_type_fields_via_collect`) and `baseline.py` (`type_value_caps_from_snapshot`).
 
 #### **3.5. Agentic Semantic Enrichment (LLM)**
 
@@ -212,7 +450,7 @@ The system produces multiple output formats:
 |---|---|---|
 | Analysis JSON | `analyze` | Conceptual schema + physical mapping + metadata |
 | Physical Snapshot | `snapshot` | Deterministic physical schema introspection |
-| Export JSON | `export` | Stable JSON for transpiler consumption (currently Cypher) |
+| Export JSON | `export` | Stable JSON for transpiler consumption (targets `cypher` and `sparql`, §3.8) |
 | Markdown Docs | `docs` | Human-readable schema documentation |
 | OWL (Turtle and JSON-LD) | `owl` | Conceptual schema + physical mapping as OWL 2 ontology with `phys:` annotation properties |
 
@@ -221,8 +459,12 @@ The system produces multiple output formats:
 property name shared by several classes takes an `owl:unionOf` domain (repeated `rdfs:domain`
 would mean their intersection); `rdfs:range` is an `xsd:` type only when all those classes agree
 on an inferred type; `phys:attributeName` records the stored field when it differs from the IRI
-local name. Names that would collide with a class or relationship IRI, or with each other after
-sanitizing, are omitted rather than punned. Relationship (edge) properties are not yet exported.
+local name. A `FOREIGN_KEY` relationship also carries where it lives in the documents:
+`phys:tableName` / `phys:toTableName` for the referencing and referenced collections, and
+`phys:fromColumnOrder` / `phys:toColumnOrder` for the field lists as one JSON array each, in the
+same names and format relational-schema-analyzer uses. Names that would collide with a class or
+relationship IRI, or with each other after sanitizing, are omitted rather than punned.
+Relationship (edge) properties are not yet exported.
 
 **Implementation**: `docs.py`, `exports.py`, `owl_export.py` (`export_conceptual_model_as_owl_turtle`, `export_conceptual_model_as_jsonld`).
 
@@ -272,7 +514,7 @@ Three surfaces:
 
 1. **Tool mode** (default): `arangodb-schema-analyzer [--request FILE] [--pretty] [--out FILE] [-v]` — stdin/stdout JSON using the v1 contract.
 2. **Convenience subcommands**: `snapshot | analyze | docs | owl` with `--url --database --user --password|--password-env-var --out --pretty -v`; `analyze`/`docs`/`owl` add `--provider --model --api-key-env-var`; `analyze --prior-run FILE` (→ `input.previousAnalysis`, §3.8) and `analyze --declared-references FILE` (→ `analysisOptions.declaredReferences`, §6.2); `owl --format turtle|jsonld`. These build v1 requests and call `run_tool`.
-3. **Eval mode**: `arangodb-schema-analyzer eval [--url --user --password --database] [--provider NAME] [--model NAME] [--domains LIST] [--sample-limit N] [--timeout-ms N] [--scale N] [--report FILE] [--baseline FILE] [--fail-on-regression] [--no-cleanup]` — run evaluation benchmarks.
+3. **Eval mode**: `arangodb-schema-analyzer eval [--url --user --password --database] [--provider NAME] [--model NAME] [--domains LIST] [--sample-limit N] [--timeout-ms N] [--scale N] [--report FILE] [--baseline FILE] [--fail-on-regression] [--ignore-health] [--no-cleanup]` — run evaluation benchmarks.
 
 **Implementation**: `cli.py`.
 
@@ -280,12 +522,12 @@ Three surfaces:
 
 The system includes a domain-based evaluation framework:
 
-- **Domain packs** (in `domains/`): ground-truth conceptual models for healthcare, financial fraud detection, insurance, intelligence, and network asset management.
+- **Domain packs** (in `schema_analyzer/domains/`): ground-truth conceptual models for healthcare, financial fraud detection, insurance, intelligence, and network asset management. They live inside the package so the wheel and sdist ship them: the harness and automatic domain detection (`domain_detect.py`, which supplies LLM prompt priors) both read them, and on an installed package a pack outside the package directory is invisible to both.
 - **Physical schema generator**: materializes multiple physical schema variants (PG + LPG) from each domain spec with seeded sample data.
 - **Scoring**: entity F1, relationship F1, domain/range F1, mapping style accuracy.
 - **Report comparison**: diff two eval reports to track quality regressions/improvements.
 
-**Implementation**: `eval/` package (`domain_loader.py`, `generator.py`, `runner.py`, `scoring.py`).
+**Implementation**: `eval/` package (`domain_loader.py`, `generator.py`, `runner.py`, `scoring.py`); packs and their location (`DOMAINS_DIR`) in `schema_analyzer/domains/`.
 
 #### **3.11. MCP Server (optional integration surface)**
 
@@ -316,7 +558,12 @@ The system includes a domain-based evaluation framework:
   generic `run`/`run_json` tools and the five typed per-operation tools above.
   Remote transports are gated by a bearer token (`SCHEMA_ANALYZER_MCP_TOKEN`;
   missing/invalid → `401 UNAUTHENTICATED`, constant-time compared) and inherit
-  the `run_tool` allowlist/cache-root trust boundary uniformly.
+  the `run_tool` allowlist/cache-root trust boundary uniformly. Without a token,
+  a remote transport starts only on a loopback address (`127.0.0.0/8`, `::1`,
+  or `localhost`), with a warning, for use on the same machine. Bound to any
+  other address (`0.0.0.0`, a LAN address, a hostname) it refuses to start, with
+  an error naming the variable: an open server there lets anyone who can reach
+  it drive the analyzer against arbitrary databases.
 
 **Reference:** AOE documents a full MCP surface for ontology library and extraction (`arango-ontoextract` PRD §6.10); this project scopes MCP to **schema reverse-engineering and mapping** only.
 
@@ -358,7 +605,7 @@ Inspired by **AOE** (`arango-ontoextract`): multi-signal confidence, structural 
 - Eval metrics remain the **regression gate** for releases (CI compares reports to baselines).
   _Shipped:_ the Integration workflow runs the deterministic no-LLM eval and fails on any gated
   quality-metric drop vs the committed `eval/baselines/ci_no_llm_baseline.json`
-  (`schema-analyzer eval --fail-on-regression`, backed by `eval.report_regressions`;
+  (`arangodb-schema-analyzer eval --fail-on-regression`, backed by `eval.report_regressions`;
   confidence deltas are advisory, not gated).
 - Any new composite score must document **inputs, formula, and failure modes** (e.g. empty relationship set).
 - Production metrics must not require sending full snapshots to third parties unless explicitly configured.
@@ -376,12 +623,14 @@ Inspired by **AOE** (`arango-ontoextract`): multi-signal confidence, structural 
 > are emitted via `metadata`. The 3.13.3 change-state contract, stats-only
 > refresh, and diff all shipped (change-state + refresh via
 > `schema_analyzer.incremental` / `analyze_incremental`; diff via
-> `diff_analyses`). Element-level provenance (3.13.2) shipped.
+> `diff_analyses`). Element-level provenance (3.13.2) shipped. Library +
+> contract version on the result: `provenance.producer_versions()`, stamped
+> by `_stamp_metadata` and the incremental `revalidated_copy`.
 
 | Element | Requirement |
 |---|---|
 | **Analysis run identity** | Each `analyze` produces a stable **run id** (UUID) and records **ISO-8601 timestamps** for start/end (or single `completed_at` if synchronous). |
-| **Physical schema linkage** | Persist **snapshot fingerprint** (existing SHA-256, §4.1) and **library + contract version** on the result object. |
+| **Physical schema linkage** | Persist **snapshot fingerprint** (existing SHA-256, §4.1) and **library + contract version** on the result object: `AnalysisResult.metadata.libraryVersion` / `contractVersion`, stamped on every path (fresh, LLM, cache hit, incremental refresh) with the versions of the run that returned the result, not the run that filled the cache. The tool response's `tooling` block repeats them. A result saved before the fields existed loads with both empty. |
 | **LLM lineage** | When LLM is used: `provider`, `model`, optional **`promptVersion`** / **system prompt hash** (no raw prompt in logs by default). |
 | **Reproducibility** | Cache hits remain keyed by fingerprint; run records distinguish “served from cache at time T” vs “fresh LLM at time T”. |
 
@@ -466,7 +715,15 @@ Full **edge-interval time travel** for every conceptual entity (AOE-style `creat
 
 #### **4.1. Caching**
 
-- Default cache is filesystem-based, keyed by physical schema fingerprint (SHA-256 of normalized snapshot).
+- Caching is off unless configured; the built-in cache is filesystem-based, keyed by physical schema fingerprint (SHA-256 of normalized snapshot).
+  The key also covers the LLM segment (provider, model, prompt version, effective system
+  prompt) when a model answers. It also covers every analysis option that changes the
+  result, when set away from its default: entity strategy, foreign-key detection and
+  sampling, declared references, taxonomy discovery and key containment, duplication
+  measurement (`measureDenormalization`), kept samples, gold reference, domain context,
+  and active redaction. A cached result is served only to a request that
+  would have produced it, and an analysis with default options keeps its key
+  (`analysis_cache_storage_key`, `AgenticSchemaAnalyzer._options_cache_segment`).
 - The cache interface (`get` / `set` / `invalidate`) is storage-agnostic; deployments MAY substitute alternate backends (collection-backed, Redis, object store, etc.). Any substitute MUST be tolerant to missing entries, corrupt documents, and stale cache-document schema versions.
 - When using a database-resident cache (e.g. an ArangoDB collection in the same database being analyzed), the cache collection MUST be excluded from shape-fingerprint computation (`fingerprint_physical_shape(db, exclude_collections={...})`) to prevent self-invalidation on its own writes.
 - Cache documents SHOULD carry a `cache_schema_version` field so loading code can refuse-and-discard documents whose shape it no longer understands.
@@ -486,7 +743,13 @@ Full **edge-interval time travel** for every conceptual entity (AOE-style `creat
 - API keys accepted via env vars (`passwordEnvVar`, `apiKeyEnvVar`) — preferred over inline secrets
 - Secrets are never logged or persisted by the library
 - AQL fragments use bind parameters exclusively — no string interpolation of collection names
-- **Trust boundary — LLM:** When a provider is configured, **physical schema snapshots** (and optional samples) may be transmitted to the vendor API. The PRD treats this as **customer-configured data egress**; documentation and the tool contract must make that explicit. Redaction modes are **shipped** via `analysisOptions.redaction`: `stripSamples` (drop sampled docs/edges), `maskFieldValues` (opaque data-value tokens, also in label co-occurrence), and `maskFieldNames` (opaque `redacted_field_N` field-name tokens **round-tripped** back to real names in the LLM output via `redaction.unmask_field_names`; system fields preserved). A fourth mode, **`screen_field_values`** (Python only, `RedactionOptions`), takes a caller function `(collection, field, sampled values) -> bool` asked once per field that has sampled values; a nested object or list is offered under its top-level field with every value inside it. The screen is also asked about each collection’s `_key`, with every key of it the samples show (documents’ own keys, and the key part of any sampled `_id`, `_from`, `_to` or other `<collection>/<key>` string). When it picks them, each such document gets a `<redacted-key>:N` token, numbered in the order first seen, as its `_key` and in place of every sample string that is exactly its id, keeping the collection prefix so the model still sees which documents connect. A bare key in an ordinary field is left to the screen’s per-field pick. A field it picks is masked as `maskFieldValues` masks every field (same tokens, including type-value keys, edge endpoints and label co-occurrence) and its values in sample documents become `<redacted>`, while every other value still reaches the model. A function cannot be expressed in a JSON request, so the mode is not reachable through the tool contract, CLI or MCP; When both are set, `maskFieldValues` tokens mask the value counts and the screen still withholds its fields and keys in sample documents (which `maskFieldValues` leaves as they are).
+- **Trust boundary — LLM:** When a provider is configured, **physical schema snapshots** (and optional samples) may be transmitted to the vendor API. The PRD treats this as **customer-configured data egress**; documentation and the tool contract must make that explicit. Redaction modes are **shipped** via `analysisOptions.redaction`: `stripSamples` (drop sampled docs/edges), `maskFieldValues` (opaque data-value tokens, also in label co-occurrence), and `maskFieldNames` (opaque `redacted_field_N` field-name tokens **round-tripped** back to real names in the LLM output via `redaction.unmask_field_names`; system fields preserved). A fourth mode, **`screen_field_values`** (Python only, `RedactionOptions`), takes a caller function `(collection, field, sampled values) -> bool` asked once per field that has sampled values; a nested object or list is offered under its top-level field with every value inside it. The screen is also asked about each collection’s `_key`, with every key of it the samples show (documents’ own keys, and the key part of any sampled `_id`, `_from`, `_to` or other `<collection>/<key>` string). When it picks them, each such document gets a `<redacted-key>:N` token, numbered in the order first seen, as its `_key` and in place of every sample string that is exactly its id, keeping the collection prefix so the model still sees which documents connect. A bare key in an ordinary field is left to the screen’s per-field pick. A field it picks is masked as `maskFieldValues` masks every field (same tokens, including type-value keys, edge endpoints and label co-occurrence) and its values in sample documents become `<redacted>`, while every other value still reaches the model. A function cannot be expressed in a JSON request, so the mode is not reachable through the tool contract, CLI or MCP. When both are set, `maskFieldValues` tokens mask the value counts and the screen still withholds its fields and keys in sample documents (which `maskFieldValues` leaves as they are).
+- **Values stated by a collection's rules:** A collection's validation rule and its computed values can state data values even when no document is sampled, for example an enum of allowed values. With `maskFieldValues` on, none of them may reach the provider:
+  - **Allowed values, constants, defaults and examples** in the rule get the same tokens as the value counts, so the model still sees which values match. A null stays, because it only says the field may be empty.
+  - **Patterns, numeric limits, titles, descriptions, the rule's error message and the expressions of computed values** become `<redacted>`.
+  - **Structure is kept:** field names, types, formats, sizes (such as `maxLength`), required fields and how the rule is put together. The code lists the keywords it keeps, so a keyword it does not know is withheld.
+  - **`screen_field_values`:** when the screen picks a field with sampled values, the rule and computed values of that whole collection are masked, because a rule can state a field's values away from its name (`$ref`, `if`/`then`). An allowed value that was not sampled becomes a plain `<redacted>`. Other collections are sent unchanged, and picking only `_key` does not mask the rule.
+  - Sampled documents keep their values under `maskFieldValues`; `stripSamples` removes them. `maskFieldNames` withholds the collection's properties, rules included. Nothing changes when values are not masked.
 - **Untrusted structured output:** Conceptual and mapping payloads may originate from an LLM. Downstream use (e.g. AQL helpers) assumes **validated** mapping shapes; stricter validation (allowlists for collection names and attribute keys from the snapshot) is encouraged where security goals exceed “best effort.”
 - **Filesystem cache:** Cached analysis may contain sensitive schema metadata; deployments should restrict cache directory permissions and disk encryption as appropriate.
 - **Operator-side hardening for hosted MCP/RPC surfaces:** Two opt-in environment variables let operators tighten the trust boundary without modifying the contract:
@@ -511,10 +774,13 @@ Tunable defaults are centralized in `defaults.py`:
 | `RETRY_BASE_DELAY` | 1.0s | Exponential backoff base |
 | `LLM_TEMPERATURE` | 0.0 | Sampling temperature for all providers |
 | `ANTHROPIC_MAX_TOKENS` | 4096 | Max tokens for Anthropic/OpenRouter |
-| `DEFAULT_TIMEOUT_MS` | 60000 | Analysis timeout |
+| `DEFAULT_TIMEOUT_MS` | 60000 | Time limit for each model call; retries and repairs each get the full limit, and database work is not limited |
 | `DEFAULT_REVIEW_THRESHOLD` | 0.6 | Confidence below this triggers `review_required` |
 | `DEFAULT_CACHE_TTL_SECONDS` | 86400 | Cache time-to-live |
 | `SAMPLE_VALUE_TOP_K` | 20 | Max distinct values per candidate type field |
+| `TYPE_FIELD_PROBE_DOCS` | 1000 | Documents read to find a collection's candidate type fields |
+| `PROPERTY_SAMPLE_LIMIT` | 10000 | Documents counted per collection for its attributes (§3.4) |
+| `DEFAULT_SAMPLING_SEED` | a fixed unsigned 64-bit integer | Seed for `COLLECTION_SAMPLE` and the per-type-value order (§3.4, "Which documents are read") |
 
 #### **4.6. Testing**
 
@@ -525,7 +791,7 @@ Tunable defaults are centralized in `defaults.py`:
 
 #### **4.7. Tool contract fidelity**
 
-Fields in `docs/tool-contract/v1/request.schema.json` **must either be implemented** in `tool.py` / `AgenticSchemaAnalyzer` **or be explicitly marked deferred** in this PRD and in schema descriptions. Implemented: **`connection.verifyTls`** (maps to python-arango `verify_override`), **`analysisOptions.maxRepairAttempts`**, **`llm.systemPrompt`**, **`llm.promptVersion`** (participates in LLM cache key with the effective system prompt), **`domainContext`** (caller-supplied domain priors → `AgenticSchemaAnalyzer.domain_context`), **`analysisOptions.entityStrategy`** (`auto` | `collection` | `labels`, validated by the request schema in `tool.py` → `analyze_physical_schema(entity_strategy=…)`; see §3.4/§3.8), **`analysisOptions.detectForeignKeys`** / **`analysisOptions.sampleForeignKeyOverlap`** (booleans → `AgenticSchemaAnalyzer.detect_foreign_keys` / `sample_fk_overlap`; see §3.8/§6.2), **`input.previousAnalysis`** (the pre-existing shared field, also required by `diff`, → `analyze_incremental`; the contract path to §3.13.5 fingerprint-continuity valid time; `--prior-run FILE` on the CLI), and redaction modes (`analysisOptions.redaction`). Drift between schema and code undermines agent workflows that rely on the contract — e.g. these two FK options were read by `tool.py` but absent from the schema, so with `additionalProperties: false` a request setting them was rejected at validation and the feature was unreachable through the contract until the schema declared them.
+Fields in `docs/tool-contract/v1/request.schema.json` **must either be implemented** in `tool.py` / `AgenticSchemaAnalyzer` **or be explicitly marked deferred** in this PRD and in schema descriptions. Implemented: **`connection.verifyTls`** (maps to python-arango `verify_override`), **`analysisOptions.maxRepairAttempts`**, **`llm.systemPrompt`**, **`llm.promptVersion`** (participates in LLM cache key with the effective system prompt), **`domainContext`** (caller-supplied domain priors → `AgenticSchemaAnalyzer.domain_context`), **`analysisOptions.entityStrategy`** (`auto` | `collection` | `labels`, validated by the request schema in `tool.py` → `analyze_physical_schema(entity_strategy=…)`; see §3.4/§3.8), **`analysisOptions.detectForeignKeys`** / **`analysisOptions.sampleForeignKeyOverlap`** (booleans → `AgenticSchemaAnalyzer.detect_foreign_keys` / `sample_fk_overlap`; see §3.8/§6.2), **`analysisOptions.discoverTaxonomy`** / **`analysisOptions.measureKeyContainment`** (booleans → `AgenticSchemaAnalyzer.discover_taxonomy` / `measure_key_containment`; see §6.3), **`analysisOptions.measureDenormalization`** (boolean → `AgenticSchemaAnalyzer.measure_denormalization`; see §6.2), **`input.previousAnalysis`** (the pre-existing shared field, also required by `diff`, → `analyze_incremental`; the contract path to §3.13.5 fingerprint-continuity valid time; `--prior-run FILE` on the CLI), redaction modes (`analysisOptions.redaction`), **`analysisOptions.graphScope`** (→ `graph_scope`), **`analysisOptions.sampling`** / **`samplingSeed`** / **`propertySampleLimit`** (§3.4), **`analysisOptions.allowedValueLimit`** (§3.2), **`analysisOptions.nestedFieldDepth`** (§6.2), **`analysisOptions.declaredReferences`** (verified and merged by `declared_references.py`), **`analysisOptions.goldReference`** (§3.12.3), the run settings (`timeoutMs`, `sampleLimitPerCollection`, `includeSamplesInSnapshot`, `useCache`, `cache`, `cacheTtlSeconds`, `reviewThreshold`), and every `outputOptions` field (`includeSnapshot`, `includeSnapshotFingerprint`, `exportTarget`, `owlFormat`, and the `csi*` options of the CSI paragraphs in §6). Deferred: **`input.snapshot`** (the schema accepts it, but no operation reads it, so a request that sends it gets the same result as one that does not). Drift between schema and code undermines agent workflows that rely on the contract — e.g. these two FK options were read by `tool.py` but absent from the schema, so with `additionalProperties: false` a request setting them was rejected at validation and the feature was unreachable through the contract until the schema declared them. The two taxonomy options had the same gap through 0.23.0.
 
 ---
 
@@ -533,7 +799,7 @@ Fields in `docs/tool-contract/v1/request.schema.json` **must either be implement
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│   CLI       │  Tool API (run_tool)  │  MCP stdio server  │
+│   CLI       │  Tool API (run_tool)  │     MCP server     │
 │  (cli.py)   │      (tool.py)        │   (mcp_server.py)  │
 ├──────────────────────────────────────────────────────────┤
 │                  AgenticSchemaAnalyzer                   │
@@ -554,12 +820,12 @@ Fields in `docs/tool-contract/v1/request.schema.json` **must either be implement
 │   ConceptualSchema │ PhysicalMapping │ Cache + Validation │
 │   (conceptual.py)  │  (mapping.py)   │ (cache, validation)│
 ├──────────────────────────────────────────────────────────┤
-│       Exports: docs / cypher / owl turtle                │
-│     (docs.py / exports.py / owl_export.py)               │
+│       Exports: docs / cypher / sparql / owl / csi        │
+│     (docs.py / exports.py / owl_export.py / csi/)        │
 └──────────────────────────────────────────────────────────┘
 ```
 
-The CLI, the in-process `run_tool` API, and the MCP stdio server are all
+The CLI, the in-process `run_tool` API, and the MCP server are all
 peers that funnel into the same `AgenticSchemaAnalyzer` and the same v1
 contract. Operator-side hardening (`SCHEMA_ANALYZER_ALLOWED_HOSTS`,
 `SCHEMA_ANALYZER_CACHE_ROOT`) applies uniformly to every entrypoint
@@ -597,10 +863,18 @@ naming to the **conceptual** layer by default (`to_csi(owl_naming=True)`): entit
 names become singular PascalCase, and property and relationship names lowerCamel.
 Physical collection/field names are never renamed; each renamed conceptual
 property records its stored realization at
-`arangoPhysicalMapping.entities.<E>.properties.<name>` (`field`, or `path` for a
-value inside a nested object), so a transpiler can
+`arangoPhysicalMapping.entities.<E>.properties.<name>`, or
+`arangoPhysicalMapping.relationships.<R>.properties.<name>` for a relationship
+property (`field`, or `path` for a value inside a nested object), so a transpiler can
 resolve conceptual → physical names. `validate_csi` enforces the naming contract
 unless `naming=False`, and `to_csi` accepts override maps for irregular singulars.
+When two different names would become one (entities `user` and `users` → `User`,
+properties `account_id` and `accountId` → `accountId`, likewise relationships and
+mapping-only keys), `to_csi` raises `INVALID_REQUEST` naming them and the options that
+resolve it (`entity_overrides` / `property_overrides`, or `owl_naming=False`; through
+the tool, `outputOptions.csiEntityOverrides` / `csiPropertyOverrides` /
+`csiOwlNaming`), rather than drop one. Override values must themselves be CC-12 names,
+and overrides cannot be combined with `owl_naming=False`.
 **Implementation**: `csi/naming.py` (`apply_owl_naming`), `csi/__init__.py`
 (`to_csi` / `validate_csi`).
 
@@ -653,9 +927,35 @@ a physical mapping nor a `reference` is not a mapping entry and gets no id. The 
 an absolute http(s) URI without query or fragment, and is the namespace of **one**
 published CSI document: the publisher gives each document its own, so no two documents
 share an id. Ids are minted from conceptual names only when missing; an id already present
-is never replaced. An id is stable across a `from_csi` round trip, and not across a fresh
-analysis that renames an entity or property; carrying ids forward across a rename is #52.
-There is no id registry. A relationship with no mapping entry getting an id is #53.
+is never replaced. An id is stable across a `from_csi` round trip. **Ids follow the
+physical location (#52):** given `previous` (`to_csi(previous=…)`, tool
+`outputOptions.csiPrevious`) published under the URI of this export, an entry at the same
+physical location keeps its id there, whatever it is now called. Locations: an entity's
+`relation` (`kind`, `schema`, `name`), else its `collectionName` with the `LABEL`
+(`typeField`/`typeValue`) or `LABELS` (`labelsField`/`labelValue`) discriminator; a
+relationship's `relation`, else its `edgeCollectionName` with `typeField`/`typeValue` for
+`GENERIC_WITH_TYPE`; a property's `path`, else `field`, else the stored attribute its key
+names (CSI 1.1: with neither, the key is the attribute name; OWL naming records `field`
+whenever it renames, so a new key without a `field` is a different attribute), or on a
+relational entry the column whose `property` names it (no such column, no match); a foreign-key
+`reference`'s `fromCollection`, `fromFields`, `toCollection`, `toKeyFields`, in order. An
+unmatched entry is minted, but never with an id `previous` used or another entry carries:
+it gets `<id>/<n>`, the smallest free `n >= 2` (a name is percent-encoded, so no
+name-built id contains that `/`; r2g's mirror must allocate the same way). Refused
+(`INVALID_REQUEST`), carrying nothing: two entries on either side sharing a location the
+other side has, an entry whose id differs from its location's old one, a `previous` with
+invalid ids, and a `previous` whose `provenance.source` differs: a different `kind` or
+`ref`, or a `kind` or `ref` stated on one side only. **Source continuity:** a publisher URI names
+one document's namespace, not a database; passing `previous` with this export's URI is
+the caller's attestation that it is the immediate predecessor publication. When both
+documents state `source.ref`, that is checked too. When neither does (the analyzer's
+default), a wrong `previous` published under the same URI cannot be detected from the
+documents. `source.fingerprint` is not used: it hashes the schema snapshot and changes
+with any schema change, so it names a state, not a source. A `previous` under another
+URI carries and reserves nothing (a deliberate publisher move). Only the immediately
+previous document is consulted: there is no id registry, so an id retired two
+publications back can be minted again. A relationship with no mapping entry getting an
+id is #53.
 `id` and `propertyIds` on a mapping entry, and `id` on a foreign-key `reference`, are
 reserved for mapping ids; `to_csi` refuses an analysis that uses them otherwise. **Alias:** with a
 publisher URI, `to_csi` also writes `physicalMapping`, equal to `arangoPhysicalMapping`,
@@ -676,74 +976,80 @@ r2g `export-csi`) emit these keys in their own repositories. **Implementation**:
 `_identity_issues`, `from_csi`), `csi/naming.py` (`propertyIds` follow renames),
 `tool.py` (`csiPublisherUri`).
 
-**Source-owner consent declarations (issue #70) — _implemented; release gated on the
-declaration owners' open decisions_.** contextual-data-fabric
-ADR-0008 lets a data-source owner withhold collections and attributes from the fabric with a
-versioned declaration (D1). For an ArangoDB source, `tables` lists collections, document and
-edge alike, and `columns` lists attributes under their collection, dotted for a nested
-attribute. This library publishes the declaration's JSON Schema, and contextual-data-fabric
-and r2g-arango pin byte-identical copies. _Shipped so far:_ the schema, the shared
-policy vectors, an internal policy, and collection withholding. The policy reads a declaration
-once, fingerprints its bytes, validates it, checks its `sourceId`, and answers which collections
-and attributes it offers. It matches names the way contextual-data-fabric admission does.
-Under a policy (internal `consent=` on the analysis methods), a withheld collection,
-document or edge, is dropped from the listing before anything touches it. That applies to
-full, incremental and stats-only analysis and the change fingerprints. Every query over an
-edge collection keeps only edges between offered collections, filtered in the database.
-Named graphs lose withheld collections, and `graphScope` is narrowed, never widened. A model
-guessing a withheld collection has the whole element removed, with a name-free warning.
-`metadata.consent` records the declaration's identity, which is part of the snapshot
-fingerprint and the cache key. A cached or prior result recorded under another declaration,
-none, or a malformed record, is never reused.
+**CSI column-to-property reference (issue #42 follow-up) — _shipped_ (0.23.0).** Additive on
+every CSI version; `csiVersion` is unchanged. A `columns[]` entry on an entity or
+relationship mapping may carry `property`: the key in the sibling `properties` that the
+column feeds, under its final conceptual name. `name` stays the physical SQL column, so
+a reader follows a renamed column (`cust_full_name` → `fullName`) without matching names.
+The reference needs no publisher; with one, the property's mapping id is
+`propertyIds[property]`, so a column carries no id of its own. OWL naming renames the
+reference together with the property key and its `propertyIds` entry; the column name,
+`sqlType` and every id are kept. One column per property: at most one column of a
+mapping may name a given property, because several columns feeding one property are a
+multi-source value, which this reference does not represent. A producer sets `property` only when the column alone feeds that one
+property, and omits it for a computed, multi-source or otherwise ambiguous value; it
+never infers the link from `field` equal to the column name. `to_csi` passes `property`
+through and never fills it in. `validate_csi` refuses, and `to_csi` raises
+`INVALID_REQUEST` for, a `property` naming no key in `properties` or one another column
+of the mapping already names. OWL naming that would give two properties of one entity
+the same name (`full_name`, `FullName` → `fullName`) is refused by the CC-12 name-clash
+rule above, before any rename reaches the mapping or its columns, so two columns are never
+pointed at one surviving property. This is the shared
+contract for RSA and r2g `export-csi`, which emit it in their own repositories and never
+infer it from names; r2g's schema copy follows a release. Confirmed by the maintainer on
+PR #81: the field is `property`, it names a key of the sibling `properties`, its identity
+is `propertyIds[property]` with no second id, and one column per property. The link from
+a column to an ontology-term IRI is a separate contract, not this field. **Implementation**: `csi/v1/csi.schema.json` (`RelationalColumn.property`),
+`csi/__init__.py` (`_relational_reference_issues`, `to_csi`, `validate_csi`),
+`csi/naming.py` (references follow renames; name collisions refused),
+`tests/test_csi_column_property.py`.
 
-Withheld attributes are removed **inside every query** that reads documents (`FOR
-consentDoc IN @@c ... LET d = <projection>`), so their values never leave ArangoDB. That
-covers discriminators, observed and nested fields, samples, edge queries, statistics, the
-FK overlap probe and declared references. Names travel only as bind variables. A withheld
-parent covers its descendants. `allow` mode keeps only the listed paths and the system
-attributes; an allowed nested path keeps its parents as objects holding only that path. A
-withheld path through a list of objects removes the whole list. Indexes, shard keys, smart
-attributes, validation rules, computed values and a graph's smart attribute lose withheld
-names. An edge collection counts only edges between offered collections. Before anything
-is sampled, `allow` mode refuses a collection whose attributes differ only in case, or
-whose allowed dotted path exists both literally and nested. The FK sampler and declared
-references refuse a withheld collection or attribute without querying, and without naming
-it. Errors are described by type only. Before a result is built, property mappings the
-declaration does not offer are removed (count-only warning), and a final check refuses
-any output that still names a withheld item.
+**Relationship type uniqueness (issue #53).** Each published CSI document must contain
+at most one conceptual relationship row for each relationship type.
 
-**Interfaces and provenance.** The tool contract and MCP take `analysisOptions.consent:
-{document, sourceId?}` on `snapshot` and `analyze`. The CLI takes `--consent FILE` and
-`--source-id`. Python takes `load_consent` and `consent=` on the analysis methods. The
-declaration is loaded and checked before the database is touched. The CSI records
-`provenance.consent: {sha256, revision, mode}`, which is additive with no `csiVersion` change.
-Under a declaration, tool errors keep their code, but only fixed consent refusals keep
-their message. Validation errors name only the failing location. Logs give the error type,
-with no traceback.
+During LLM analysis normalization, multiple rows sharing a relationship type are
+consolidated into one conceptual relationship. If their source or target endpoints
+disagree, the corresponding endpoint is represented as `Any`, following the existing
+baseline convention. The analysis records a warning identifying the original endpoint
+pairs and the information generalized.
 
-**Unicode name matching (provisional U8).** Declared names fold with Python's
-`casefold`, as contextual-data-fabric admission folds them. In AQL, `LOWER` and a fixed
-table of the 183 characters whose folding differs from lower-casing (`ß`, `ς`, ligatures)
-reproduce it exactly wherever the server lower-cases as Python does. Each analysis with
-attribute rules first compares the server's `LOWER` with Python's, block by block over
-every cased character. Names holding a character the server folds differently are never
-offered, and a count-only warning says so. If the check cannot run, the analysis is
-refused. Measured on one ArangoDB server: 70 characters from Unicode 14–16 (Vithkuqi,
-Garay, Latin Extended-D, …) differ from Python 3.14's Unicode 16; `ß`, `ς` and the
-ligatures do not. Exact parity with contextual-data-fabric additionally requires both to
-run Python with the same Unicode data. The shared vectors include `ß`, `ς` and ligature
-cases. **Open decisions for the owners:** U1–U13, T2.4 and T9.2 (tracked on issue #70).
-**Implementation**:
-`consent/v1/consent_v1.schema.json`, `consent/__init__.py` (`load_consent_schema_v1`,
-`load_consent`, `ConsentPolicy`), `docs/consent/v1/` (the published copy and
-`consent_policy_vectors.json`), `defaults.py` (`CONSENT_MAX_*`), `snapshot.py`
-(`consent_excluded_names`, `_Reads`, `_withhold_from_metadata`, `_withhold_from_graphs`,
-`_refuse_if_ambiguous`, `_offered_edge_count`), `consent/__init__.py` (`projection`,
-`ambiguity_rules`, `withhold_from_analysis`, `output_violations`), `statistics.py`,
-`fk_sampler.py`, `declared_references.py`,
-`incremental.py`, `analyzer.py` (`same_consent` at the cache read and the incremental
-prior), `reconcile.py` (`_remove_unknown_elements`), `tool.py` (`_request_consent`, consent-aware errors), `cli.py` (`--consent`),
-`csi/__init__.py` (`build_provenance`), `taxonomy.py`, `tool_contract_v1.py` (`withhold_values`).
+The same normalization applies when the analyzer reuses an analysis produced by an
+earlier release or uses it as the basis for incremental analysis. An analysis that
+cannot be normalized is not reused; the analyzer falls back to a fresh full analysis.
+Direct calls to `refresh_statistics` with an analysis that cannot be normalized raise
+`VALIDATION_ERROR`; the full-analysis fallback applies to the analyzer's incremental
+workflow.
+
+Physical relationship mappings and their underlying edge information remain preserved.
+
+Other relationship fields are consolidated by presence. When repeated rows supply
+matching `description` or `reference` values, the value is preserved. When only one row
+supplies a `description` or `reference`, that value is preserved in the merged
+relationship; a row that omits the field does not compete with it. When supplied values
+conflict, the merge is refused with `VALIDATION_ERROR`. Properties continue to merge by
+name, and conflicting definitions of one property are refused. This is analyzer-time
+normalization of an analysis; it is separate from, and does not relax, the strict CSI
+relationship-type uniqueness validation below.
+
+Direct CSI validation and export continue to reject duplicate relationship types. Older
+CSI documents remain readable, and previous documents remain subject to the existing
+identity carry-forward rules. **Implementation**: `conceptual.py:119`
+(`_merge_repeated_relationship_types`), `csi/__init__.py:788`
+(`_relationship_uniqueness_issues`), `csi/__init__.py:329` (`to_csi` refuses duplicate
+types), `csi/__init__.py:823` (`validate_csi`), `tests/test_relationship_type_merge.py:136`
+(agreeing description kept), `tests/test_relationship_type_merge.py:141` (conflicting
+descriptions refused), `tests/test_relationship_type_merge.py:155` (description or
+reference given by one row kept), `tests/test_relationship_type_merge.py:163` (properties
+merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
+`tests/test_relationship_uniqueness.py:101` (`to_csi`), `tests/test_relationship_uniqueness.py:142`
+(older documents readable), `conceptual.py:156-160` (disagreeing endpoints become
+`Any`), `conceptual.py:169-183` (warning in `metadata.warnings`),
+`tests/test_relationship_type_merge.py:78` and `:93` (endpoints generalized, warning),
+`analyzer.py:639-649` (cached analysis that cannot be merged is ignored),
+`analyzer.py:887-892` (incremental prior that cannot be merged is re-analyzed),
+`incremental.py:134` (`revalidated_copy` merges the prior), `incremental.py:179`
+(`refresh_statistics` uses it), `tests/test_relationship_type_merge.py:385`, `:397`,
+`:431`, `:448` and `:456` (cached reuse, incremental, `refresh_statistics` refusal).
 
 #### **6.1. Additional Mapping Styles**
 - `TRIPLE` — _Shipped in 0.7.0_ as an additive annotation
@@ -770,20 +1076,53 @@ prior), `reconcile.py` (`_remove_unknown_elements`), `tool.py` (`_request_consen
   the latter ranked one notch lower; uniqueness supplies the many-to-one direction, so
   a non-unique field is never a target, and composite unique constraints stay out of the
   single-column path. (Converged with `relational-schema-analyzer`, which targets PK or
-  UNIQUE the same way.) Value-containment sampling is
+  UNIQUE the same way.)
+  Name matching tries the exact collection name first. Only when no collection has it
+  does it accept one behind a known role or copy prefix (`dim`, `fact`, `stg`, `ref`,
+  `lkp`, `old`, `new`, `legacy`, `v1`, `v2`, …; camelCase too). It prefers the source's
+  own copy, then a `dim` / `ref` / `lkp` collection. A prefixed match scores 0.1 lower,
+  and its evidence names the prefix. A copy of a schema (`old` / `new`, `legacy`, `vN`,
+  `stg` / `raw` / `src`) refers within itself: when a collection in the source's own
+  copy holds the key, the other copies' collections are dropped. A key only another copy
+  holds keeps its link. (Ports of relational-schema-analyzer #79 / #81.)
+  Value-containment sampling is
   **off by default**; when enabled it delegates to `ArangoValueSampler`
-  (`schema_analyzer/fk_sampler.py`) — one bounded AQL containment probe per candidate
+  (`schema_analyzer/fk_sampler.py`) — one bounded AQL containment probe per candidate,
+  and a second that ignores case and surrounding spaces when the first is not conclusive,
   under a hard `FK_MAX_PROBES` budget, surfacing `metadata.foreignKeyStatus =
   "degraded"` with the count of unprobed candidates rather than truncating silently
   (the §3.4 transparency rule). Detection is deterministic, read-only, and
   LLM-independent; each confirmed reference is emitted as a `FOREIGN_KEY` mapping (§3.3).
-- RPT (RDF Topology) detection: `_triples` collections, `rdf:type` edges
+- **Declared references.** _Shipped in 0.15.0._ A caller can declare a reference carried
+  by a document attribute (`chunks.document_id` → `documents._key`) through
+  `analysisOptions.declaredReferences`, `AgenticSchemaAnalyzer(declared_references=...)`
+  or `analyze --declared-references FILE`. Each one is checked against the live database:
+  every non-null value must resolve in the target, compared strictly, with numeric ids
+  cast to match string keys. A declaration that does not hold, names a collection that is
+  not mapped as a whole-collection (`COLLECTION`) entity, or has no non-null values fails
+  the analysis with `INVALID_ARGUMENT`, and nothing is merged. An admitted one is written
+  as a `FOREIGN_KEY` relationship with `method: "declared"`, outranks an inferred
+  relationship for the same reference and keeps its name. Status is in
+  `metadata.declaredReferenceStatus`. **Implementation**: `declared_references.py`
+  (`apply_reference_overlay`).
+- **Secondary labels.** _Shipped in 0.15.0._ When nodes carry a list of labels, the labels
+  beside the first are classified. One on every node of a primary label is an alias and
+  joins the entity's `labels`. One on some nodes of exactly one primary is a subtype:
+  recorded in `partialLabels` and proposed as `rdfs:subClassOf`
+  (`method: "secondary_label"`). One on nodes of two or more primaries is recorded in
+  `facetLabels` and never proposed as a subtype. A label that is itself some node's
+  primary label is not proposed as a subtype. **Implementation**: `baseline.py`
+  (`_apply_secondary_labels`).
+- RPT (RDF Topology) detection: `_triples` collections, `rdf:type` edges — _Shipped in
+  0.7.0_ as `metadata.rdfTopology` and the additive `TRIPLE` annotation (§6.1,
+  `schema_analyzer/rdf_topology.py`).
 - GraphRAG template matching — _Shipped in 0.9.0_ as `metadata.graphRag`
   (`schema_analyzer/graphrag.py`): brand-agnostic detection of text chunks
   (embedding/vector fields) + extracted entities + similarity / mention edges +
   vector indexes, with a low/medium/high confidence and per-entry
   `graphRagRole`. Complements the Autograph product detector.
-- **Vertex-Centric Index (VCI) detection.** Identify VCI usage on edge
+- **Vertex-Centric Index (VCI) detection.** _Shipped in 0.7.0_; the measured
+  duplication fraction in 0.24.0. Identify VCI usage on edge
   collections and surface it as a first-class signal on the physical
   mapping (beyond today's per-index `vci=true` flag). Two complementary
   signals:
@@ -815,6 +1154,27 @@ prior), `reconcile.py` (`_remove_unknown_elements`), `tool.py` (`_request_consen
     underlying `DEDICATED_COLLECTION` / `GENERIC_WITH_TYPE` mapping
     so consumers (transpilers, planners) can choose the optimised
     traversal.
+
+    Detection is snapshot-only: a field qualifies when the edge and an
+    endpoint vertex collection both carry it. A shared name is not a
+    copy (`name`, `createdAt`), so the **duplication fraction** is
+    measured against the data, and only on request
+    (`analysisOptions.measureDenormalization`, off by default, for the
+    same cross-collection cost reason as foreign-key sampling). For each
+    duplicated field, endpoint vertex collection and side (`_from` /
+    `_to`), it reads up to 100 edges holding a non-null value and counts
+    those whose value equals the same field on the vertex they point to.
+    It reports `duplication: [{sourceCollection, endpoint, sampledEdges,
+    matchingEdges, duplicationFraction}]` on the `duplicatedFields`
+    entry. `duplicationFraction` is absent when no sampled edge held the
+    field. At most 64 probes run per analysis.
+    `metadata.vci.denormalizationStatus` carries the accounting and says
+    `degraded` when the budget ran out or a probe failed.
+    **Implementation:** `schema_analyzer/vci.py`
+    (`_denormalized_fields`, `measure_denormalization`);
+    `analyzer.py` (`_measure_denormalization`);
+    `tests/test_vci_duplication.py`,
+    `tests/integration/test_vci_duplication_live.py`.
 - **Sharding-pattern detection.** _Shipped in 0.5.0_ — see
   `schema_analyzer/sharding_profile.py` and CHANGELOG 0.5.0. Inspects
   `db.properties()`,
@@ -836,7 +1196,7 @@ prior), `reconcile.py` (`_remove_unknown_elements`), `tool.py` (`_request_consen
     construction). Report the disjoint shard key in addition to the
     smart attribute, and flag the graph as a tenancy boundary so
     multitenancy detection (below) can consume it.
-  - **`SatelliteGraph`** — vertex/edge collections with
+  - **`SatelliteGraph`** — every user collection has
     `replicationFactor == "satellite"` (or `isSatellite == true`),
     typically used for meta-graph / ontology / reference data that
     must be co-located with every shard. Report which collections are
@@ -919,7 +1279,7 @@ prior), `reconcile.py` (`_remove_unknown_elements`), `tool.py` (`_request_consen
     `{entity, collectionName, discriminatorValue}`.
   - `sharedProperties[]` — the property set common to all members.
   - `discriminator` — `{source: "field", field: "<name>"}` when a
-    matching field (default `repo`, configurable via
+    matching field (default `repo`, `source`, `stream` or `upstream`, configurable via
     `SHARD_FAMILY_DISCRIMINATOR_FIELDS`) exists on the member
     collections; `{source: "collection_prefix"}` otherwise.
 
@@ -937,7 +1297,7 @@ prior), `reconcile.py` (`_remove_unknown_elements`), `tool.py` (`_request_consen
   `SHARD_FAMILY_DISCRIMINATOR_FIELDS`) live in `defaults.py`.
 - **Nested-object fields (issue #33).** _Shipped._ Opt-in
   `analysisOptions.nestedFieldDepth` (1-5; default 0 keeps top-level-only sampling
-  and unchanged output) reads the same document sample whole and walks object-valued
+  and unchanged output) reads a small document sample whole (§3.4) and walks object-valued
   fields to that depth. The analyzer decides once, at analysis time, whether each
   dotted name is a value inside a nested object (mapped with `path`) or one literal
   attribute (mapped with `field`); a literal dotted name takes no index information,
@@ -950,7 +1310,7 @@ prior), `reconcile.py` (`_remove_unknown_elements`), `tool.py` (`_request_consen
   and are reported under `arraysSkipped`. The depth is part of the snapshot
   fingerprint, and nested names are masked by `redaction.maskFieldNames`.
   **Implementation**: `nested_fields.py`, `snapshot.py`
-  (`_detect_observed_fields_nested`), `baseline.py` (`_extract_properties`,
+  (`_add_nested_fields`), `baseline.py` (`_extract_properties`,
   `_build_property_mapping`), `enrichment.py` (`_apply_nested_fields`).
 - **List-valued attributes (contextual-data-fabric #220).** _Shipped._ The property
   sample records, per collection, the top-level attributes some sampled document holds
@@ -963,18 +1323,18 @@ prior), `reconcile.py` (`_remove_unknown_elements`), `tool.py` (`_request_consen
   are §6.2's `arraysSkipped`), an attribute a geo or vector index covers (one point,
   one embedding), and a value inside a nested object (`path`). A scalar in one document
   and a list in another is marked: a scalar reads as a one-element list. It is a
-  sample (10 documents per collection, or per type value): an attribute that holds a
-  list only outside the sample is not marked, and a reader then binds its arrays whole.
+  sample (the §3.4 counting pass, up to `PROPERTY_SAMPLE_LIMIT` documents per
+  collection): an attribute that holds a list only outside the sample is not marked, and a reader then binds its arrays whole.
   The OWL and JSON-LD exports write `phys:multiValued "true"` on the datatype property
   (one entity holding a list is enough), and the SPARQL export sets
   `datatypeProperties[].multiValued`. `list_fields` is masked by
   `redaction.maskFieldNames`. **Implementation**: `list_values.py`, `snapshot.py`
-  (`_ATTRIBUTES_AND_LISTS`), `enrichment.py` (`_apply_list_values`), `owl_export.py`,
+  (`_COUNT_ATTRIBUTES`), `enrichment.py` (`_apply_list_values`), `owl_export.py`,
   `exports.py`.
 
 #### **6.3. Richer OWL Support**
 - Class hierarchies (`rdfs:subClassOf`):
-  - **export** (Turtle + JSON-LD) — _Shipped in 0.7.0_ (`owl_export.py::_subclass_edges`, sourced from shard families).
+  - **export** (Turtle + JSON-LD) — _Shipped in 0.7.0_ (`owl_export.py::_subclass_edges`, sourced from shard families and `subClassOfProposals`).
   - **discovery** — _Shipped_ via `schema_analyzer/taxonomy.py`, delegated to the
     paradigm-neutral `conceptual-taxonomy` library (optional dependency; absent → no
     abstraction discovery, not failure). The adapter supplies the two ArangoDB-specific
@@ -985,9 +1345,14 @@ prior), `reconcile.py` (`_remove_unknown_elements`), `tool.py` (`_request_consen
     `physicalMapping` entry by design. Shard-family members are excluded so structural
     duplication is not mistaken for subsumption. Containment measurement is opt-in for
     the same cross-collection cost reason FK probing is (`metadata.taxonomyStatus`).
-- Property characteristics (`owl:functional`, `owl:inverseOf`)
-- Cardinality constraints
-- JSON-LD export format alongside Turtle
+    Both are off by default and reachable through the tool contract as
+    `analysisOptions.discoverTaxonomy` and `analysisOptions.measureKeyContainment`
+    (§4.7).
+- Property characteristics (`owl:FunctionalProperty`, `owl:InverseFunctionalProperty`,
+  `owl:inverseOf`) — _Shipped in 0.7.0_.
+- Cardinality constraints. Observed cardinality _shipped in 0.7.0_ as the
+  `phys:observedCardinality` annotation; `owl:cardinality` constraints remain future work.
+- JSON-LD export format alongside Turtle — _Shipped in 0.7.0_.
 - Integration with OWL reasoners for consistency checking
 
 #### **6.4. Transpiler Integration**
@@ -1101,7 +1466,7 @@ Deliberately **gated on a concrete SQL consumer** — not built speculatively.
   §3.13.3 change-state contract + stats-only refresh
   (`schema_analyzer.incremental`, `AgenticSchemaAnalyzer.analyze_incremental`).
 - Custom provider SDK support beyond OpenAI/Anthropic/OpenRouter
-- ~~**MCP packaging** — Standalone MCP server or module as in §3.11~~ _Shipped in 0.4.0_ as the `arangodb-schema-analyzer-mcp` stdio server (`[mcp]` extra; see §3.11).
+- ~~**MCP packaging** — Standalone MCP server or module as in §3.11~~ _Shipped in 0.3.0_ as the `arangodb-schema-analyzer-mcp` server (`[mcp]` extra; stdio first, SSE and streamable HTTP since 0.8.0; see §3.11).
 
 #### **6.6. Non-goals (decided out of scope)**
 
@@ -1137,10 +1502,10 @@ pending roadmap work**. Revisit only via an explicit scope change.
 - `anthropic ≥ 0.25.0` — Anthropic provider (`[anthropic]` extra)
 - OpenRouter — uses stdlib `urllib`; no extra SDK required (the `[openrouter]`
   extra exists only for feature discoverability)
-- `mcp ≥ 1.2.0` — MCP stdio server (`[mcp]` extra; enables
+- `mcp ≥ 1.2.0, < 2` — MCP server (`[mcp]` extra; enables
   `arangodb-schema-analyzer-mcp`)
 - `conceptual-taxonomy` — class-abstraction discovery (§6.3); when absent the
   taxonomy discovery pass is skipped (no failure), leaving OWL export unaffected
 
 #### Dev
-- `pytest`, `pytest-cov`, `ruff`, `mypy`
+- `pytest`, `pytest-cov`, `ruff`, `mypy`, `conceptual-taxonomy` (taxonomy tests), `rdflib` (parses the OWL export in tests)

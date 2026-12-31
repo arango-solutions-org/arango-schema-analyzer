@@ -2,7 +2,7 @@
 Business-domain detection from a physical schema snapshot.
 
 Extracts "signal tokens" (collection names, type values, field names, graph
-names) and scores them against the domain specs in ``domains/`` plus a small
+names) and scores them against the domain specs in ``schema_analyzer/domains/`` plus a small
 set of built-in keyword vocabularies for common domains that may not have a
 spec file.
 
@@ -15,14 +15,12 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
+from .domains import DOMAINS_DIR as _DOMAINS_DIR
 from .utils import split_domain_tokens
 
 logger = logging.getLogger(__name__)
-
-_DOMAINS_DIR = Path(__file__).resolve().parents[1] / "domains"
 
 # ── Built-in keyword vocabularies for domains without spec files ────────
 # Each maps a domain label to a set of lowercase keywords that, when found
@@ -252,7 +250,7 @@ def _score(signal_tokens: set[str], keywords: set[str]) -> tuple[float, list[str
 
 
 def _load_domain_specs() -> list[dict[str, Any]]:
-    """Load all domain.json files from the domains/ directory."""
+    """Load every bundled ``domain.json`` (``schema_analyzer/domains/``)."""
     specs: list[dict[str, Any]] = []
     if not _DOMAINS_DIR.exists():
         return specs
@@ -275,7 +273,7 @@ def detect_domain(snapshot: dict[str, Any], *, min_confidence: float = 0.15) -> 
     Detect the business domain of a database from its physical schema snapshot.
 
     Scores snapshot signals against:
-    1. Domain specs from the ``domains/`` directory (entity names, relationship
+    1. Domain specs from the bundled ``domains/`` package directory (entity names, relationship
        types, property names)
     2. Built-in keyword vocabularies for common domains without spec files
 

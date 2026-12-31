@@ -2,16 +2,13 @@ from __future__ import annotations
 
 import logging
 import os
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as pkg_version
+import re
 from typing import TYPE_CHECKING, Any, Literal
 
 from arango import ArangoClient
 
 if TYPE_CHECKING:
     from arango.database import StandardDatabase
-
-from urllib.parse import urlsplit
 
 from .analyzer import AgenticSchemaAnalyzer
 from .consent import REFUSALS, ConsentPolicy, default_source_id, load_consent
@@ -22,16 +19,18 @@ from .defaults import (
     DEFAULT_EXPORT_TARGET,
     DEFAULT_REVIEW_THRESHOLD,
     DEFAULT_TIMEOUT_MS,
-    FALLBACK_LIBRARY_VERSION,
 )
 from .diff import diff_analyses
 from .docs import generate_schema_docs
 from .errors import SchemaAnalyzerError
 from .exports import build_cypher_resolution_index, export_mapping
 from .owl_export import export_conceptual_model_as_jsonld, export_conceptual_model_as_owl_turtle
+from .provenance import library_version
 from .redaction import RedactionOptions
+from .sampling import Sampler
 from .snapshot import fingerprint_physical_schema, snapshot_physical_schema
 from .tool_contract_v1 import CONTRACT_VERSION, validate_request_v1, validate_response_v1
+from .utils import meta_get
 
 logger = logging.getLogger(__name__)
 
@@ -45,13 +44,6 @@ _CSI_OPTION_NAMES = {
     "property_overrides": "outputOptions.csiPropertyOverrides",
     "owl_naming": "outputOptions.csiOwlNaming=false",
 }
-
-
-def _library_version() -> str:
-    try:
-        return pkg_version("arangodb-schema-analyzer")
-    except PackageNotFoundError:
-        return FALLBACK_LIBRARY_VERSION
 
 
 def _env(name: str) -> str | None:
@@ -93,26 +85,43 @@ def _allowed_hosts() -> set[str] | None:
     return {item.strip().lower() for item in raw.split(",") if item.strip()}
 
 
+#: The only URL spelling the allowlist accepts. URL parsers disagree on the rest: for
+#: ``http://evil\@allowed`` the standard library reads host ``allowed``, while the HTTP client
+#: connects to ``evil``. So an unusual URL is refused, not interpreted.
+_PLAIN_URL_RE = re.compile(
+    r"https?://"
+    r"(?:[^\s\\/?#@]*@)?"  # user:password
+    r"(?P<host>[a-z0-9._-]+|\[[0-9a-f:.]+\])"
+    r"(?::(?P<port>[0-9]{1,5}))?"
+    r"(?:/[a-z0-9._~/-]*)?",
+    re.IGNORECASE | re.ASCII,
+)
+
+
 def _check_url_allowed(url: str) -> None:
+    """Refuse *url* unless every host it names is on the operator's allowlist, if there is one."""
     allowed = _allowed_hosts()
     if allowed is None:
         return
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    netloc = parts.netloc.lower()
-    if not host:
-        raise SchemaAnalyzerError(
-            "connection.url is missing a host component",
-            code="INVALID_ARGUMENT",
-        )
-    candidates = {host, netloc}
-    if parts.port is not None:
-        candidates.add(f"{host}:{parts.port}")
-    if not candidates & allowed:
-        raise SchemaAnalyzerError(
-            f"connection.url host {host!r} is not in the {ALLOWED_HOSTS_ENV_VAR} allowlist",
-            code="INVALID_ARGUMENT",
-        )
+    # ArangoClient takes several hosts separated by commas and may connect to any of them.
+    for part in url.split(","):
+        match = _PLAIN_URL_RE.fullmatch(part.lstrip(" "))
+        if match is None:
+            # The URL can hold a password, so the message does not quote it.
+            raise SchemaAnalyzerError(
+                f"connection.url must be http(s)://host[:port], or several separated by commas, "
+                f"when {ALLOWED_HOSTS_ENV_VAR} is set",
+                code="INVALID_ARGUMENT",
+            )
+        host = match["host"].lower()
+        candidates = {host, host.strip("[]")}
+        if match["port"]:
+            candidates |= {f"{name}:{int(match['port'])}" for name in candidates}
+        if not candidates & allowed:
+            raise SchemaAnalyzerError(
+                f"connection.url host {host!r} is not in the {ALLOWED_HOSTS_ENV_VAR} allowlist",
+                code="INVALID_ARGUMENT",
+            )
 
 
 def _connect_db(conn: dict[str, Any]) -> StandardDatabase:
@@ -144,8 +153,8 @@ def _tooling_block(
     if analysis and isinstance(analysis, dict):
         md = analysis.get("metadata") if isinstance(analysis.get("metadata"), dict) else {}
         if isinstance(md, dict):
-            tooling["usedBaseline"] = bool(md.get("used_baseline"))
-            tooling["repairAttempts"] = int(md.get("repair_attempts") or 0)
+            tooling["usedBaseline"] = bool(meta_get(md, "usedBaseline", "used_baseline"))
+            tooling["repairAttempts"] = int(meta_get(md, "repairAttempts", "repair_attempts") or 0)
             if md.get("runId"):
                 tooling["runId"] = md["runId"]
             if md.get("physicalSchemaFingerprint"):
@@ -157,7 +166,7 @@ def _tooling_block(
         tooling["snapshotVersion"] = int(raw_ver or 0) if str(raw_ver or "").isdigit() else raw_ver
         if include_snapshot_fingerprint:
             tooling["snapshotFingerprint"] = fingerprint_physical_schema(snapshot, include_samples=False)
-    tooling["libraryVersion"] = _library_version()
+    tooling["libraryVersion"] = library_version()
     return tooling
 
 
@@ -207,6 +216,15 @@ def _snapshot_kwargs(analysis_options: dict[str, Any], consent: ConsentPolicy | 
         "include_samples_in_snapshot": bool(analysis_options.get("includeSamplesInSnapshot") or False),
         "graph_scope": raw_graph_scope if isinstance(raw_graph_scope, str) and raw_graph_scope else None,
         "nested_field_depth": int(analysis_options.get("nestedFieldDepth") or 0),
+        # Documents counted per collection for its attributes (PRD §3.4); unset keeps
+        # the default, ``PROPERTY_SAMPLE_LIMIT``.
+        "property_sample_limit": analysis_options.get("propertySampleLimit"),
+        # Observed allowed values of text attributes (PRD §3.2, issue #93); unset is off.
+        "allowed_value_limit": analysis_options.get("allowedValueLimit"),
+        # Which documents the sampled reads take (PRD §3.4): random where the server
+        # has COLLECTION_SAMPLE unless "first"; the seed picks the sample.
+        "sampling": analysis_options.get("sampling") or "auto",
+        "sampling_seed": analysis_options.get("samplingSeed"),
     }
 
 
@@ -310,7 +328,11 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
                 domain_context=domain_context,
             )
 
-            snapshot = snapshot_physical_schema(db, **_snapshot_kwargs(analysis_options, consent))
+            # One sampler for the snapshot and the analysis, so metadata.sampling says
+            # why a random sample fell back and metadata.serverVersion names the server.
+            snapshot_kwargs = _snapshot_kwargs(analysis_options, consent)
+            sampler = Sampler(snapshot_kwargs.pop("sampling"), snapshot_kwargs.pop("sampling_seed"))
+            snapshot = snapshot_physical_schema(db, **snapshot_kwargs, _sampler=sampler)
 
             # Relational-pattern and taxonomy enrichment (PRD §6.2 / §6.3). Both default
             # off: candidate generation is snapshot-only, but the confirming probes are
@@ -319,6 +341,7 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
             analyzer.sample_fk_overlap = bool(analysis_options.get("sampleForeignKeyOverlap") or False)
             analyzer.discover_taxonomy = bool(analysis_options.get("discoverTaxonomy") or False)
             analyzer.measure_key_containment = bool(analysis_options.get("measureKeyContainment") or False)
+            analyzer.measure_denormalization = bool(analysis_options.get("measureDenormalization") or False)
             # Curator-declared attribute references (issue #27): verified against the live
             # database and merged; a declaration that does not hold fails the request with
             # INVALID_ARGUMENT (DeclaredReferenceError is a SchemaAnalyzerError).
@@ -343,6 +366,7 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
                 "_snapshot": snapshot,
                 # The same policy the snapshot was taken under (issue #70).
                 "consent": consent,
+                "_sampler": sampler,
             }
             if prior_run:
                 analysis = analyzer.analyze_incremental(db, prior=prior_run, **analyze_kwargs)
@@ -429,6 +453,8 @@ def run_tool(request: dict[str, Any]) -> dict[str, Any]:
                         entity_overrides=output_options.get("csiEntityOverrides"),
                         property_overrides=output_options.get("csiPropertyOverrides"),
                         option_names=_CSI_OPTION_NAMES,
+                        previous=output_options.get("csiPrevious"),
+                        previous_field="outputOptions.csiPrevious",
                     )
                 },
                 tooling=_tooling_block(analysis=analysis_in, snapshot=None),

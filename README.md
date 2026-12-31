@@ -16,38 +16,59 @@ source of truth in [`pyproject.toml`](pyproject.toml).
 
 ## Install
 
+From [PyPI](https://pypi.org/project/arangodb-schema-analyzer/) (Python 3.10 or later):
+
+```bash
+python -m pip install arangodb-schema-analyzer
+```
+
 From source (this repo):
 
 ```bash
 python -m pip install -e .
 ```
 
+The extras below work with either form: `"arangodb-schema-analyzer[openai]"` from PyPI, or
+`-e ".[openai]"` from source.
+
 Optional LLM provider extras:
 
 ```bash
-python -m pip install -e ".[openai]"
-python -m pip install -e ".[anthropic]"
-python -m pip install -e ".[openrouter]"
+python -m pip install "arangodb-schema-analyzer[openai]"
+python -m pip install "arangodb-schema-analyzer[anthropic]"
+python -m pip install "arangodb-schema-analyzer[openrouter]"
 ```
 
 OpenRouter actually requires no extra SDK (uses stdlib `urllib`); the `[openrouter]` extra exists as a documentation marker only and pulls in nothing.
 
+**Class-hierarchy discovery** — `discoverTaxonomy` needs the `[taxonomy]` extra
+(`conceptual-taxonomy`). Without it, discovery is skipped and
+`metadata.taxonomyStatus` says `unavailable`:
+
+```bash
+python -m pip install "arangodb-schema-analyzer[taxonomy]"
+```
+
 **MCP (Model Context Protocol)** — optional server wrapping the v1 JSON tool contract:
 
 ```bash
-python -m pip install -e ".[mcp]"
+python -m pip install "arangodb-schema-analyzer[mcp]"
 arangodb-schema-analyzer-mcp                                   # stdio (local IDE)
-arangodb-schema-analyzer-mcp --transport sse --host 0.0.0.0 --port 8000        # remote
-arangodb-schema-analyzer-mcp --transport streamable-http --port 8000           # remote
+arangodb-schema-analyzer-mcp --transport streamable-http --port 8000           # this machine only
+SCHEMA_ANALYZER_MCP_TOKEN=... \
+  arangodb-schema-analyzer-mcp --transport sse --host 0.0.0.0 --port 8000      # remote: token required
 ```
 
 Exposes both generic tools (`arangodb_schema_analyzer_run` / `_run_json`) and
-typed per-operation tools (`schema_analyzer_snapshot|analyze|export|docs|owl`).
+typed per-operation tools (`schema_analyzer_snapshot|analyze|export|docs|owl`). The other
+contract operations (`diff`, `resolve`, `csi`) go through the generic tools.
 
 **Remote transports are security-gated.** Set `SCHEMA_ANALYZER_MCP_TOKEN` and
 every HTTP request must send `Authorization: Bearer <token>` (constant-time
-checked; missing/invalid → `401 UNAUTHENTICATED`). If unset, the server still
-starts but logs a loud warning — never expose an unauthenticated remote server.
+checked; missing/invalid → `401 UNAUTHENTICATED`). Without a token the server
+starts only on a loopback address (`127.0.0.1`, the default, `::1` or `localhost`),
+with a loud warning; bound to any other address, such as `0.0.0.0`, it refuses to
+start.
 The `run_tool` trust boundary (`SCHEMA_ANALYZER_ALLOWED_HOSTS` /
 `SCHEMA_ANALYZER_CACHE_ROOT`) is enforced for every transport. Flags fall back
 to `SCHEMA_ANALYZER_MCP_TRANSPORT` / `_HOST` / `_PORT`.
@@ -55,7 +76,7 @@ to `SCHEMA_ANALYZER_MCP_TRANSPORT` / `_HOST` / `_PORT`.
 **Development extras** (pytest, ruff, mypy, etc.):
 
 ```bash
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[dev,mcp]"   # mcp: without it the MCP server's tests are skipped
 ```
 
 If you don't install a provider SDK (or you don't provide an API key), analysis degrades gracefully to deterministic baseline inference.
@@ -85,6 +106,13 @@ analysis = analyzer.analyze_physical_schema(
 
 print(analysis.metadata.confidence)
 ```
+
+Analysis is configurable per call (entity strategy, sample sizes, random sampling on
+ArangoDB 4.0, nested fields, allowed values) and per analyzer (foreign-key inference,
+taxonomy discovery, declared references, redaction). The
+[tool contract README](docs/tool-contract/v1/README.md#analysisoptions) lists every
+option the JSON contract accepts, with defaults and limits. In Python, most are
+`snake_case` keyword arguments of `analyze_physical_schema` or `AgenticSchemaAnalyzer`.
 
 ## Tool usage (CLI)
 
@@ -125,6 +153,13 @@ arangodb-schema-analyzer docs     --database mydb            # Markdown
 arangodb-schema-analyzer owl      --database mydb --format jsonld
 ```
 
+`analyze` also takes:
+
+- `--prior-run FILE` — a saved `analyze` result; runs incremental analysis against it, so
+  valid time carries back while the physical shape is unchanged
+- `--declared-references FILE` — references you declare (`chunks.document_id` →
+  `documents._key`), each verified against the database before it is merged
+
 Connection args fall back to `ARANGO_URL`/`ARANGO_DB`/`ARANGO_USER`/`ARANGO_PASS`
 env vars. Prefer `--password-env-var NAME` over inline `--password`.
 
@@ -163,20 +198,31 @@ arangodb-schema-analyzer analyze --database crm --consent consent.json    # also
     leave ArangoDB.
   - Edges into a withheld collection, and index, shard-key, validation-rule and graph
     metadata naming withheld items, are left out.
+  - An object holding a withheld attribute is still read with it removed (excluding
+    `address.street` keeps `address.city`), but it is never mapped, probed for foreign
+    keys or verified as a declared reference, and an edge's endpoint types are not
+    looked up through a type field holding one (`DOCUMENT()` returns the stored vertex
+    whole; the endpoints are resolved by collection name instead).
   - A final check refuses any output that still names something withheld.
   - Under consent, errors and logs give an error's type, not its text.
 - **Provenance:** `metadata.consent` and CSI `provenance.consent` record
   `{sha256, revision, mode}`. A cached or prior result is reused only under the same
   declaration.
-- **Name matching:** names match as Python's `casefold` matches them (so `straße`
-  matches `STRASSE`), the way contextual-data-fabric admission does. Inside the
-  database, ArangoDB's `LOWER` plus a fixed table reproduces it. Each analysis first
-  checks the server's `LOWER` against Python's; an attribute whose name holds a
-  character the server folds differently (one added in newer Unicode) is withheld,
-  with a warning that gives only the count.
+- **Name matching** (`docs/consent/v1/README.md`): names are compared as whole
+  dot-separated segments. In `exclude` mode a declared collection and a physical one
+  match when either name ends with the other (excluding `public.payroll` withholds
+  `payroll`); in `allow` mode a declared name must equal the collection or its last part.
+  Case folding is full Unicode case folding with the published table
+  `docs/consent/v1/case_folding.json` (so `straße` matches `STRASSE`), fixed to one
+  Unicode version (16.0.0, provisional until agreed) and never taken from the running
+  Python. Inside the database, ArangoDB's `LOWER` plus that table folds names; each
+  analysis first reads the server's `LOWER` over every block the table folds in, and an
+  attribute whose name holds a character the server folds differently is withheld, with
+  a warning that gives only the count.
 - **Downstream copies:** contextual-data-fabric and r2g-arango pin byte-identical
-  copies of `docs/consent/v1/consent_v1.schema.json` and `consent_policy_vectors.json`
-  from a release tag.
+  copies of `docs/consent/v1/consent_v1.schema.json`, `consent_policy_vectors.json` and
+  `case_folding.json` from a release tag. The qualified-name vector's change is
+  provisional until agreed with them.
 
 Several behaviours are provisional pending the declaration's owners (see the PRD).
 
@@ -205,7 +251,7 @@ computed over the `ok` runs only. When more than 5% of runs fell back or errored
 headline numbers are withheld (null, with `summary.withheld_reason`); pass
 `--ignore-health` to report them anyway.
 
-Options: `--url`, `--user`, `--password`, `--database`, `--domains`, `--sample-limit`, `--timeout-ms`, `--scale`, `--ignore-health`, `--no-cleanup`.
+Options: `--url`, `--user`, `--password`, `--database`, `--provider`, `--model`, `--domains`, `--sample-limit`, `--timeout-ms`, `--scale`, `--report`, `--baseline`, `--fail-on-regression` (exit 1 when a gated metric drops against `--baseline`; needs `--report`), `--ignore-health`, `--no-cleanup`, `-v`.
 
 Domains included: `healthcare`, `financial_fraud_detection`, `insurance`, `intelligence`, `network_asset_management`.
 
@@ -230,14 +276,17 @@ Exports (see `schema_analyzer/__init__.py`):
 - `compute_gold_comparison(conceptual, reference)` — precision/recall/F1 of the
   conceptual schema vs a supplied gold reference (also via
   `AgenticSchemaAnalyzer(gold_reference=...)` / `analysisOptions.goldReference`)
-- `metric_snapshot` / `append_to_history` / `summarize_history` /
-  `record_metrics` — quality-metric history (trend lines across analysis runs)
+- `metric_snapshot` / `append_to_history` / `load_history` / `save_history` /
+  `summarize_history` / `record_metrics` — quality-metric history (trend lines across
+  analysis runs)
 - `load_consent(declaration, expected_source_id=...)` / `ConsentPolicy` /
   `ConsentError` / `default_source_id(database)`: source-owner consent (see above);
   pass the policy as `analyze_physical_schema(db, consent=...)`
 - `to_csi(analysis)` / `from_csi(doc)` — Conceptual Schema Interchange (CSI) v1,
   a direction-agnostic document (also via the `csi` tool operation) for
-  interop with forward relational→graph tools
+  interop with forward relational→graph tools. `CSI_VERSION` is the base version, `"1"`;
+  a document declares `"1.1"` or `"1.2"` only when it uses nested paths or list-valued
+  attributes
 - `register_provider(name, ...)` — register custom LLM providers
 - `list_providers()` — list registered LLM provider names
 - `run_tool(request_dict)` — programmatic entrypoint to the v1 tool contract
@@ -262,11 +311,51 @@ Exports (see `schema_analyzer/__init__.py`):
   `screen_field_values` (Python only) masks just the fields a caller's
   `(collection, field, values) -> bool` function picks, e.g. personal data,
   including document keys (`_key`, tokenized wherever the document is referenced)
+- `infer_foreign_keys(collections, ...)` with `CollectionShape`, `InferenceOptions`,
+  `InferredForeignKey` and `ArangoValueSampler` — the foreign-key inference behind
+  `detectForeignKeys`, callable on its own
+- `apply_reference_overlay(data, overlay, containment=aql_containment(db))` with
+  `parse_overlay`, `DeclaredReference` and `DeclaredReferenceError` — verify declared
+  references and merge them into an analysis
+- `discover_abstractions_for_analysis` / `merge_taxonomy_into_analysis` — class-hierarchy
+  proposals (needs the `[taxonomy]` extra)
+- `detect_arango_products(snapshot)` → `ArangoProductReport` (with `AutographProject`) —
+  recognises first-party Arango product collections in a snapshot
 
 ## Recent additions
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full history. Highlights since 0.3.0:
 
+- **0.26.2** — security fixes: `SCHEMA_ANALYZER_ALLOWED_HOSTS` checks every host in a URL,
+  `maskFieldValues` masks every type name, and error messages no longer repeat passwords or
+  API keys. The CSI export now writes relationship property names in lowerCamel.
+- **0.26.1** — privacy fixes: `maskFieldValues` now also masks the values a collection's
+  validation rule and computed values state, and `maskFieldNames` no longer lets real
+  names through indexes, shard keys or nested sample keys.
+- **0.26.0** — the MCP server **refuses to serve off loopback without
+  `SCHEMA_ANALYZER_MCP_TOKEN`**; type fields holding a list of labels are matched by their
+  first label, where such entities used to count 0.
+- **0.25.0** — on ArangoDB 4.0, analysis reads a **seeded random sample** of each
+  collection instead of its first documents (`analysisOptions.sampling` / `samplingSeed`,
+  reported in `metadata.sampling`). Nothing changes on 3.x.
+- **0.24.0** — every result records `metadata.libraryVersion` and `contractVersion`;
+  opt-in `measureDenormalization` measures how much a denormalized edge field is really
+  copied; labels an LLM renames keep the raw value as an alias.
+- **0.23.0** — **property types come from the sampled values** instead of always
+  `string`; opt-in `allowedValueLimit` reports a text property's observed values; CSI
+  mapping ids follow their physical location across publications; foreign-key inference
+  finds prefixed targets (`dim_customer`). 0.23.1 ships the domain packs in the package.
+- **0.22.0** — JSON-LD `@id`s are full IRIs, so the JSON-LD and Turtle exports name the
+  same resources.
+- **0.21.0** — CSI carries relational source details and publisher-minted **mapping ids**.
+- **0.20.0** — list-valued attributes are marked `multiValued` (CSI 1.2).
+- **0.19.0** — `RedactionOptions.screen_field_values` masks only the fields a caller picks.
+- **0.18.0** — opt-in **nested fields** (`nestedFieldDepth`, mapped with `path`, CSI 1.1)
+  and the opt-in `LABELS` entity style (`entityStrategy: "labels"`).
+- **0.16.0 / 0.17.0** — one singularizer shared with `relational-schema-analyzer`, backed
+  by a noun dictionary.
+- **0.15.0** — **declared references** (`declaredReferences`) and classification of
+  secondary labels.
 - **0.14.0** — **LPG type detection converged on the analyzer** (CDF unified-
   architecture paper Q-5): tier-1 type-field names (`type`, `_type`, `entityType`,
   `@type`, `entity_type`; edges `type`, `relation`, `relationship`, `relType`,
@@ -348,10 +437,16 @@ Selected parameters:
 | `DEFAULT_TIMEOUT_MS` | 60000 | Analysis timeout (ms) |
 | `DEFAULT_REVIEW_THRESHOLD` | 0.6 | Confidence threshold for `review_required` |
 | `DEFAULT_CACHE_TTL_SECONDS` | 86400 | Cache TTL (seconds) |
+| `PROPERTY_SAMPLE_LIMIT` | 10000 | Documents read per collection to count its attributes |
+| `SAMPLE_VALUE_TOP_K` | 20 | Distinct values kept per candidate type field |
 | `TENANT_SCOPE_ROOT_NAMES` | `("Tenant",)` | Entity names treated as tenant roots |
 | `TENANT_SCOPE_FIELD_REGEX` | `^tenant[_-]?(id&#124;key)$` | Denormalised tenant-reference field detector (regex pipe escaped as `&#124;` to avoid breaking the markdown table) |
 | `MIN_TENANT_FIELD_COVERAGE_FRACTION` | 0.5 | Threshold for `discriminator_field` multitenancy |
 | `MIN_SHARD_FAMILY_SIZE` | 2 | Min members for a shard-family group |
+
+The tenant-scope defaults can also be set with `SCHEMA_ANALYZER_TENANT_ROOT_NAMES`
+(comma-separated), `SCHEMA_ANALYZER_TENANT_FIELD_REGEX` and
+`SCHEMA_ANALYZER_TENANT_SCOPE_MAX_HOPS`.
 
 ## Notes
 

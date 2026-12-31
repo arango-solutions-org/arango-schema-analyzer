@@ -4,6 +4,8 @@ from typing import Any
 
 from .conceptual import ConceptualSchema
 from .defaults import UNRESOLVED_ENDPOINT
+from .field_types import UNKNOWN
+from .fk_inference import _qualified_name
 from .mapping import PhysicalMapping
 from .nested_fields import conflicted_names
 from .type_detection import (
@@ -85,6 +87,42 @@ def _type_value_caps(
         (relationship_caps if is_edge else entity_caps).append(cap)
 
     return entity_caps, relationship_caps
+
+
+def untyped_documents_from_snapshot(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    """Documents whose collection's chosen type field holds no value (PRD §3.4, #92).
+
+    Such documents belong to no ``LABEL`` entity or ``GENERIC_WITH_TYPE`` relationship,
+    so they are reported rather than silently left out: one record per collection,
+    ``{"collectionName", "typeField", "count"}``, from the collection count less the
+    type field's whole-collection count of documents with a value. Empty when every
+    document has a type, and for snapshots made before the count was recorded.
+    """
+    return _untyped_documents(snapshot, {})
+
+
+def _untyped_documents(snapshot: dict[str, Any], picked: dict[int, str | None]) -> list[dict[str, Any]]:
+    """:func:`untyped_documents_from_snapshot`, reusing type fields already picked."""
+    out: list[dict[str, Any]] = []
+    collections = snapshot.get("collections") or []
+    if not isinstance(collections, list):
+        return out
+    max_distinct = _snapshot_max_distinct(snapshot)
+    for col in collections:
+        if not isinstance(col, dict):
+            continue
+        if id(col) in picked:
+            type_field = picked[id(col)]
+        else:
+            type_field = _pick_best_type_field(col, is_edge=col.get("type") == "edge", max_distinct_values=max_distinct)
+        if not type_field:
+            continue
+        total = col.get("count")
+        present = (col.get("sample_field_present_counts") or {}).get(type_field)
+        if not isinstance(total, int) or not isinstance(present, int) or total <= present:
+            continue
+        out.append({"collectionName": col.get("name"), "typeField": type_field, "count": total - present})
+    return out
 
 
 def _resolve_endpoints(
@@ -200,6 +238,7 @@ def _extract_properties(
     """Extract property list from observed_fields in the snapshot."""
     observed = col.get("observed_fields") or {}
     fields: list[str] = []
+    counts, sampled = _field_counts(observed, type_value)
 
     if type_value and isinstance(observed.get("by_type"), dict):
         fields = observed["by_type"].get(type_value, [])
@@ -234,7 +273,11 @@ def _extract_properties(
     for f in fields:
         if not isinstance(f, str) or not f or f in conflicted:
             continue
-        prop: dict[str, Any] = {"name": f, "type": "string"}
+        # ``unknown`` until the sample's kinds say otherwise (PRD §3.2): a default must
+        # never look like an observation. ``apply_field_types`` writes the evidence.
+        prop: dict[str, Any] = {"name": f, "type": UNKNOWN}
+        if f in counts:
+            prop["presence"] = {"count": counts[f], "sampled": sampled}
         # An ArangoDB index field "a.b" means the nested attribute, never a literal
         # top-level "a.b", so a dotted literal name takes no index information.
         idx_info = index_lookup.get(f) if "." not in f else None
@@ -248,7 +291,7 @@ def _extract_properties(
         name = ".".join(path)
         if name in conflicted:
             continue
-        prop = {"name": name, "type": "string", "path": list(path)}
+        prop = {"name": name, "type": UNKNOWN, "path": list(path)}
         idx_info = index_lookup.get(name)
         if idx_info:
             prop["indexed"] = True
@@ -256,6 +299,36 @@ def _extract_properties(
                 prop["unique"] = True
         props.append(prop)
     return props
+
+
+def _field_counts(observed: dict[str, Any], type_value: str | None) -> tuple[dict[str, int], int]:
+    """How many sampled documents hold each attribute, and how many were sampled (§3.4).
+
+    Per type value when the entity is one; summed over every type value when a
+    discriminated collection is mapped whole (``collection_per_entity``). Empty for a
+    snapshot made before the counts were recorded: such properties carry no ``presence``.
+    """
+    by_type = observed.get("field_counts_by_type")
+    sampled_by_type = observed.get("sampled_by_type")
+    if isinstance(by_type, dict) and isinstance(sampled_by_type, dict):
+        keys = [type_value] if type_value else list(by_type)
+        counts: dict[str, int] = {}
+        sampled = 0
+        for key in keys:
+            bucket = by_type.get(key)
+            n = sampled_by_type.get(key)
+            if not isinstance(bucket, dict) or not isinstance(n, int):
+                continue
+            sampled += n
+            for name, c in bucket.items():
+                if isinstance(name, str) and isinstance(c, int):
+                    counts[name] = counts.get(name, 0) + c
+        return counts, sampled
+    flat = observed.get("field_counts")
+    total = observed.get("sampled")
+    if isinstance(flat, dict) and isinstance(total, int):
+        return {k: v for k, v in flat.items() if isinstance(k, str) and isinstance(v, int)}, total
+    return {}, 0
 
 
 def _nested_paths(observed: dict[str, Any], type_value: str | None) -> list[tuple[str, ...]]:
@@ -335,6 +408,64 @@ def _extract_indexes_for_mapping(col: dict[str, Any]) -> list[dict[str, Any]]:
     return result
 
 
+def add_label_alias(name: str, mapping: dict[str, Any]) -> bool:
+    """Keep a label's raw discriminator value as an alias when its entity name differs (PRD §3.3).
+
+    PascalCase collapses separators (``FIN_METRIC`` → ``FINMETRIC``), so the raw value —
+    the label a query author actually sees in the data — is kept in ``aliases``. Applies
+    to ``LABEL`` (``typeValue``) and ``LABELS`` (``labelValue``) mappings, whoever named
+    the entity, and merges into aliases already present. Returns whether it added one.
+    """
+    style = mapping.get("style")
+    raw = mapping.get("typeValue") if style == "LABEL" else mapping.get("labelValue") if style == "LABELS" else None
+    if not isinstance(raw, str) or not raw or raw == name:
+        return False
+    aliases = mapping.get("aliases")
+    current = [a for a in aliases if isinstance(a, str)] if isinstance(aliases, list) else []
+    if raw in current:
+        return False
+    mapping["aliases"] = [*current, raw]
+    return True
+
+
+def add_label_aliases(entities: dict[str, Any]) -> int:
+    """:func:`add_label_alias` over every entity mapping; returns how many aliases it added."""
+    return sum(
+        add_label_alias(name, mapping)
+        for name, mapping in entities.items()
+        if isinstance(name, str) and isinstance(mapping, dict)
+    )
+
+
+def mark_list_type_fields(physical_mapping: Any, snapshot: dict[str, Any]) -> None:
+    """Set ``labelsField`` to the type field on each mapping whose type field holds lists (PRD §3.3).
+
+    A ``LABEL`` entity or ``GENERIC_WITH_TYPE`` relationship is matched by
+    ``typeField == typeValue``, which a list never equals: the entity matched nothing
+    and was counted as 0. The marker makes readers match the first label instead. The
+    snapshot names the fields (``list_type_fields``); one made before it did still
+    shows a list where nodes carry several labels (``label_cooccurrence``).
+    """
+    if not isinstance(physical_mapping, dict):
+        return
+    lists: set[tuple[Any, str]] = set()
+    for col in snapshot.get("collections") or []:
+        if isinstance(col, dict):
+            fields = [*(col.get("list_type_fields") or []), *(col.get("label_cooccurrence") or {})]
+            lists.update((col.get("name"), f) for f in fields)
+    if not lists:
+        return
+    for section, style, collection_key in (
+        ("entities", "LABEL", "collectionName"),
+        ("relationships", "GENERIC_WITH_TYPE", "edgeCollectionName"),
+    ):
+        for mapping in (physical_mapping.get(section) or {}).values():
+            if not isinstance(mapping, dict) or mapping.get("style") != style:
+                continue
+            if (mapping.get(collection_key), mapping.get("typeField")) in lists:
+                mapping["labelsField"] = mapping["typeField"]
+
+
 def _add_indexes_and_properties(
     mapping: dict[str, Any], indexes: list[dict[str, Any]], props: list[dict[str, Any]]
 ) -> None:
@@ -402,7 +533,9 @@ def infer_baseline_from_snapshot(
     actually appears in the data. The returned dict also includes
     ``entityTypeCaps`` / ``relationshipTypeCaps`` (see
     :func:`type_value_caps_from_snapshot`) reporting discriminator values the
-    snapshot's top-K sampling dropped.
+    snapshot's top-K sampling dropped, and ``untypedDocuments`` (see
+    :func:`untyped_documents_from_snapshot`) the documents a chosen type field
+    leaves out of every entity and relationship.
     """
     cs = ConceptualSchema.empty()
     # Secondary labels found on only some nodes of a primary label (issue #28): subtype
@@ -492,11 +625,7 @@ def infer_baseline_from_snapshot(
                         # styles share one field set (#36).
                         "labelValue": raw,
                     }
-                # PascalCase collapses separators (FIN_METRIC → FINMETRIC),
-                # so the raw discriminator value — the label a Cypher author
-                # actually sees in the data — is kept as an accepted alias.
-                if raw != ent_name:
-                    ent_mapping["aliases"] = [raw]
+                add_label_alias(ent_name, ent_mapping)
                 _add_indexes_and_properties(ent_mapping, col_indexes, props)
                 pm.entities[ent_name] = ent_mapping
                 collection_to_entities.setdefault(collection_name, []).append(ent_name)
@@ -515,6 +644,7 @@ def infer_baseline_from_snapshot(
     # Also use graph definitions for PG endpoint resolution
     _enrich_endpoints_from_graphs(collections, snapshot, collection_to_entities)
 
+    edge_rels: list[tuple[str, dict[str, Any], dict[str, Any]]] = []  # (type, conceptual, mapping)
     for col in collections:
         if not isinstance(col, dict):
             continue
@@ -547,14 +677,6 @@ def infer_baseline_from_snapshot(
                     collection_to_entities=collection_to_entities,
                 )
                 props = _extract_properties(col, type_value=raw)
-                cs.relationships.append(
-                    {
-                        "type": rel_type,
-                        "fromEntity": from_ent,
-                        "toEntity": to_ent,
-                        "properties": _conceptual_properties(props),
-                    }
-                )
                 rel_mapping: dict[str, Any] = {
                     "style": "GENERIC_WITH_TYPE",
                     "edgeCollectionName": collection_name,
@@ -562,7 +684,18 @@ def infer_baseline_from_snapshot(
                     "typeValue": raw,
                 }
                 _add_indexes_and_properties(rel_mapping, edge_indexes, props)
-                pm.relationships[rel_type] = rel_mapping
+                edge_rels.append(
+                    (
+                        rel_type,
+                        {
+                            "type": rel_type,
+                            "fromEntity": from_ent,
+                            "toEntity": to_ent,
+                            "properties": _conceptual_properties(props),
+                        },
+                        rel_mapping,
+                    )
+                )
         else:
             if "PG_DEDICATED_EDGE" not in detected_patterns:
                 detected_patterns.append("PG_DEDICATED_EDGE")
@@ -574,22 +707,49 @@ def infer_baseline_from_snapshot(
                 collection_to_entities=collection_to_entities,
             )
             props = _extract_properties(col)
-            cs.relationships.append(
-                {
-                    "type": rel_type,
-                    "fromEntity": from_ent,
-                    "toEntity": to_ent,
-                    "properties": _conceptual_properties(props),
-                }
-            )
             rel_mapping = {"style": "DEDICATED_COLLECTION", "edgeCollectionName": collection_name}
             _add_indexes_and_properties(rel_mapping, edge_indexes, props)
-            pm.relationships[rel_type] = rel_mapping
+            edge_rels.append(
+                (
+                    rel_type,
+                    {
+                        "type": rel_type,
+                        "fromEntity": from_ent,
+                        "toEntity": to_ent,
+                        "properties": _conceptual_properties(props),
+                    },
+                    rel_mapping,
+                )
+            )
+
+    # The physical mapping is keyed by type, so two edge collections yielding one type
+    # would overwrite each other. The first edge collection by name keeps the plain type;
+    # the others are qualified as foreign keys are (``<type>_VIA_<COLLECTION>``), the
+    # conceptual type and the mapping key together, whatever order collections are listed in.
+    taken = {rel_type for rel_type, _, _ in edge_rels}
+    claimed: set[str] = set()
+    names: dict[int, str] = {}
+    for i in sorted(
+        range(len(edge_rels)),
+        key=lambda i: (str(edge_rels[i][2]["edgeCollectionName"]), str(edge_rels[i][2].get("typeValue", ""))),
+    ):
+        rel_type, _, rel_mapping = edge_rels[i]
+        if rel_type in claimed:
+            rel_type = _qualified_name(rel_type, str(rel_mapping["edgeCollectionName"]), taken)
+            taken.add(rel_type)
+        claimed.add(rel_type)
+        names[i] = rel_type
+    for i, (_, rel, rel_mapping) in enumerate(edge_rels):
+        rel["type"] = names[i]
+        cs.relationships.append(rel)
+        pm.relationships[names[i]] = rel_mapping
 
     entity_caps: list[dict[str, Any]] = []
     relationship_caps: list[dict[str, Any]] = []
+    untyped: list[dict[str, Any]] = []
     if not collection_per_entity:
         entity_caps, relationship_caps = _type_value_caps(snapshot, picked)
+        untyped = _untyped_documents(snapshot, picked)
 
     conceptual_json = cs.to_json()
     if label_subclass_proposals:
@@ -600,12 +760,15 @@ def infer_baseline_from_snapshot(
         proposals = [pr for pr in label_subclass_proposals if pr["subClass"] not in entity_names]
         if proposals:
             conceptual_json["subClassOfProposals"] = proposals
+    physical = pm.to_json()
+    mark_list_type_fields(physical, snapshot)
     return {
         "conceptualSchema": conceptual_json,
-        "physicalMapping": pm.to_json(),
+        "physicalMapping": physical,
         "detectedPatterns": detected_patterns,
         "entityTypeCaps": entity_caps,
         "relationshipTypeCaps": relationship_caps,
+        "untypedDocuments": untyped,
     }
 
 

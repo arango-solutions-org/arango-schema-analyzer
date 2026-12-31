@@ -56,6 +56,16 @@ class AnalysisMetadata(BaseModel):
     consent: dict[str, Any] | None = None
     cache_hit: bool = Field(default=False, alias="cacheHit")
     prompt_version: str | None = Field(default=None, alias="promptVersion")
+    # The library and tool-contract versions that produced this result (PRD §3.13.1),
+    # stamped on every path so a saved or cached result says what made it.
+    library_version: str | None = Field(default=None, alias="libraryVersion")
+    contract_version: str | None = Field(default=None, alias="contractVersion")
+    # Which documents the sampled reads took (PRD §3.4, "Which documents are read"):
+    # ``{"method": "random" | "first", "seed"?, "fallbackReason"?, "fallbackCollections"?}``,
+    # and the ArangoDB version string, as provenance (§3.13.1). Both describe the run
+    # that returned the result, so a cache hit is re-stamped.
+    sampling: dict[str, Any] | None = Field(default=None, alias="sampling")
+    server_version: str | None = Field(default=None, alias="serverVersion")
     detected_domain: str | None = Field(default=None, alias="detectedDomain")
     detected_domain_confidence: float | None = Field(default=None, alias="detectedDomainConfidence")
     # Populated by the post-LLM reconciliation step (issue #5) when the
@@ -70,6 +80,10 @@ class AnalysisMetadata(BaseModel):
     # Raise the cap via ``analyze_physical_schema(max_entity_types=...)``.
     entity_type_caps: list[dict[str, Any]] | None = Field(default=None, alias="entityTypeCaps")
     relationship_type_caps: list[dict[str, Any]] | None = Field(default=None, alias="relationshipTypeCaps")
+    # Documents whose collection's chosen type field holds no value, so they are in no
+    # entity or relationship (PRD §3.4, issue #92): ``{collectionName, typeField,
+    # count}`` per collection. ``None``/absent when every document has a type.
+    untyped_documents: list[dict[str, Any]] | None = Field(default=None, alias="untypedDocuments")
     # Populated by the per-relationship cost statistics pass (issue #3) when
     # a live DB handle is available. ``statistics_status`` reports the
     # computation outcome (``"ok"``, ``"partial"``, ``"skipped_no_db"``)

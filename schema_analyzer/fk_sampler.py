@@ -201,11 +201,13 @@ class ArangoValueSampler:
     def _offered(self, local: str, local_field: str, foreign: str, foreign_field: str) -> bool:
         consent = self._consent
         assert consent is not None
+        # A probe compares stored values whole, so a field that holds a withheld attribute
+        # (``address`` with ``address.street`` withheld) is never probed either.
         return (
             consent.allows_collection(local)
-            and consent.allows_attribute(local, local_field)
+            and not consent.serves_withheld(local, local_field)
             and consent.allows_collection(foreign)
-            and (foreign_field in _IDENTITY_FIELDS or consent.allows_attribute(foreign, foreign_field))
+            and (foreign_field in _IDENTITY_FIELDS or not consent.serves_withheld(foreign, foreign_field))
         )
 
     def status(self) -> dict[str, Any]:

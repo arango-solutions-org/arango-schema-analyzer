@@ -5,9 +5,9 @@ entry with a ``source`` tag so downstream auditors can tell where each element
 came from:
 
 * ``"llm"`` — produced by the LLM generate/validate/repair loop.
-* ``"baseline"`` — produced by deterministic inference, either because no LLM
-  was configured or because the reconciliation step backfilled a collection the
-  LLM omitted (those specific elements are baseline-derived even on an LLM run).
+* ``"baseline"`` — not produced by the LLM: deterministic inference when no LLM
+  was configured, a collection the reconciliation step backfilled, and what the
+  passes after the LLM add (foreign keys, declared references, abstract classes).
 * ``"human"`` — preserved verbatim if an element already carries
   ``source: "human"`` (e.g. a curated mapping fed back in for re-analysis).
 
@@ -25,7 +25,12 @@ long-lived entity keeps the timestamp of the run that first discovered it.
 
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _pkg_version
 from typing import Any
+
+from .defaults import FALLBACK_LIBRARY_VERSION
+from .tool_contract_v1 import CONTRACT_VERSION
 
 SOURCE_LLM = "llm"
 SOURCE_BASELINE = "baseline"
@@ -100,6 +105,17 @@ def annotate_provenance(data: dict[str, Any], *, used_baseline: bool) -> None:
             mapped = pm_rels.get(r["type"])
             inherited = mapped.get("source") if isinstance(mapped, dict) else None
             _tag(r, inherited if isinstance(inherited, str) else default_source)
+
+
+def annotate_enrichment_provenance(data: dict[str, Any]) -> None:
+    """Tag as ``baseline`` every element added since :func:`annotate_provenance` ran.
+
+    The passes after it leave no ``source``, or one outside the contract's three values
+    (``declared``); neither came from the model.
+    """
+    for _key, element in _iter_elements(data):
+        if element.get("source") not in (SOURCE_LLM, SOURCE_BASELINE, SOURCE_HUMAN):
+            element["source"] = SOURCE_BASELINE
 
 
 def _iter_elements(data: dict[str, Any]):
@@ -214,3 +230,21 @@ def prior_valid_from(metadata: Any) -> str | None:
             return frm
     completed = getattr(metadata, "analysis_completed_at", None)
     return completed if isinstance(completed, str) else None
+
+
+def library_version() -> str:
+    """The installed ``arangodb-schema-analyzer`` version (a fallback in a bare source checkout)."""
+    try:
+        return _pkg_version("arangodb-schema-analyzer")
+    except PackageNotFoundError:  # pragma: no cover - source checkout without install
+        return FALLBACK_LIBRARY_VERSION
+
+
+def producer_versions() -> dict[str, str]:
+    """The library and tool-contract versions that produced a result (PRD §3.13.1).
+
+    Returned as ``AnalysisMetadata`` field names so every stamping site
+    (fresh run, cache hit, incremental revalidation) can merge it into its
+    ``model_copy(update=...)`` and stay in step.
+    """
+    return {"library_version": library_version(), "contract_version": CONTRACT_VERSION}

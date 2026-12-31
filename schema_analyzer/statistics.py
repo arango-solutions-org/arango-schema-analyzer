@@ -38,7 +38,7 @@ from .defaults import (
     STATISTICS_SELECTIVITY_ROUND,
 )
 from .errors import SchemaAnalyzerError
-from .mapping import PhysicalMapping
+from .mapping import PhysicalMapping, type_value_ref
 from .snapshot import _NO_READS, _Reads, _reads_for, consent_excluded_names
 
 if TYPE_CHECKING:
@@ -186,7 +186,9 @@ def compute_statistics(
         if style == "GENERIC_WITH_TYPE":
             type_field = rel_mapping.get("typeField")
             type_value = rel_mapping.get("typeValue")
-            edge_count = _safe_filtered_count(db, col, type_field, type_value, edge_reads.get(col, _NO_READS))
+            edge_count = _safe_filtered_count(
+                db, col, type_field, type_value, rel_mapping, edge_reads.get(col, _NO_READS)
+            )
         else:
             edge_count = counts.get(col)
         if edge_count is None:
@@ -343,10 +345,11 @@ def _safe_filtered_count(
     collection: str,
     type_field: Any,
     type_value: Any,
+    mapping: dict[str, Any],
     reads: _Reads = _NO_READS,
 ) -> int | None:
     """COLLECT WITH COUNT where ``d[type_field] == type_value`` (a ``GENERIC_WITH_TYPE``
-    relationship's edges).
+    relationship's edges), by first label when *mapping* says the field holds lists.
 
     Returns ``None`` on any AQL failure or when ``type_field`` /
     ``type_value`` are missing — the caller treats that as "this subset
@@ -358,7 +361,7 @@ def _safe_filtered_count(
         return None
     return _safe_count(
         db,
-        reads.head("d") + "FILTER d[@field] == @val COLLECT WITH COUNT INTO c RETURN c",
+        reads.head("d") + f"FILTER {type_value_ref('d[@field]', mapping)} == @val COLLECT WITH COUNT INTO c RETURN c",
         {"@c": collection, "field": type_field, "val": type_value, **reads.binds},
         f"filtered COLLECT({collection}, {type_field}={type_value})",
         quiet=reads.consent is not None,

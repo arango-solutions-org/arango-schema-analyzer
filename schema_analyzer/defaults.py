@@ -283,7 +283,31 @@ GRAPHRAG_VECTOR_INDEX_TYPES: frozenset[str] = frozenset({"vector"})
 # v2: per-field distinct-value totals (``sample_field_distinct_counts``),
 # beyond-top-K overflow values (``sample_field_value_overflow``), and the
 # effective ``sample_value_top_k`` recorded on the snapshot.
-SNAPSHOT_FORMAT_VERSION: int = 2
+# v3: attribute counts per collection or type value (``observed_fields.field_counts``
+# / ``field_counts_by_type``, ``sampled`` / ``sampled_by_type``), each candidate type
+# field's document count (``sample_field_present_counts``) and the effective
+# ``property_sample_limit`` (PRD §3.4, issue #92).
+# v4: each attribute's count of values per kind (``observed_fields.field_kinds`` /
+# ``field_kinds_by_type``), the evidence property types are read from (PRD §3.2,
+# issues #21 / #86).
+SNAPSHOT_FORMAT_VERSION: int = 4
+
+# Shared-collection sampling (PRD §3.4, issues #92 / #46)
+# Documents read to find a collection's candidate type fields. A field is judged by
+# its value in the first document that holds it, so one document without a type
+# field no longer hides the field from the whole collection.
+TYPE_FIELD_PROBE_DOCS: int = 1000
+# Documents the attribute-counting pass reads per collection (callers raise or lower
+# it with ``property_sample_limit``; the tool contract allows 1 to 1,000,000).
+PROPERTY_SAMPLE_LIMIT: int = 10000
+# A type value the counting pass does not reach is read on its own, up to this many.
+# With random sampling, so is one the sample holds fewer than this many of.
+PROPERTY_SAMPLE_PER_UNREACHED_TYPE: int = 100
+# Seed for ``COLLECTION_SAMPLE`` and the per-type-value read order (PRD §3.4, "Which
+# documents are read"). Fixed so the same database analyzed twice reads the same
+# documents; a decimal string because the server takes an unsigned 64-bit integer as
+# text. Callers pick another with ``sampling_seed`` (``analysisOptions.samplingSeed``).
+DEFAULT_SAMPLING_SEED: str = "20261225"
 
 # OWL Turtle export
 # Default IRIs used by ``export_conceptual_model_as_owl_turtle``.
@@ -333,3 +357,10 @@ CONSENT_MAX_PATH_SEGMENTS = 32
 CONSENT_MAX_PATH_LENGTH = 1_024
 # Nesting levels the in-query attribute projection builds; a deeper listed path is refused.
 CONSENT_MAX_PROJECTION_DEPTH = 16
+
+# Denormalization measurement (PRD §6.2, opt-in via ``measureDenormalization``): edges
+# read per probe, and probes per analysis. One probe covers one edge field against one
+# endpoint vertex collection on one side (``_from`` / ``_to``); past the cap the run
+# reports ``metadata.vci.denormalizationStatus = "degraded"`` instead of going quiet.
+DENORMALIZATION_SAMPLE_SIZE = 100
+DENORMALIZATION_MAX_PROBES = 64

@@ -26,7 +26,8 @@ _ENTITY_ANNOTATIONS: tuple[tuple[str, str], ...] = (
     ("collectionName", "collectionName"),
     ("typeField", "typeField"),
     ("typeValue", "typeValue"),
-    # LABELS style: labelValue is one of the labels listed in labelsField.
+    # LABELS style: labelValue is one of the labels listed in labelsField. LABEL style:
+    # present, and equal to typeField, when the type field itself holds a list.
     ("labelsField", "labelsField"),
     ("labelValue", "labelValue"),
 )
@@ -38,6 +39,20 @@ _RELATIONSHIP_ANNOTATIONS: tuple[tuple[str, str], ...] = (
     ("edgeCollectionName", "edgeCollectionName"),
     ("typeField", "typeField"),
     ("typeValue", "typeValue"),
+    ("labelsField", "labelsField"),
+)
+
+#: Where a ``FOREIGN_KEY`` relationship lives, as ``(annotation local name, mapping key)``:
+#: the collection holding the referencing attribute, the referenced collection, and each
+#: side's fields. The names are relational-schema-analyzer's (issue #88), so one reader
+#: handles both exports; "table" there is a collection here, and "column" a field. Field
+#: lists are one JSON-array literal each, because RDF triples are unordered and a
+#: multi-field reference has to keep its order.
+_FOREIGN_KEY_ANNOTATIONS: tuple[tuple[str, str], ...] = (
+    ("tableName", "fromCollection"),
+    ("toTableName", "toCollection"),
+    ("fromColumnOrder", "fromFields"),
+    ("toColumnOrder", "toKeyFields"),
 )
 
 #: Every ``phys:`` annotation property the exports can write, declared once in the
@@ -49,6 +64,7 @@ _ANNOTATION_PROPERTIES: tuple[str, ...] = (
     "attributeName",
     "attributePath",
     "multiValued",
+    *(name for name, _ in _FOREIGN_KEY_ANNOTATIONS),
 )
 
 
@@ -87,6 +103,12 @@ def _property_spec(mapping: Any, prop: str) -> dict[str, Any]:
     return spec if isinstance(spec, dict) else {}
 
 
+def _property_field(mapping: Any, prop: str) -> str:
+    """The stored attribute *prop* is read from: its mapped ``field``, else its own name."""
+    field = _property_spec(mapping, prop).get("field")
+    return field if isinstance(field, str) and field else prop
+
+
 def _property_path(mapping: Any, prop: str) -> list[str] | None:
     """The ``path`` of *prop* in an entity mapping, or ``None`` when it has none."""
     path = _property_spec(mapping, prop).get("path")
@@ -100,8 +122,28 @@ def _property_multi_valued(mapping: Any, prop: str) -> bool:
     return _property_spec(mapping, prop).get("multiValued") is True
 
 
+def _foreign_key_location(mapping: Any) -> list[tuple[str, str]]:
+    """``(annotation local name, value)`` for where a ``FOREIGN_KEY`` relationship lives.
+
+    Field lists are written as a compact JSON array, byte for byte as
+    relational-schema-analyzer writes ``phys:fromColumnOrder``.
+    """
+    if not isinstance(mapping, dict) or mapping.get("style") != "FOREIGN_KEY":
+        return []
+    out: list[tuple[str, str]] = []
+    for name, key in _FOREIGN_KEY_ANNOTATIONS:
+        value = mapping.get(key)
+        if isinstance(value, list):
+            if value:
+                out.append((name, json.dumps([str(v) for v in value], ensure_ascii=False, separators=(",", ":"))))
+        elif isinstance(value, str) and value:
+            out.append((name, value))
+    return out
+
+
 def _ttl_escape(s: str) -> str:
-    return s.replace("\\", "\\\\").replace('"', '\\"')
+    """Escape *s* for a quoted Turtle literal, which may not hold a raw line break."""
+    return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
 
 
 def _cardinality_characteristics(pattern: str | None) -> tuple[bool, bool]:
@@ -206,6 +248,24 @@ _XSD_RANGE: dict[str, str] = {
 }
 
 
+#: The XSD local names a CSI ``datatype`` may take (PRD §3.2, issue #86).
+_XSD_DATATYPES = frozenset({"string", "integer", "decimal", "double", "float", "boolean", "date", "dateTime", "anyURI"})
+
+
+def _xsd_range(prop: dict[str, Any]) -> str | None:
+    """A property's XSD range: its ``datatype`` when it has one, else from its ``type``.
+
+    ``datatype`` is decided from the sample or declared by a person (issue #86), so it
+    wins; a bare ``type`` maps through :data:`_XSD_RANGE` as before (``string`` and
+    ``unknown`` give no range).
+    """
+    datatype = prop.get("datatype")
+    if isinstance(datatype, str) and datatype.startswith("xsd:") and datatype[4:] in _XSD_DATATYPES:
+        return datatype[4:]
+    ptype = prop.get("type")
+    return _XSD_RANGE.get(ptype.strip().lower()) if isinstance(ptype, str) else None
+
+
 def _datatype_properties(
     data: dict[str, Any], *, reserved: set[str]
 ) -> list[tuple[str, str, list[str], str | None, str | None, list[str] | None, bool]]:
@@ -251,8 +311,7 @@ def _datatype_properties(
             entry["raws"].add(raw)
             if e["name"] not in entry["domains"]:
                 entry["domains"].append(e["name"])
-            ptype = prop.get("type")
-            entry["types"].add(_XSD_RANGE.get(ptype.strip().lower()) if isinstance(ptype, str) else None)
+            entry["types"].add(_xsd_range(prop))
             if _property_multi_valued(mapping, raw):
                 entry["multi"] = True
             path = _property_path(mapping, raw)
@@ -261,8 +320,7 @@ def _datatype_properties(
                 # attribute name: it travels as phys:attributePath instead.
                 entry["fields"].add(tuple(path) if len(path) > 1 else path[0])
                 continue
-            field = _property_spec(mapping, raw).get("field")
-            entry["fields"].add(field if isinstance(field, str) and field else raw)
+            entry["fields"].add(_property_field(mapping, raw))
 
     out: list[tuple[str, str, list[str], str | None, str | None, list[str] | None, bool]] = []
     for local, entry in sorted(by_local.items()):
@@ -365,6 +423,8 @@ def export_conceptual_model_as_owl_turtle(
 
         for ap, value in _phys_annotations(pm_rels.get(rtype), _RELATIONSHIP_ANNOTATIONS):
             lines.append(f'{iri} phys:{ap} "{_ttl_escape(value)}" .')
+        for ap, value in _foreign_key_location(pm_rels.get(rtype)):
+            lines.append(f'{iri} phys:{ap} "{_ttl_escape(value)}" .')
 
         pattern = cardinality_by_rel.get(rtype)
         if pattern:
@@ -458,7 +518,15 @@ def export_conceptual_model_as_jsonld(
             member_node = {"@id": iri(member), "@type": "owl:Class"}
             class_nodes[member] = member_node
             graph.append(member_node)
-        member_node["rdfs:subClassOf"] = {"@id": fam_id}
+        # One superclass stays a bare object; a class with several gets a list.
+        superclass = {"@id": fam_id}
+        held = member_node.get("rdfs:subClassOf")
+        if held is None:
+            member_node["rdfs:subClassOf"] = superclass
+        elif isinstance(held, list):
+            held.append(superclass)
+        else:
+            member_node["rdfs:subClassOf"] = [held, superclass]
 
     for r in rels:
         rtype = r["type"]
@@ -479,6 +547,8 @@ def export_conceptual_model_as_jsonld(
         if isinstance(r.get("inverseOf"), str) and r["inverseOf"]:
             node["owl:inverseOf"] = {"@id": iri(r["inverseOf"])}
         for ap, value in _phys_annotations(pm_rels.get(rtype), _RELATIONSHIP_ANNOTATIONS):
+            node[f"phys:{ap}"] = value
+        for ap, value in _foreign_key_location(pm_rels.get(rtype)):
             node[f"phys:{ap}"] = value
         graph.append(node)
 

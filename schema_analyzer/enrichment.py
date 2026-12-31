@@ -19,8 +19,11 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from .allowed_values import apply_allowed_values
 from .arango_products import detect_arango_products
+from .baseline import add_label_aliases, mark_list_type_fields
 from .consent import safe_error
+from .field_types import apply_field_types
 from .graph_membership import compute_graph_membership
 from .graphrag import detect_graphrag
 from .list_values import apply_list_values
@@ -82,6 +85,8 @@ def _apply_reconciliation(
     data: dict[str, Any],
     snapshot: dict[str, Any],
     warnings: list[str],
+    *,
+    multi_label: bool = False,
 ) -> None:
     """
     Run post-LLM collection-coverage reconciliation and fold the summary
@@ -90,25 +95,49 @@ def _apply_reconciliation(
     No-op (no metadata mutation, no warning appended) when the LLM output
     already covers every snapshot collection.
     """
-    summary = reconcile_physical_mapping(data, snapshot)
+    summary = reconcile_physical_mapping(data, snapshot, multi_label=multi_label)
     if summary is None:
         return
 
     meta = _metadata(data)
     meta["reconciliation"] = summary
 
-    backfilled = summary.get("backfilled_collections") or []
-    warning_msg = (
-        f"LLM physical mapping omitted {len(backfilled)} "
-        f"snapshot collection{'s' if len(backfilled) != 1 else ''}; "
-        f"backfilled from baseline: {', '.join(backfilled)}"
-    )
-    warnings.append(warning_msg)
-    logger.info(
-        "Reconciliation: backfilled %d missing collection(s) from baseline: %s",
-        len(backfilled),
-        backfilled,
-    )
+    backfilled = summary["backfilled_collections"]
+    if backfilled:
+        warnings.append(
+            f"LLM physical mapping omitted {len(backfilled)} "
+            f"snapshot collection{'s' if len(backfilled) != 1 else ''}; "
+            f"backfilled from baseline: {', '.join(backfilled)}"
+        )
+        logger.info(
+            "Reconciliation: backfilled %d missing collection(s) from baseline: %s",
+            len(backfilled),
+            backfilled,
+        )
+    unmapped = summary.get("unmapped_collections") or []
+    if unmapped:
+        warnings.append(
+            "LLM physical mapping omitted collections whose entity name it uses for another collection; "
+            f"not mapped: {', '.join(unmapped)}"
+        )
+
+
+def _apply_label_aliases(data: dict[str, Any]) -> None:
+    """Every ``LABEL`` / ``LABELS`` mapping carries its raw discriminator as an alias (PRD §3.3).
+
+    The baseline names its own entities and adds them as it goes; an LLM names entities
+    too (``FIN_METRIC`` → ``FinMetric``), and its mappings never got one, so a query
+    author writing the label from the data could not resolve the entity.
+    """
+    entities = (data.get("physicalMapping") or {}).get("entities")
+    if isinstance(entities, dict):
+        add_label_aliases(entities)
+
+
+def _apply_list_type_fields(data: dict[str, Any], snapshot: dict[str, Any]) -> None:
+    """Mark every mapping whose type field holds a list of labels (PRD §3.3), whoever
+    wrote it. Runs before statistics, which count by it."""
+    mark_list_type_fields(data.get("physicalMapping"), snapshot)
 
 
 def _apply_nested_fields(data: dict[str, Any], snapshot: dict[str, Any]) -> None:
@@ -127,6 +156,24 @@ def _apply_list_values(data: dict[str, Any], snapshot: dict[str, Any]) -> None:
     as a list (CDF #220). Runs after :func:`_apply_nested_fields`; writes nothing for a
     database without lists."""
     apply_list_values(data, snapshot)
+
+
+def _apply_field_types(data: dict[str, Any], snapshot: dict[str, Any]) -> None:
+    """Write each property's type from the sample's kinds (PRD §3.2, issues #21 / #86).
+
+    Runs on every analysis path after the property mappings exist, so a type the LLM
+    guessed gives way to evidence the same way the baseline's ``unknown`` does.
+    """
+    apply_field_types(data, snapshot)
+
+
+def _apply_allowed_values(data: dict[str, Any], snapshot: dict[str, Any]) -> None:
+    """Write each text property's observed allowed values (PRD §3.2, issue #93).
+
+    Runs after :func:`_apply_field_types`, whose ``string`` it requires; writes nothing
+    unless the snapshot was made with ``allowed_value_limit``.
+    """
+    apply_allowed_values(data, snapshot)
 
 
 def _apply_sharding_profile(

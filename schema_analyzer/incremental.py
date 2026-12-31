@@ -25,7 +25,10 @@ import copy
 import logging
 from typing import TYPE_CHECKING, Any
 
-from .provenance import compute_valid_time, prior_valid_from, stamp_temporal_provenance
+from ._arango import is_edge_type
+from .conceptual import _merge_repeated_relationship_types
+from .consent import NOT_APPLIED, ConsentError, safe_error, same_consent
+from .provenance import compute_valid_time, prior_valid_from, producer_versions, stamp_temporal_provenance
 from .snapshot import consent_excluded_names, fingerprint_physical_counts, fingerprint_physical_shape
 from .statistics import STATISTICS_STATUS_SKIPPED_NO_DB, compute_statistics
 from .types import AnalysisMetadata, AnalysisResult, now_iso
@@ -98,7 +101,7 @@ def _minimal_snapshot(
         name = c.get("name")
         if not isinstance(name, str) or not name or name.startswith("_") or name in excluded:
             continue
-        entries.append({"name": name, "type": "edge" if c.get("type") == 3 else "document"})
+        entries.append({"name": name, "type": "edge" if is_edge_type(c.get("type")) else "document"})
     return {"collections": entries}
 
 
@@ -133,10 +136,17 @@ def revalidated_copy(pr: AnalysisResult) -> tuple[dict[str, Any], dict[str, Any]
     re-stamped, and valid time is carried back along the unbroken chain
     (fingerprint-continuity, §3.13.5). Copies, so the caller's ``prior`` is
     never mutated in place. Returns ``(conceptual, physical, metadata_update)``.
+
+    Relationship rows repeating a type, as a prior from an earlier release may have
+    (issue #53), are merged as the analyzer merges them; rows that cannot be merged
+    raise ``VALIDATION_ERROR``.
     """
     completed = now_iso()
     conceptual = copy.deepcopy(pr.conceptual_schema)
     physical = copy.deepcopy(pr.physical_mapping)
+    merged = {"conceptualSchema": conceptual, "metadata": {"warnings": list(pr.metadata.warnings)}}
+    _merge_repeated_relationship_types(merged)
+    conceptual = merged["conceptualSchema"]
     stamp_temporal_provenance({"conceptualSchema": conceptual, "physicalMapping": physical}, now=completed)
     valid_time, valid_time_source, predecessor = compute_valid_time(
         completed_at=completed,
@@ -150,7 +160,11 @@ def revalidated_copy(pr: AnalysisResult) -> tuple[dict[str, Any], dict[str, Any]
         "valid_time": valid_time,
         "valid_time_source": valid_time_source,
         "predecessor_fingerprint": predecessor,
+        # This run revalidated the result, so it is the producer on record (§3.13.1).
+        **producer_versions(),
     }
+    if merged["metadata"]["warnings"] != pr.metadata.warnings:
+        update["warnings"] = merged["metadata"]["warnings"]
     return conceptual, physical, update
 
 
@@ -167,14 +181,33 @@ def refresh_statistics(
 
     ``exclude_collections`` and ``consent`` must match what the change state was
     assessed with, so the stored counts fingerprint is the one the next run compares
-    against, and statistics never count a collection left out of it.
+    against, and statistics never count a collection left out of it. A ``prior``
+    recorded under another consent, or none, is refused before ``db`` is read, so a
+    refresh never carries forward what the prior's analysis offered.
     """
+    # Read as ``analyze_incremental`` reads it, before the rest of ``prior`` is validated.
+    if isinstance(prior, AnalysisResult):
+        recorded = prior.metadata.consent
+    else:
+        meta = prior.get("metadata") if isinstance(prior, dict) else None
+        recorded = meta.get("consent") if isinstance(meta, dict) else None
+    if not same_consent(recorded, consent):
+        raise ConsentError(NOT_APPLIED)
     pr = coerce_prior(prior)
+    # Coercion can rebuild incomplete metadata without its consent; the result would
+    # then carry none forward, so it must still match.
+    if not same_consent(pr.metadata.consent, consent):
+        raise ConsentError(NOT_APPLIED)
+    # The record alone does not make the prior's mappings safe to carry forward.
+    if consent is not None and consent.output_violations(
+        {"physicalMapping": pr.physical_mapping, "conceptualSchema": pr.conceptual_schema}
+    ):
+        raise ConsentError(NOT_APPLIED)
     snapshot = _minimal_snapshot(db, exclude_collections=exclude_collections, consent=consent)
     try:
         stats = compute_statistics(db, snapshot, pr.physical_mapping, pr.conceptual_schema, consent=consent)
     except Exception as exc:  # pragma: no cover - defensive
-        logger.warning("stats-only refresh failed to compute statistics: %s", exc)
+        logger.warning("stats-only refresh failed to compute statistics: %s", safe_error(exc, consent))
         stats = None
 
     # Counts moved but shape did not, so the schema definition is unchanged.

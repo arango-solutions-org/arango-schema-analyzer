@@ -14,7 +14,7 @@ rather than inside this repo; what lands *here* is the consumption side, which i
   source ontology via the existing `compute_gold_comparison`
 - an `eval` CLI mode that reports F1 per variation axis, so a regression says *which* axis
   broke rather than just that the number moved
-- domain packs (`domains/`) reused as source ontologies, since they are already curated
+- domain packs (`schema_analyzer/domains/`) reused as source ontologies, since they are already curated
   conceptual models with gold references
 
 > **PJ:** Does it make sense to take one conceptual model, encode it different ways both

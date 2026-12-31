@@ -9,11 +9,14 @@ folded inside the database the way Python (and contextual-data-fabric) folds the
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import hashlib
 import json
 import logging
 import sys
+import unicodedata
+from pathlib import Path
 
 import pytest
 
@@ -27,6 +30,9 @@ from schema_analyzer.consent import (
     INVALID,
     SOURCE_MISMATCH,
     ConsentError,
+    _fold,
+    case_folding,
+    fold_parity_blocks,
     fold_table,
     unsafe_characters,
 )
@@ -290,24 +296,104 @@ def test_the_mcp_app_applies_the_declaration(database):
         assert secret not in text
 
 
-# ── Unicode name matching (provisional U8) ────────────────────────────────
+# ── Unicode name matching (U8, Option A: the published folding table) ─────
+
+ROOT = Path(__file__).resolve().parents[1]
+TABLE_COPIES = ("docs/consent/v1/case_folding.json", "schema_analyzer/consent/v1/case_folding.json")
 
 
-def test_the_fold_table_reproduces_case_folding_for_every_code_point():
+def _table_fold(c: str) -> str:
+    """One character folded by the published table alone (no quote removal)."""
+    return case_folding()["fold"].get(f"{ord(c):04X}", c)
+
+
+def test_the_folding_table_is_pinned_to_one_unicode_version_and_its_source():
+    table = case_folding()
+    assert table["unicodeVersion"] == "16.0.0"
+    assert table["statuses"] == ["C", "F"]
+    # The SHA-256 of the CaseFolding.txt it was generated from (scripts/generate_case_folding.py).
+    assert table["sourceSha256"] == "6f1f9c588eb4a5c718d9e8f93b782685e5c7fec872cf05e8e6878053599e09bb"
+    assert len(table["fold"]) == 1557
+
+
+def test_the_published_and_packaged_folding_tables_are_identical():
+    first, second = ((ROOT / p).read_bytes() for p in TABLE_COPIES)
+    assert first == second
+
+
+def test_the_table_folds_as_this_interpreter_wherever_the_interpreter_knows_the_character():
+    # Case folding never changes for an assigned character (Unicode's stability policy),
+    # so the table agrees with every Python whose Unicode is no newer than its own. This
+    # fails when a newer interpreter assigns a character the table folds differently:
+    # an upgrade that changes matching, to be reviewed with a regenerated table.
+    differ = [
+        hex(cp)
+        for cp in range(sys.maxunicode + 1)
+        if not 0xD800 <= cp <= 0xDFFF
+        and unicodedata.category(chr(cp)) != "Cn"
+        and _table_fold(chr(cp)) != chr(cp).casefold()
+    ]
+    assert differ == [], (
+        f"Unicode {unicodedata.unidata_version} folds these unlike table {case_folding()['unicodeVersion']}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "folded"),
+    [
+        ("\ua7cb", "\u0264"),  # assigned in Unicode 16.0: unchanged by Python 3.11's casefold
+        ("\u1c89", "\u1c8a"),  # assigned in Unicode 16.0
+        ("\ua7dc", "\u019b"),  # assigned in Unicode 16.0
+        ("\u2c2f", "\u2c5f"),  # assigned in Unicode 14.0: unchanged by Python 3.10's casefold
+        ("Straße", "strasse"),  # F: ß folds to two letters
+        ("STRASSE", "strasse"),
+        ("\u1e9e", "ss"),  # F, not S's single ß
+        ("ﬁle", "file"),  # F ligature
+        ("İstanbul", "i\u0307stanbul"),  # F: İ keeps its dot as a combining mark
+        ("ISTANBUL", "istanbul"),  # C, never the Turkic (T) dotless ı
+        ("ΟΔΟΣ", "οδοσ"),
+        ("οδος", "οδοσ"),  # final sigma
+        ('"Accounts"', "accounts"),  # quotes are removed before folding
+    ],
+)
+def test_names_fold_with_the_table_on_every_interpreter(name, folded):
+    assert _fold(name) == folded
+
+
+def test_lower_then_the_aql_table_gives_the_table_s_folding_for_every_code_point():
+    # What the queries compute (LOWER, then SUBSTITUTE with fold_table) on a server that
+    # lower-cases as this interpreter does, or that leaves a non-ASCII character as it is
+    # (every server lower-cases ASCII): the table's folding either way.
     table = fold_table()
     for cp in range(sys.maxunicode + 1):
         if 0xD800 <= cp <= 0xDFFF:
             continue
         c = chr(cp)
-        assert c.casefold() == "".join(table.get(x, x) for x in c.lower()), hex(cp)
-    for s in ("Straße", "STRASSE", "ΟΔΟΣ", "ﬁle", "İstanbul", "ǅ"):
-        assert s.casefold() == "".join(table.get(x, x) for x in s.lower())
+        for lowered in (c.lower(), c) if not c.isascii() else (c.lower(),):
+            assert "".join(table.get(x, x) for x in lowered) == _table_fold(c), hex(cp)
 
 
 def test_no_fold_table_entry_is_ascii():
     # The AQL fold skips the table for a name LOWER leaves all ASCII; that is exact only
     # while nothing ASCII is in it.
     assert all(not c.isascii() for c in fold_table())
+
+
+def test_the_consent_module_never_folds_with_the_interpreter():
+    tree = ast.parse((ROOT / "schema_analyzer/consent/__init__.py").read_text(encoding="utf-8"))
+    calls = [
+        n.func.attr
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("casefold", "lower")
+    ]
+    assert calls == []
+
+
+def test_the_parity_check_covers_every_block_the_table_folds_in():
+    blocks = fold_parity_blocks()
+    for c, folded in ((c, f) for c, f in ((chr(int(k, 16)), v) for k, v in case_folding()["fold"].items())):
+        for x in c + folded:
+            assert any(lo <= ord(x) <= hi for lo, hi in blocks), hex(ord(x))
 
 
 def test_a_server_that_agrees_records_no_unsafe_characters_and_warns_of_none():
@@ -323,18 +409,18 @@ def test_a_server_that_agrees_records_no_unsafe_characters_and_warns_of_none():
 
 
 def test_a_server_that_lowercases_differently_marks_those_characters_unsafe():
-    # A server that leaves U+2C00 (Glagolitic capital) unchanged. Every supported Python
-    # lower-cases it (Unicode 4.1); U+2C2F only from Unicode 14 (Python 3.11).
+    # A server whose LOWER takes U+2C00 (Glagolitic capital) to another letter. Leaving a
+    # character unchanged is no disagreement: the table then folds it in the query.
     block = (0x2C00, 0x2CFF)
-    lowered = {cp: chr(cp).lower() for cp in range(*block) if chr(cp).lower() != chr(cp) and cp != 0x2C00}
-    assert unsafe_characters(lowered, [block]) == ("Ⰰ",)
-    agreeing = {cp: chr(cp).lower() for cp in range(*block) if chr(cp).lower() != chr(cp)}
+    agreeing = {cp: _table_fold(chr(cp)) for cp in range(*block) if _table_fold(chr(cp)) != chr(cp)}
     assert unsafe_characters(agreeing, [block]) == ()
+    assert unsafe_characters({cp: v for cp, v in agreeing.items() if cp != 0x2C00}, [block]) == ()
+    assert unsafe_characters({**agreeing, 0x2C00: "\u2c31"}, [block]) == ("Ⰰ",)
 
 
 def test_unsafe_characters_withhold_names_and_warn():
     db = AttributeDB(POLICY)
-    db.server_lower = {0x2C00: "Ⰰ"}  # the server leaves it upper case
+    db.server_lower = {0x2C00: "\u2c31"}  # the server lower-cases it to another letter
     snap = snapshot_physical_schema(db, consent=POLICY)
     assert snap["consent_unsafe_characters"] == 1
     projected = [bv for _, bv in db.queries if "consentUnsafe" in bv]
@@ -410,3 +496,12 @@ def test_unchanged_without_consent():
     snapshot_physical_schema(db)
     assert not any("consent" in q for q, _ in db.queries)
     assert not any("blocks" in bv for _, bv in db.queries)
+
+
+def test_a_server_that_folds_as_the_table_is_safe_on_every_interpreter():
+    # The Latin Extended-D block holds characters assigned in Unicode 16.0 (U+A7CB..U+A7DC):
+    # a server that lower-cases them as the table folds is safe, whatever the interpreter.
+    block = (0xA700, 0xA7FF)
+    agreeing = {cp: _table_fold(chr(cp)) for cp in range(block[0], block[1] + 1) if _table_fold(chr(cp)) != chr(cp)}
+    assert 0xA7CB in agreeing
+    assert unsafe_characters(agreeing, [block]) == ()

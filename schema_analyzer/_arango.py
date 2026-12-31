@@ -57,6 +57,14 @@ def collection_properties(col: StandardCollection) -> dict[str, Any]:
     return cast("dict[str, Any]", col.properties())
 
 
+def is_edge_type(collection_type: Any) -> bool:
+    """Whether a collection's ``type`` says edge, in either spelling python-arango returns.
+
+    ``db.collections()`` gives ``"edge"``; ``collection.properties()`` gives the server's ``3``.
+    """
+    return collection_type in (3, "edge")
+
+
 def collection_count(col: StandardCollection) -> int:
     return cast(int, col.count())
 

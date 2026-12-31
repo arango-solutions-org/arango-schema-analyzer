@@ -15,26 +15,25 @@ path.
 
 :func:`load_consent` reads a declaration once, validates it and returns a
 :class:`ConsentPolicy`: the one immutable object every analysis step asks what it may
-touch. Names match the way contextual-data-fabric's admission matches them (case-folded,
-quotes stripped, a collection by its whole or last dotted part), so the analyzer never
-offers what admission would refuse. Refusals use fixed messages and never repeat a value
+touch. Names match the way contextual-data-fabric's admission matches them (ADR-0008 D1:
+case-folded, quotes stripped, compared as whole dot-separated segments), so the analyzer
+never offers what admission would refuse. In ``exclude`` mode a declared collection and a
+physical one match when either name ends with the other (excluding ``public.payroll``
+withholds ``payroll``, and excluding ``payroll`` withholds ``crm.payroll``); in ``allow``
+mode a declared name must equal the physical name or its last part. Refusals use fixed messages and never repeat a value
 from the declaration or the source.
 
-A known difference from contextual-data-fabric: this loader refuses a declaration that
-repeats a key in any JSON object (``"exclude"`` twice, or one collection twice under
-``"columns"``). contextual-data-fabric reads declarations with ``json.loads``, which keeps
-the last occurrence, so the same file can be refused here and admitted there. The refusal
-is deliberate and provisional: with a repeated key, the owner's intent is ambiguous, and
-which occurrence counts depends on the reader. Aligning the two repositories is still an
-open question for the declaration's owners (U12).
+A declaration that repeats a key in any JSON object (``"exclude"`` twice, or one
+collection twice under ``"columns"``) is refused: which occurrence counts depends on the
+reader, so the owner's intent is ambiguous. That is the shared contract (ADR-0008 D1,
+amended 2026-12-09); contextual-data-fabric refuses such a file too, and r2g-arango is to
+(``docs/consent/v1/README.md``).
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -83,17 +82,16 @@ REFUSALS = frozenset(
     }
 )
 
-#: AQL normalizing an attribute name the way :func:`_fold` does (provisional U8). AQL has
-#: no Unicode case folding. Python's ``casefold(s)`` equals ``lower(s)`` with a fixed
-#: table of characters replaced (``ß`` -> ``ss``, ``ς`` -> ``σ``, ligatures; see
-#: :func:`fold_table`), so ``LOWER`` and that table fold exactly as Python does wherever
-#: the server lower-cases as Python does. Where it does not (a server with older Unicode
-#: data), :func:`unsafe_characters` finds the characters, and a name holding one is never
-#: offered (``@consentUnsafe``).
+#: AQL normalizing an attribute name the way :func:`_fold` does (U8, Option A). AQL has
+#: no Unicode case folding. ``LOWER`` and then the published folding table
+#: (:func:`fold_table`) give the table's folding wherever the server lower-cases by
+#: Unicode's mappings: case folding is unchanged by lower-casing first. Where the server
+#: does not (other Unicode data), :func:`unsafe_characters` finds the characters, and a
+#: name holding one is never offered (``@consentUnsafe``).
 #:
 #: Two ``LET``s after a loop over names ``{k}``, binding the folded name to ``{k}Folded``,
-#: so each name folds once. The table costs about a millisecond a name on ArangoDB 3.12,
-#: so a name ``LOWER`` leaves all ASCII skips it: no table entry is ASCII.
+#: so each name folds once. The table is costly per name, so a name ``LOWER`` leaves all
+#: ASCII skips it: no table entry is ASCII.
 _AQL_FOLD_LETS = (
     "LET {k}Lower = LOWER(SUBSTITUTE({k}, '\"', '')) "
     r"LET {k}Folded = REGEX_TEST({k}Lower, '^[\\x00-\\x7F]*$') ? {k}Lower : SUBSTITUTE({k}Lower, @consentFold) "
@@ -105,49 +103,56 @@ _AQL_UNSAFE = "LENGTH(FOR {u} IN @consentUnsafe FILTER CONTAINS({k}, {u}) LIMIT 
 RAW_DOC = "consentDoc"
 
 
-def _code_points() -> Iterator[str]:
-    return (chr(cp) for cp in range(sys.maxunicode + 1) if not 0xD800 <= cp <= 0xDFFF)
+@lru_cache(maxsize=1)
+def case_folding() -> dict[str, Any]:
+    """The published case-folding table (``case_folding.json``, U8 Option A): full case
+    folding (``CaseFolding.txt`` statuses C and F) at one Unicode version, with that
+    version and the source file's SHA-256. Names are folded with it, never with the
+    interpreter's ``str.casefold()``, so every Python, and contextual-data-fabric and
+    r2g-arango with the same table, match a name alike."""
+    from importlib.resources import files
+
+    p = files("schema_analyzer.consent.v1").joinpath("case_folding.json")
+    return cast("dict[str, Any]", json.loads(p.read_text(encoding="utf-8")))
+
+
+@lru_cache(maxsize=1)
+def _folding() -> dict[str, str]:
+    return {chr(int(cp, 16)): folded for cp, folded in case_folding()["fold"].items()}
 
 
 @lru_cache(maxsize=1)
 def fold_table() -> dict[str, str]:
-    """Lower-case characters whose case folding still changes them. For every string,
-    ``s.casefold()`` equals ``s.lower()`` with each of these replaced (the tests check
-    every code point)."""
-    return {c: c.casefold() for c in _code_points() if c.casefold() != c and c.lower() == c}
+    """The AQL substitution after ``LOWER``: the table's entries but the ASCII ones,
+    which ``LOWER`` already folds."""
+    return {c: f for c, f in _folding().items() if not c.isascii()}
 
 
 @lru_cache(maxsize=1)
-def fold_parity_blocks() -> tuple[tuple[tuple[int, int], ...], dict[int, str]]:
-    """The 256-code-point blocks holding every cased character, and per block the MD5 of
-    its characters lower-cased by Python and joined with ``|``: what a server whose
-    ``LOWER`` agrees with Python's ``lower`` returns for the snapshot's parity query."""
-    starts = sorted({ord(c) // 256 for c in _code_points() if c.lower() != c or c.upper() != c or c.casefold() != c})
-    spans = tuple((b * 256, b * 256 + 255) for b in starts)
-    expected = {lo: _md5("|".join(c.lower() for c in _block(lo, hi))) for lo, hi in spans}
-    return spans, expected
+def fold_parity_blocks() -> tuple[tuple[int, int], ...]:
+    """The 256-code-point blocks holding every character the table folds or folds to:
+    those the snapshot checks the server's ``LOWER`` over."""
+    chars = set(_folding()) | {x for f in _folding().values() for x in f}
+    return tuple((b * 256, b * 256 + 255) for b in sorted({ord(c) // 256 for c in chars}))
 
 
 def _block(lo: int, hi: int) -> list[str]:
     return [chr(cp) for cp in range(lo, hi + 1) if not 0xD800 <= cp <= 0xDFFF]
 
 
-def _md5(text: str) -> str:
-    return hashlib.md5(text.encode("utf-8"), usedforsecurity=False).hexdigest()
-
-
 def unsafe_characters(lowered: Mapping[int, str], blocks: Iterable[tuple[int, int]]) -> tuple[str, ...]:
-    """The characters of ``blocks`` that a server folds differently from Python.
+    """The characters of ``blocks`` that a server's ``LOWER`` and :func:`fold_table` do
+    not fold as the published table does.
 
     ``lowered`` holds the server's ``LOWER`` of every character of those blocks it changes;
     a character missing from it is one the server leaves unchanged.
     """
-    table = fold_table()
+    table, folding = fold_table(), _folding()
     out = []
     for lo, hi in blocks:
         for c in _block(lo, hi):
             server = "".join(table.get(x, x) for x in lowered.get(ord(c), c))
-            if server != c.casefold():
+            if server != folding.get(c, c):
                 out.append(c)
     return tuple(out)
 
@@ -193,13 +198,24 @@ def default_source_id(database: str) -> str:
 
 
 def _fold(name: str) -> str:
-    return name.replace('"', "").casefold()
+    folding = _folding()
+    return "".join(folding.get(c, c) for c in name.replace('"', ""))
 
 
 def _table_matches(declared: str, actual: str) -> bool:
-    # ``declared`` is already folded. A qualified actual name also matches on its last part.
+    # Allow mode. ``declared`` is already folded. A qualified actual name also matches on
+    # its last part.
     folded = _fold(actual)
     return declared in (folded, folded.rsplit(".", 1)[-1])
+
+
+def _table_may_be(declared: str, actual: str) -> bool:
+    # Exclude mode (ADR-0008 D1, as contextual-data-fabric admission matches): whole
+    # segments, and either name may be a suffix of the other, since an unstated
+    # qualification may be the excluded one. ``declared`` is already folded.
+    theirs, ours = declared.split("."), _fold(actual).split(".")
+    n = min(len(theirs), len(ours))
+    return theirs[-n:] == ours[-n:]
 
 
 def _column_matches(declared: str, actual: str) -> bool:
@@ -234,6 +250,22 @@ class ConsentPolicy:
     def allows_attribute(self, collection: str, path: str) -> bool:
         """Whether the attribute at dotted ``path`` in ``collection`` may be touched."""
         return self._offered(collection, path)
+
+    def serves_withheld(self, collection: str, path: str) -> bool:
+        """Whether a mapping that reads attribute ``path`` of ``collection`` would serve
+        something this policy withholds: the attribute itself, or one nested under it.
+
+        Reading and emitting differ. Excluding ``address.street`` still lets the analysis
+        read ``address`` with ``street`` projected out, so ``address.city`` is sampled;
+        but a mapping of ``address`` is read by consumers from the stored object, which
+        holds ``street``, so it is never emitted (ADR-0008 D1, the rule
+        contextual-data-fabric admission applies). ``allow`` mode needs no second test:
+        a parent of an allowed nested path is not offered at all.
+        """
+        if not self.allows_attribute(collection, path):
+            return True
+        folded = _fold(path)
+        return self.mode == "exclude" and any(name.startswith(folded + ".") for name in self._listed(collection))
 
     def allowed_collections(self, names: Iterable[str]) -> list[str]:
         """The names in ``names`` this policy offers, in their order.
@@ -277,7 +309,7 @@ class ConsentPolicy:
         Raises :class:`ConsentError` (:data:`UNBUILDABLE`) when the paths nest deeper than
         the projection supports (provisional T9.2: refuse rather than read the rest).
         """
-        if any(_table_matches(name, collection) for name in self.tables):
+        if any(self._table(name, collection) for name in self.tables):
             # Exclude: the collection is withheld and never read. Allow: offered whole.
             return None
         listed = self._listed(collection)
@@ -303,7 +335,7 @@ class ConsentPolicy:
         literally named with the dots and as a nested one. Empty outside ``allow`` mode,
         and for a collection allowed whole.
         """
-        if self.mode != "allow" or any(_table_matches(name, collection) for name in self.tables):
+        if self.mode != "allow" or any(self._table(name, collection) for name in self.tables):
             return []
         lets = _AQL_FOLD_LETS.format(k="k")
         names = f"(FOR k IN ATTRIBUTES({var}) {lets}RETURN kFolded)"
@@ -328,7 +360,9 @@ class ConsentPolicy:
         The snapshot never held withheld attributes, but a model can still guess one, and
         an allowed nested path keeps its parent object in the sample, which the parent's
         own mapping must not claim. Foreign-key relationships over a withheld field go
-        too. Returns how many elements were removed; the caller reports only the count.
+        too, and so does an entity property the conceptual model declares with no mapping,
+        which is read from the attribute named after it (ADR-0008 D3). Returns how many
+        elements were removed; the caller reports only the count.
         """
         pm = data.get("physicalMapping")
         if not isinstance(pm, dict):
@@ -356,10 +390,14 @@ class ConsentPolicy:
                 if collection is None or not isinstance(props, dict):
                     continue
                 for prop, mapping in list(props.items()):
-                    if not self.allows_attribute(collection, _property_path(prop, mapping)):
+                    if self.serves_withheld(collection, _property_path(prop, mapping)):
                         del props[prop]
                         _drop_conceptual_property(cs, conceptual_key, name_key, element, prop)
                         removed += 1
+        for element, collection, prop in _unmapped_entity_properties(cs, pm):
+            if self.serves_withheld(collection, prop):
+                _drop_conceptual_property(cs, "entities", "name", element, prop)
+                removed += 1
         return removed
 
     def output_violations(self, data: dict[str, Any]) -> int:
@@ -367,7 +405,9 @@ class ConsentPolicy:
 
         The backstop after :meth:`withhold_from_analysis`, never the enforcement: the
         same names contextual-data-fabric admission reads (collections, property
-        locations) plus type fields and foreign-key fields.
+        locations, an entity property with no mapping by its name) plus type and labels
+        fields and foreign-key fields. A document entity mapping that names no collection
+        counts too: what it reads cannot be checked.
         """
         pm = data.get("physicalMapping")
         if not isinstance(pm, dict):
@@ -385,15 +425,21 @@ class ConsentPolicy:
                     count += 1
                 collection = _mapping_collection(entry)
                 if collection is None:
+                    # A document entity's mapping names no collection: nothing it reads can
+                    # be checked (admission skips it too), so it is not offered.
+                    count += section == "entities"
                     continue
-                if isinstance(entry.get("typeField"), str) and not self.allows_attribute(
-                    collection, entry["typeField"]
-                ):
-                    count += 1
+                for key in ("typeField", "labelsField"):
+                    if isinstance(entry.get(key), str) and self.serves_withheld(collection, entry[key]):
+                        count += 1
                 props = entry.get("properties")
                 for prop, mapping in props.items() if isinstance(props, dict) else []:
-                    if not self.allows_attribute(collection, _property_path(prop, mapping)):
+                    if self.serves_withheld(collection, _property_path(prop, mapping)):
                         count += 1
+        raw_cs = data.get("conceptualSchema")
+        for _, collection, prop in _unmapped_entity_properties(raw_cs if isinstance(raw_cs, dict) else {}, pm):
+            if self.serves_withheld(collection, prop):
+                count += 1
         return count
 
     def _foreign_key_offered(self, entry: Mapping[str, Any]) -> bool:
@@ -402,7 +448,7 @@ class ConsentPolicy:
                 isinstance(collection, str)
                 and self.allows_collection(collection)
                 and all(
-                    isinstance(f, str) and (f in SYSTEM_FIELDS or self.allows_attribute(collection, f))
+                    isinstance(f, str) and (f in SYSTEM_FIELDS or not self.serves_withheld(collection, f))
                     for f in (fields if isinstance(fields, list) else [])
                 )
             )
@@ -461,11 +507,15 @@ class ConsentPolicy:
                 raise ConsentError(AMBIGUOUS)
             seen.setdefault(folded, name)
 
+    def _table(self, declared: str, collection: str) -> bool:
+        # One rule per mode, for ``tables`` and ``columns`` keys alike (ADR-0008 D1).
+        return (_table_may_be if self.mode == "exclude" else _table_matches)(declared, collection)
+
     def _listed(self, collection: str) -> list[str]:
-        return [path for key, paths in self.columns if _table_matches(key, collection) for path in paths]
+        return [path for key, paths in self.columns if self._table(key, collection) for path in paths]
 
     def _offered(self, collection: str, path: str | None) -> bool:
-        whole = any(_table_matches(name, collection) for name in self.tables)
+        whole = any(self._table(name, collection) for name in self.tables)
         listed = self._listed(collection)
         if self.mode == "exclude":
             if whole:
@@ -555,6 +605,26 @@ def _drop_conceptual_property(cs: Mapping[str, Any], key: str, name_key: str, el
             ]
 
 
+def _unmapped_entity_properties(cs: Mapping[str, Any], pm: Mapping[str, Any]) -> Iterator[tuple[str, str, str]]:
+    """``(entity, collection, property)`` for each property a conceptual entity declares
+    with no mapping in its physical entity: read from the attribute named after it
+    (ADR-0008 D3), as :func:`.csi.to_csi` writes it. Relationships are not read by name."""
+    entities, mapped = cs.get("entities"), pm.get("entities")
+    if not isinstance(entities, list) or not isinstance(mapped, dict):
+        return
+    for item in entities:
+        entry = mapped.get(item.get("name")) if isinstance(item, dict) else None
+        collection = _mapping_collection(entry) if isinstance(entry, dict) else None
+        if collection is None or not isinstance(entry, dict):
+            continue
+        raw = entry.get("properties")
+        props: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        for p in list(item.get("properties") or []):
+            name = p.get("name") if isinstance(p, dict) else p
+            if isinstance(name, str) and name not in props:
+                yield item["name"], collection, name
+
+
 def same_consent(recorded: Any, policy: ConsentPolicy | None) -> bool:
     """Whether a result's recorded ``consent`` is exactly ``policy``'s identity.
 
@@ -572,7 +642,7 @@ def load_consent(declaration: bytes | str | os.PathLike[str], *, expected_source
     never a file name), or a path, which is read once. The fingerprint is the SHA-256 of
     exactly those bytes, so it equals the hash contextual-data-fabric records for the file
     (provisional U1). The declaration must pass the published JSON Schema and the checks
-    the schema cannot express (provisional U12), and its ``sourceId`` must equal
+    the schema cannot express (no repeated keys, ADR-0008 D1), and its ``sourceId`` must equal
     ``expected_source_id`` (see :func:`default_source_id`).
 
     Raises :class:`ConsentError`, with a fixed message, for anything else.

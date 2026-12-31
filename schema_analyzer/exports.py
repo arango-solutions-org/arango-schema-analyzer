@@ -8,6 +8,7 @@ from .mapping import PhysicalMapping
 from .owl_export import (
     _W3C_PREFIXES,
     _mapped_schema,
+    _property_field,
     _property_multi_valued,
     _property_path,
     _sanitize_iri_local,
@@ -34,7 +35,24 @@ _ENTITY_RESOLUTION_KEYS = (
     "labelValue",
     "aliases",
 )
-_RELATIONSHIP_RESOLUTION_KEYS = ("style", "edgeCollectionName", "typeField", "typeValue")
+# A relationship without an edge collection says where its join is instead:
+# ``FOREIGN_KEY`` and ``JOIN_TABLE`` share the two collections, each has its own fields.
+_RELATIONSHIP_RESOLUTION_KEYS = (
+    "style",
+    "edgeCollectionName",
+    "typeField",
+    "typeValue",
+    "labelsField",
+    "fromCollection",
+    "fromFields",
+    "toCollection",
+    "toKeyFields",
+    "joinCollection",
+    "joinFromFields",
+    "joinFromParentFields",
+    "joinToFields",
+    "joinToParentFields",
+)
 
 
 def _physical_block(mapping: Any, keys: tuple[str, ...]) -> dict[str, Any]:
@@ -115,9 +133,10 @@ def _export_sparql(
                 "localName": local,
                 "label": attr,
                 "domain": domain_iri,
-                # The physical document field the literal lives in, plus the
-                # owning entity's collection resolution.
-                "attribute": attr,
+                # The document field the literal is stored in, which a renamed
+                # property does not share its name with, plus the owning
+                # entity's collection resolution.
+                "attribute": _property_field(pm_entities.get(name), attr),
                 "physical": phys,
             }
             # A value inside a nested object (issue #33): one name per level, so a

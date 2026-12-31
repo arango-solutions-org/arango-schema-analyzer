@@ -3,6 +3,11 @@
 **Target:** `arango-schema-analyzer/docs/PRD.md`
 **Status:** PROPOSED — requires acceptance via `/prd-sync` (per CLAUDE.md: PRD patches are never auto-applied)
 
+**Shipped since this was written** (separately; none of it is this proposal, so check the overlap before
+accepting): opt-in nested fields (`nestedFieldDepth`, 0.18.0), list-valued attributes marked
+`multiValued` (0.20.0), and measured copying of endpoint fields onto edges
+(`measureDenormalization`, 0.24.0, reported under `metadata.vci.denormalizationStatus`).
+
 **Companions (this is deliberately cross-project):**
 - `r2g/docs/internal/PLAN-denormalization-analysis.md` (r2g PRD "Phase 11") — the
   relational-side design this converges with. The `DenormFinding` model and the
