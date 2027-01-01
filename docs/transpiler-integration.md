@@ -11,7 +11,7 @@ Two entry points, both stable and JSON-serializable:
 |---|---|---|---|
 | Cypher resolution index | `build_cypher_resolution_index(analysis)` | `resolve` | Cypher → AQL |
 | SPARQL vocabulary view | `export_mapping(analysis, target="sparql")` | `export` (`exportTarget=sparql`) | SPARQL → AQL |
-| Raw bundle | `export_mapping(analysis, target="cypher")` | `export` (`exportTarget=cypher`) | anything (raw conceptual + mapping) |
+| Raw bundle | `export_mapping(analysis, target="cypher")` | `export` (`exportTarget=cypher`) | anything (raw conceptual + mapping, without `geometry` and `embedding`) |
 
 All AQL fragments are **injection-safe**: collection and discriminator values are
 passed as bind variables, never string-interpolated. Never reconstruct AQL by

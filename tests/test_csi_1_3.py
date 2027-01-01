@@ -7,18 +7,24 @@ the same mappings.
 from __future__ import annotations
 
 import copy
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 import schema_analyzer.analyzer as analyzer_mod
 from schema_analyzer.analyzer import AgenticSchemaAnalyzer
+from schema_analyzer.cache import FilesystemCache
 from schema_analyzer.csi import CSI_VERSION_SEARCH, from_csi, to_csi, validate_csi
 from schema_analyzer.csi.id_carry import property_locations
 from schema_analyzer.enrichment import _set_aside_llm_search_keys
 from schema_analyzer.errors import SchemaAnalyzerError
+from schema_analyzer.incremental import _drop_llm_guesses
 from schema_analyzer.tool import run_tool
 from schema_analyzer.tool_contract_v1 import validate_response_v1
+from schema_analyzer.types import AnalysisResult
+from schema_analyzer.utils import normalize_analysis_dict
 
 from .test_label_aliases_llm import _Provider
 from .test_nested_fields import NestedFakeDB
@@ -190,7 +196,7 @@ def test_malformed_pair_fields_are_refused_not_crashed_on_with_a_previous() -> N
 
 def test_an_llm_written_key_is_set_aside() -> None:
     data = _analysis({"p": {"field": "p", "geometry": "point", "embedding": {"of": "zzz"}}, "body": {"field": "body"}})
-    _set_aside_llm_search_keys(data)
+    assert _set_aside_llm_search_keys(data["physicalMapping"]) == ["Place.p"]
     props = data["physicalMapping"]["entities"]["Place"]["properties"]
     assert props == {
         "p": {"field": "p", "x-geometry": "point", "x-embedding": {"of": "zzz"}},
@@ -236,3 +242,144 @@ def test_both_keys_are_reachable_through_run_tool() -> None:
     assert resp["ok"] is True, resp
     assert validate_response_v1(resp) == []
     assert resp["result"]["csi"]["csiVersion"] == "1.3"
+
+
+# ── answers a model gave an earlier release ──────────────────────────────
+
+_GEO_INDEX = {"type": "geo", "name": "g", "fields": ["loc"], "geo_json": False}
+
+
+def _geo_db(monkeypatch: pytest.MonkeyPatch) -> NestedFakeDB:
+    db = NestedFakeDB({"places": [{"_key": str(i), "loc": [i, 1], "body": "t"} for i in range(3)]})
+    monkeypatch.setattr(type(db.collections()["places"]), "indexes", lambda self: [_GEO_INDEX])
+    return db
+
+
+def _as_0_26_2_wrote_it(result: dict[str, Any]) -> dict[str, Any]:
+    """*result* with the keys a model guessed still plain, and no record of its options."""
+    place = (result.get("physicalMapping") or result["physical_mapping"])["entities"]["Place"]
+    place["properties"]["loc"] = {"field": "loc", "geometry": {"encoding": "lonLatArray"}}
+    place["properties"]["body"] = {"field": "body", "embedding": {"of": "loc"}}
+    place["indexes"] = [{"type": "geo", "name": "g", "fields": ["loc"], "geoJson": True}]
+    for key in ("optionsFingerprint", "options_fingerprint"):
+        result["metadata"].pop(key, None)
+    return result
+
+
+def _llm_analyzer(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> AgenticSchemaAnalyzer:
+    written = {"style": "COLLECTION", "collectionName": "places", "properties": {"loc": {"field": "loc"}}}
+    monkeypatch.setattr(analyzer_mod, "create_provider", lambda name, *, api_key: _Provider({"Place": written}))
+    return AgenticSchemaAnalyzer(llm_provider="openai", api_key="k", model="m", **kwargs)
+
+
+def _dump(result: AnalysisResult) -> dict[str, Any]:
+    return normalize_analysis_dict(result.model_copy(deep=True))
+
+
+def test_a_guess_cached_by_an_earlier_release_is_set_aside(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    db = _geo_db(monkeypatch)
+    analyzer = _llm_analyzer(monkeypatch, cache=FilesystemCache(tmp_path))
+    analyzer.analyze_physical_schema(db)
+    (entry,) = tmp_path.glob("*.json")
+    entry.write_text(json.dumps(_as_0_26_2_wrote_it(json.loads(entry.read_text()))))
+
+    result = analyzer.analyze_physical_schema(db)
+    assert result.metadata.cache_hit is True
+    place = result.physical_mapping["entities"]["Place"]
+    assert place["properties"]["loc"] == {"field": "loc", "x-geometry": {"encoding": "lonLatArray"}}
+    assert place["properties"]["body"] == {"field": "body", "x-embedding": {"of": "loc"}}
+    assert place["indexes"][0]["geoJson"] is False, "the flag must come from the database"
+    assert to_csi(result)["csiVersion"] != "1.3"
+
+
+@pytest.mark.parametrize("refresh", ["unchanged", "stats_only"])
+def test_a_guess_in_a_prior_from_an_earlier_release_is_set_aside(monkeypatch: pytest.MonkeyPatch, refresh: str) -> None:
+    db = _geo_db(monkeypatch)
+    analyzer = _llm_analyzer(monkeypatch)
+    prior = _as_0_26_2_wrote_it(_dump(analyzer.analyze_physical_schema(db, use_cache=False)))
+    if refresh == "stats_only":
+        prior["metadata"]["countsFingerprint"] = "other"
+    before = copy.deepcopy(prior)
+
+    result = analyzer.analyze_incremental(db, prior=prior)
+    assert result.metadata.incremental_refresh == refresh
+    assert prior == before
+    place = result.physical_mapping["entities"]["Place"]
+    assert place["properties"]["loc"] == {"field": "loc", "x-geometry": {"encoding": "lonLatArray"}}
+    assert "geoJson" not in place["indexes"][0]
+    (warning,) = [w for w in result.metadata.warnings if "x-geometry" in w]
+    assert "Place.loc, Place.body" in warning
+
+    # The result is no longer an old one, so what a person adds to it now stays.
+    edited = _dump(result)
+    edited["physicalMapping"]["entities"]["Place"]["properties"]["loc"] = {
+        "field": "loc",
+        "geometry": {"encoding": "lonLatArray"},
+    }
+    again = analyzer.analyze_incremental(db, prior=edited)
+    assert again.metadata.incremental_refresh == "unchanged"
+    assert again.physical_mapping["entities"]["Place"]["properties"]["loc"]["geometry"] == {"encoding": "lonLatArray"}
+
+
+def test_a_key_added_to_an_old_baseline_is_a_persons_and_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _geo_db(monkeypatch)
+    prior = _dump(AgenticSchemaAnalyzer().analyze_physical_schema(db, use_cache=False))
+    (name,) = prior["physicalMapping"]["entities"]
+    prior["physicalMapping"]["entities"][name]["properties"]["loc"] = {"geometry": {"encoding": "geojson"}}
+    del prior["metadata"]["optionsFingerprint"]
+    result = AgenticSchemaAnalyzer().analyze_incremental(db, prior=prior)
+    assert result.metadata.incremental_refresh == "unchanged"
+    assert result.physical_mapping["entities"][name]["properties"]["loc"] == {"geometry": {"encoding": "geojson"}}
+
+
+def test_the_warning_stays_within_what_the_contract_accepts() -> None:
+    warnings: list[str] = []
+    props = {f"p{i}": {"geometry": {"encoding": "geojson"}} for i in range(1000)}
+    _drop_llm_guesses(_analysis(props)["physicalMapping"], warnings)
+    assert "and 990 more" in warnings[0]
+    assert len(warnings[0]) < 4096
+
+
+# ── the export and the tool contract ─────────────────────────────────────
+
+_METADATA = {
+    "confidence": 1.0,
+    "timestamp": "2026-01-01T00:00:00Z",
+    "analyzedCollectionCounts": {"documentCollections": 1, "edgeCollections": 0},
+    "detectedPatterns": [],
+}
+
+
+def test_the_cypher_export_leaves_both_keys_out() -> None:
+    analysis = _analysis(
+        {
+            "loc": {"field": "l", "geometry": {"encoding": "geojson"}},
+            "pair": {"geometry": PAIR},
+            "vec": {"field": "v", "embedding": {"of": "loc"}},
+        }
+    )
+    analysis["metadata"] = _METADATA
+    before = copy.deepcopy(analysis)
+    resp = run_tool({"contractVersion": "1", "operation": "export", "input": {"analysis": analysis}})
+    assert resp["ok"] is True, resp
+    props = resp["result"]["export"]["physicalMapping"]["entities"]["Place"]["properties"]
+    assert props == {"loc": {"field": "l"}, "vec": {"field": "v"}}
+    assert analysis == before
+
+
+def test_run_tool_returns_a_prior_with_a_point_in_two_attributes(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _geo_db(monkeypatch)
+    monkeypatch.setattr("schema_analyzer.tool._connect_db", lambda conn: db)
+    request = {
+        "contractVersion": "1",
+        "operation": "analyze",
+        "connection": {"url": "http://localhost:8529", "database": "d", "username": "root"},
+    }
+    prior = run_tool(request)["result"]["analysis"]
+    (name,) = prior["physicalMapping"]["entities"]
+    prior["physicalMapping"]["entities"][name]["properties"]["spot"] = {"geometry": PAIR}
+    resp = run_tool({**request, "input": {"previousAnalysis": prior}})
+    assert resp["ok"] is True, resp
+    analysis = resp["result"]["analysis"]
+    assert analysis["metadata"]["incrementalRefresh"] == "unchanged"
+    assert analysis["physicalMapping"]["entities"][name]["properties"]["spot"] == {"geometry": PAIR}

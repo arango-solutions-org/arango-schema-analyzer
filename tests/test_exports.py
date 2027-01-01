@@ -171,9 +171,15 @@ def test_external_schema_file_matches_inline_schema() -> None:
     pm = ext["$defs"]["AnalysisOutput"]["properties"]["physicalMapping"]
     ent_item = pm["properties"]["entities"]["additionalProperties"]
     rel_item = pm["properties"]["relationships"]["additionalProperties"]
+    assert _PROPERTY_MAPPING_SCHEMA["anyOf"] == [{"required": ["field"]}, {"required": ["path"]}]
     for item in (ent_item, rel_item):
         prop = item["properties"]["properties"]["additionalProperties"]
-        assert prop["anyOf"] == _PROPERTY_MAPPING_SCHEMA["anyOf"] == [{"required": ["field"]}, {"required": ["path"]}]
+        rules = list(prop["anyOf"])
+        if item is ent_item:
+            # The one difference: a result may hold a point stored in two attributes, which
+            # a person added (issue #45). A model's answer must name one location.
+            assert rules.pop()["required"] == ["geometry"]
+        assert rules == _PROPERTY_MAPPING_SCHEMA["anyOf"]
         assert prop["not"] == _PROPERTY_MAPPING_SCHEMA["not"] == {"required": ["field", "path"]}
         assert prop["properties"] == _PROPERTY_MAPPING_SCHEMA["properties"]
     assert rel_item["not"] == {"required": ["collectionName"]}
