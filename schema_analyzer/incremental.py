@@ -26,7 +26,9 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from ._arango import is_edge_type
+from .baseline import mark_geo_index_flags
 from .conceptual import _merge_repeated_relationship_types
+from .enrichment import _set_aside_llm_search_keys
 from .provenance import compute_valid_time, prior_valid_from, producer_versions, stamp_temporal_provenance
 from .snapshot import fingerprint_physical_counts, fingerprint_physical_shape
 from .statistics import STATISTICS_STATUS_SKIPPED_NO_DB, compute_statistics
@@ -115,6 +117,24 @@ def coerce_prior(prior: AnalysisResult | dict[str, Any]) -> AnalysisResult:
     return AnalysisResult(conceptual_schema=conceptual, physical_mapping=physical, metadata=metadata)
 
 
+def _drop_llm_guesses(physical: dict[str, Any], warnings: list[str]) -> None:
+    """Clean a mapping a model wrote before the analyzer checked these keys (issue #45).
+
+    ``geometry`` / ``embedding`` are set aside under ``x-``, with a warning, since a person
+    may have added them since. A geo index's ``geoJson`` is removed: absent means not known,
+    and no snapshot is at hand to read it from.
+    """
+    changed = _set_aside_llm_search_keys(physical)
+    if changed:
+        more = f" and {len(changed) - 10} more" if len(changed) > 10 else ""
+        warnings.append(
+            "The prior analysis is from a release that did not check geometry and embedding; kept as "
+            f"x-geometry / x-embedding, which readers ignore: {', '.join(changed[:10])}{more}. "
+            "Add them to this result to use them."
+        )
+    mark_geo_index_flags(physical, {})
+
+
 def revalidated_copy(pr: AnalysisResult) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Carry ``pr`` forward when the shape fingerprint matched the live database.
 
@@ -126,6 +146,9 @@ def revalidated_copy(pr: AnalysisResult) -> tuple[dict[str, Any], dict[str, Any]
     Relationship rows repeating a type, as a prior from an earlier release may have
     (issue #53), are merged as the analyzer merges them; rows that cannot be merged
     raise ``VALIDATION_ERROR``.
+
+    A model's answer from a release before CSI 1.3, known by its missing options
+    fingerprint, also loses what that release let through: see :func:`_drop_llm_guesses`.
     """
     completed = now_iso()
     conceptual = copy.deepcopy(pr.conceptual_schema)
@@ -133,6 +156,8 @@ def revalidated_copy(pr: AnalysisResult) -> tuple[dict[str, Any], dict[str, Any]
     merged = {"conceptualSchema": conceptual, "metadata": {"warnings": list(pr.metadata.warnings)}}
     _merge_repeated_relationship_types(merged)
     conceptual = merged["conceptualSchema"]
+    if pr.metadata.options_fingerprint is None and not pr.metadata.used_baseline:
+        _drop_llm_guesses(physical, merged["metadata"]["warnings"])
     stamp_temporal_provenance({"conceptualSchema": conceptual, "physicalMapping": physical}, now=completed)
     valid_time, valid_time_source, predecessor = compute_valid_time(
         completed_at=completed,

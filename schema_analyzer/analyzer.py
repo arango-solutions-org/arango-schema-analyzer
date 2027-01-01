@@ -719,6 +719,10 @@ class AgenticSchemaAnalyzer:
                     logger.info("Ignoring cached analysis that cannot be merged: %s", e)
                     cached = None
             if cached:
+                # Only an analysis writes the cache, so a geometry or embedding in an entry is
+                # a model's guess, cached before CSI 1.3, and so is its geo index flag.
+                _set_aside_llm_search_keys(parsed.physical_mapping)
+                _apply_geo_index_flags({"physicalMapping": parsed.physical_mapping}, snapshot)
                 stamped = self._stamp_metadata(
                     parsed.metadata,
                     prov=prov,
@@ -911,9 +915,12 @@ class AgenticSchemaAnalyzer:
         if same_options and status not in (CHANGE_SHAPE_CHANGED, CHANGE_NO_CACHE):
             try:
                 if status == CHANGE_STATS_CHANGED:
-                    return refresh_statistics(db, pr, exclude_collections=exclude_collections)
+                    refreshed = refresh_statistics(db, pr, exclude_collections=exclude_collections)
+                    refreshed.metadata.options_fingerprint = prior_options
+                    return refreshed
                 # unchanged — the fingerprint match just revalidated every element.
                 conceptual, physical, update = revalidated_copy(pr)
+                update["options_fingerprint"] = prior_options
                 update["incremental_refresh"] = "unchanged"
                 update["cache_hit"] = True
                 return AnalysisResult(
@@ -1046,7 +1053,7 @@ class AgenticSchemaAnalyzer:
             repair_attempts = outcome.repair_attempts
             if prep.field_name_map:
                 data = unmask_field_names(data, prep.field_name_map)
-            _set_aside_llm_search_keys(data)
+            _set_aside_llm_search_keys(data.get("physicalMapping"))
             _apply_collection_name_allowlist(data, prep.snapshot, warnings)
             _apply_reconciliation(data, prep.snapshot, warnings, multi_label=prep.entity_strategy == "labels")
             # Here too, so rows that cannot be merged fall back to the baseline like any

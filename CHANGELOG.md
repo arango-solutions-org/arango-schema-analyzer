@@ -9,7 +9,10 @@
   `"1.3"`; every other document is written as before. `validate_csi` checks both keys, and
   `to_csi` refuses a malformed one. The analyzer does not detect them yet: they come from
   `from_csi` or from a person. A `geometry` or `embedding` an LLM writes is kept as
-  `x-geometry` / `x-embedding`, which readers ignore. arango-sparql-py reads 1.3 from 0.18.0
+  `x-geometry` / `x-embedding`, which readers ignore, also in a model's answer that an
+  earlier release cached or that is passed as the prior analysis; the second case adds a
+  warning naming the properties. The `cypher` export leaves both keys out, and with them the
+  mapping entry of a point stored in two attributes. arango-sparql-py reads 1.3 from 0.18.0
   on; contextual-data-fabric refuses it for now.
 - **Geo indexes say `geoJson` (#45).** An `indexes` entry of type `geo` carries the flag as
   the database reports it, also when an LLM wrote the mapping. An index made without it, the

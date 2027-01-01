@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from .csi import PROPERTY_SEARCH_KEYS
+from .csi.id_carry import is_lat_lon_pair
 from .defaults import DEFAULT_OWL_BASE_IRI, DEFAULT_OWL_PHYSICAL_IRI
 from .errors import SchemaAnalyzerError
 from .mapping import PhysicalMapping
@@ -61,13 +63,39 @@ def _physical_block(mapping: Any, keys: tuple[str, ...]) -> dict[str, Any]:
     return {k: mapping[k] for k in keys if k in mapping and mapping[k] is not None}
 
 
+def _without_search_keys(physical: Any) -> Any:
+    """*physical* without CSI 1.3's ``geometry`` and ``embedding``, which only CSI carries.
+
+    A point stored in two attributes (``latLonPair``) has no other location, so its entry
+    goes too. Copies what it changes.
+    """
+    entities = physical.get("entities") if isinstance(physical, dict) else None
+    if not isinstance(entities, dict):
+        return physical
+    out: dict[str, Any] = {}
+    for name, spec in entities.items():
+        props = spec.get("properties") if isinstance(spec, dict) else None
+        if isinstance(props, dict):
+            kept = {
+                prop: {k: v for k, v in entry.items() if k not in PROPERTY_SEARCH_KEYS}
+                if isinstance(entry, dict)
+                else entry
+                for prop, entry in props.items()
+                if not (isinstance(entry, dict) and is_lat_lon_pair(entry))
+            }
+            spec = {**spec, "properties": kept}
+        out[name] = spec
+    return {**physical, "entities": out}
+
+
 def export_mapping(analysis: AnalysisResult | dict[str, Any], target: str = "cypher") -> dict[str, Any]:
     """Export the analysis into a stable JSON contract consumable by transpilers.
 
     Supported targets:
 
     * ``"cypher"`` — the normalized ``{conceptualSchema, physicalMapping,
-      metadata}`` bundle that the Cypher transpiler consumes directly. See
+      metadata}`` bundle that the Cypher transpiler consumes directly, without the
+      ``geometry`` and ``embedding`` of a property mapping (only CSI carries them). See
       :func:`build_cypher_resolution_index` for a flattened label/rel-type → AQL
       lookup built on top of this.
     * ``"sparql"`` — an RDF vocabulary view (classes, object properties with
@@ -86,7 +114,7 @@ def export_mapping(analysis: AnalysisResult | dict[str, Any], target: str = "cyp
 
     return {
         "conceptualSchema": data.get("conceptualSchema"),
-        "physicalMapping": data.get("physicalMapping"),
+        "physicalMapping": _without_search_keys(data.get("physicalMapping")),
         "metadata": data.get("metadata"),
     }
 

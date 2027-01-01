@@ -142,21 +142,24 @@ def _apply_geo_index_flags(data: dict[str, Any], snapshot: dict[str, Any]) -> No
     mark_geo_index_flags(data.get("physicalMapping"), snapshot)
 
 
-def _set_aside_llm_search_keys(data: dict[str, Any]) -> None:
+def _set_aside_llm_search_keys(physical: Any) -> list[str]:
     """Keep an LLM-written ``geometry`` / ``embedding`` as ``x-geometry`` / ``x-embedding`` (PRD CSI 1.3).
 
     Readers act on the plain keys, and a wrong guess swaps the axes or searches the
-    wrong text without an error. They ignore an ``x-`` key.
+    wrong text without an error. They ignore an ``x-`` key. Mutates the physical mapping
+    and returns the properties it changed, as ``Entity.property``.
     """
-    physical = data.get("physicalMapping")
+    changed: list[str] = []
     entities = physical.get("entities") if isinstance(physical, dict) else None
-    for spec in entities.values() if isinstance(entities, dict) else []:
+    for entity, spec in entities.items() if isinstance(entities, dict) else ():
         props = spec.get("properties") if isinstance(spec, dict) else None
         if not isinstance(props, dict):
             continue
         for name, entry in list(props.items()):
             if isinstance(entry, dict) and any(key in entry for key in PROPERTY_SEARCH_KEYS):
                 props[name] = prefix_unknown_keys(entry, set(entry) - set(PROPERTY_SEARCH_KEYS))
+                changed.append(f"{entity}.{name}")
+    return changed
 
 
 def _apply_nested_fields(data: dict[str, Any], snapshot: dict[str, Any]) -> None:
