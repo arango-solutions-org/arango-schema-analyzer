@@ -246,3 +246,8 @@ positive examples, then anything checked and deliberately left alone.
   folded the vocabularies too, which let one word name a domain and read the `intelligence`
   pack as `graphrag`: compare detection on the bundled packs after any scoring change. Still
   open: entity-name clashes in `baseline.py` (needs a PRD rule).
+- **2026-12-31, fixed the last finding** from the second audit: entity-name clashes in
+  `baseline.py`, by the relationships' rule (`_unique_names` serves both). Names are decided
+  before anything refers to them. A new pass that looks up an entity by a type value must
+  also look at the collection (`_entity_of_type`), and one that compares entity names must
+  expect the `_VIA_<COLLECTION>` ending, as `shard_families` does.
