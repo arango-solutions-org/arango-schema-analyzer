@@ -206,7 +206,9 @@ def detect_shard_families(
             continue
         names = [m["entity"] for m in members]
         suffix = _common_suffix(names, min_suffix_len)
-        if suffix is None:
+        if suffix is None or suffix.startswith(("_VIA_", "VIA_")):
+            # ``_VIA_<COLLECTION>`` tells clashing names apart (PRD §3.4): entities that
+            # share only that share a collection, not a kind.
             continue
 
         family_name = suffix.lstrip("_")

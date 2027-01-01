@@ -359,17 +359,38 @@ def _mapping(entities: dict, relationships: dict | None = None) -> dict:
     }
 
 
-def test_an_entity_name_clash_is_reported_not_claimed_as_backfilled() -> None:
+def test_an_entity_name_clash_is_backfilled_under_a_qualified_name() -> None:
     snapshot = _minimal_snapshot(_doc_col("staff"), _doc_col("users", inferred_entity_type="User"), _doc_col("logs"))
     data = _mapping({"User": {"style": "COLLECTION", "collectionName": "staff"}})
     warnings: list[str] = []
     _apply_reconciliation(data, snapshot, warnings)
 
     summary = data["metadata"]["reconciliation"]
-    assert summary["backfilled_collections"] == ["logs"]
-    assert summary["unmapped_collections"] == ["users"]
-    assert data["physicalMapping"]["entities"]["User"]["collectionName"] == "staff"
-    assert any("not mapped: users" in w for w in warnings)
+    assert summary["backfilled_collections"] == ["logs", "users"]
+    entities = data["physicalMapping"]["entities"]
+    assert entities["User"]["collectionName"] == "staff"
+    assert entities["User_VIA_USERS"]["collectionName"] == "users"
+    conceptual = {e["name"]: e for e in data["conceptualSchema"]["entities"]}
+    assert set(conceptual) == set(entities)
+    assert conceptual["User_VIA_USERS"]["labels"] == ["User_VIA_USERS"]
+
+
+def test_a_backfilled_relationship_points_at_the_qualified_entity() -> None:
+    edge = _edge_col("follows")
+    edge["edge_endpoints"] = {"from_collections": ["users"], "to_collections": ["staff"]}
+    snapshot = _minimal_snapshot(_doc_col("staff"), _doc_col("users", inferred_entity_type="User"), edge)
+    data = _mapping({"User": {"style": "COLLECTION", "collectionName": "staff"}})
+    reconcile_physical_mapping(data, snapshot)
+    (rel,) = data["conceptualSchema"]["relationships"]
+    assert (rel["fromEntity"], rel["toEntity"]) == ("User_VIA_USERS", "User")
+
+
+def test_a_backfilled_name_is_free_in_the_conceptual_schema_too() -> None:
+    snapshot = _minimal_snapshot(_doc_col("staff"), _doc_col("users", inferred_entity_type="User"))
+    data = _mapping({"User": {"style": "COLLECTION", "collectionName": "staff"}})
+    data["conceptualSchema"]["entities"].append({"name": "User_VIA_USERS", "properties": []})
+    reconcile_physical_mapping(data, snapshot)
+    assert data["physicalMapping"]["entities"]["User_VIA_USERS_2"]["collectionName"] == "users"
 
 
 def test_an_entry_whose_collection_was_stripped_is_filled_in() -> None:
@@ -387,8 +408,10 @@ def test_a_union_entry_is_not_taken_for_one_missing_its_collection() -> None:
     union = {"style": "UNION", "members": ["Admin", "Guest"]}
     data = _mapping({"User": union})
     summary = reconcile_physical_mapping(data, snapshot)
-    assert summary is not None and summary["unmapped_collections"] == ["users"]
-    assert data["physicalMapping"]["entities"]["User"] == union
+    assert summary is not None and summary["backfilled_collections"] == ["users"]
+    entities = data["physicalMapping"]["entities"]
+    assert entities["User"] == union
+    assert entities["User_VIA_USERS"]["collectionName"] == "users"
 
 
 def test_a_relationship_type_clash_is_backfilled_under_a_qualified_type() -> None:

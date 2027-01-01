@@ -25,6 +25,20 @@
   fingerprint is the same as before.
 
 ### Fixed
+- **Entities with the same name no longer overwrite each other.** When two document
+  collections gave one entity name (`user` and `users`, or a `Person` label in two
+  collections), only the last one was in the mapping, and the other collection's documents
+  could not be queried. The first collection by name now keeps the plain name and the others
+  are named `<name>_VIA_<COLLECTION>`, as relationship types already are. Relationship
+  endpoints and subtype proposals use the new names; an endpoint that could be either
+  entity is `Any`. Nothing changes for a database without such a clash.
+  - **Which collection has the plain name can change**, because it used to be the last one
+    listed.
+  - On the LLM path, a collection left out because of such a clash is now added the same way.
+    `reconciliation.unmapped_collections`, which listed it, is no longer written.
+  - A label is an alias of one entity only.
+  - A cached or prior analysis is reused until the database changes. Run once with
+    `useCache: false`, and without a prior analysis, to get the missing entities.
 - **JSON-LD keeps every superclass.** A class with several parents kept only the last one,
   while Turtle listed them all. `rdfs:subClassOf` is now a list when there are several, and
   still a single object when there is one.

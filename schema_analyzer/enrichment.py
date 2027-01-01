@@ -111,12 +111,6 @@ def _apply_reconciliation(
             len(backfilled),
             backfilled,
         )
-    unmapped = summary.get("unmapped_collections") or []
-    if unmapped:
-        warnings.append(
-            "LLM physical mapping omitted collections whose entity name it uses for another collection; "
-            f"not mapped: {', '.join(unmapped)}"
-        )
 
 
 def _apply_label_aliases(data: dict[str, Any]) -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Container
 from typing import Any
 
 from ._arango import geo_index_flag
@@ -126,12 +127,55 @@ def _untyped_documents(snapshot: dict[str, Any], picked: dict[int, str | None]) 
     return out
 
 
+#: A plain entity name → ``(collection, type value or None, final name)`` of each entity
+#: that would have it.
+_EntitiesByPlainName = dict[str, list[tuple[str, str | None, str]]]
+
+
+def _unique_names(rows: list[tuple[str, str, str]]) -> list[str]:
+    """A name of its own for each ``(name, collection, type value)`` row, in the rows' order.
+
+    The physical mapping is keyed by name, so two rows with one name would overwrite each
+    other. The first by collection, then type value, keeps the plain name; the others are
+    qualified as foreign keys are (``<name>_VIA_<COLLECTION>``). So a name does not depend
+    on the order collections are listed in, and never takes a plain name in use.
+    """
+    taken = {name for name, _, _ in rows}
+    claimed: set[str] = set()
+    out = [name for name, _, _ in rows]
+    for i in sorted(range(len(rows)), key=lambda i: rows[i][1:]):
+        name, collection, _ = rows[i]
+        if name in claimed:
+            name = _qualified_name(name, collection, taken)
+            taken.add(name)
+        claimed.add(name)
+        out[i] = name
+    return out
+
+
+def _entity_of_type(raw: str, cols: list[str], by_plain_name: _EntitiesByPlainName) -> str:
+    """The entity an edge's endpoint type *raw* stands for, when its endpoints are in *cols*.
+
+    Only a name that several entities share needs the collections: the one there is meant,
+    and :data:`UNRESOLVED_ENDPOINT` when it is not one.
+    """
+    plain = pascal_case(raw)
+    sharing = by_plain_name.get(plain) or []
+    if len(sharing) < 2:
+        return plain
+    here = [(value, name) for collection, value, name in sharing if not cols or collection in cols]
+    exact = [name for value, name in here if value == raw]
+    names = exact or [name for _, name in here]
+    return names[0] if len(names) == 1 else UNRESOLVED_ENDPOINT
+
+
 def _resolve_endpoints(
     col: dict[str, Any],
     rel_type: str,
     *,
     is_generic: bool,
     collection_to_entities: dict[str, list[str]],
+    by_plain_name: _EntitiesByPlainName,
 ) -> tuple[str, str]:
     """
     Resolve fromEntity / toEntity for a relationship type.
@@ -143,6 +187,8 @@ def _resolve_endpoints(
     4. UNRESOLVED_ENDPOINT ("Any")
     """
     endpoints = col.get("edge_endpoints") or {}
+    from_cols = endpoints.get("from_collections") or []
+    to_cols = endpoints.get("to_collections") or []
 
     if is_generic:
         # Strategy 1: LPG entity type resolution
@@ -151,8 +197,12 @@ def _resolve_endpoints(
         if rel_ep:
             from_types = rel_ep.get("from_entity_types") or []
             to_types = rel_ep.get("to_entity_types") or []
-            from_ent = pascal_case(from_types[0]) if len(from_types) == 1 else UNRESOLVED_ENDPOINT
-            to_ent = pascal_case(to_types[0]) if len(to_types) == 1 else UNRESOLVED_ENDPOINT
+            from_ent = (
+                _entity_of_type(from_types[0], from_cols, by_plain_name)
+                if len(from_types) == 1
+                else UNRESOLVED_ENDPOINT
+            )
+            to_ent = _entity_of_type(to_types[0], to_cols, by_plain_name) if len(to_types) == 1 else UNRESOLVED_ENDPOINT
             return from_ent, to_ent
 
         # Strategy 2: Hybrid per-relation collection resolution
@@ -166,8 +216,6 @@ def _resolve_endpoints(
             return from_ent, to_ent
 
     # Strategy 3 (union-level fallback), and the only one for a dedicated edge collection
-    from_cols = endpoints.get("from_collections") or []
-    to_cols = endpoints.get("to_collections") or []
     from_ent = _resolve_single_entity(from_cols, collection_to_entities)
     to_ent = _resolve_single_entity(to_cols, collection_to_entities)
     return from_ent, to_ent
@@ -416,13 +464,14 @@ def _extract_indexes_for_mapping(col: dict[str, Any]) -> list[dict[str, Any]]:
     return result
 
 
-def add_label_alias(name: str, mapping: dict[str, Any]) -> bool:
+def add_label_alias(name: str, mapping: dict[str, Any], used: Container[str] = ()) -> bool:
     """Keep a label's raw discriminator value as an alias when its entity name differs (PRD §3.3).
 
     PascalCase collapses separators (``FIN_METRIC`` → ``FINMETRIC``), so the raw value —
     the label a query author actually sees in the data — is kept in ``aliases``. Applies
     to ``LABEL`` (``typeValue``) and ``LABELS`` (``labelValue``) mappings, whoever named
-    the entity, and merges into aliases already present. Returns whether it added one.
+    the entity, and merges into aliases already present. A value in ``used``, which already
+    resolves to another entity, is left out. Returns whether it added one.
     """
     style = mapping.get("style")
     raw = mapping.get("typeValue") if style == "LABEL" else mapping.get("labelValue") if style == "LABELS" else None
@@ -430,19 +479,32 @@ def add_label_alias(name: str, mapping: dict[str, Any]) -> bool:
         return False
     aliases = mapping.get("aliases")
     current = [a for a in aliases if isinstance(a, str)] if isinstance(aliases, list) else []
-    if raw in current:
+    if raw in current or raw in used:
         return False
     mapping["aliases"] = [*current, raw]
     return True
 
 
 def add_label_aliases(entities: dict[str, Any]) -> int:
-    """:func:`add_label_alias` over every entity mapping; returns how many aliases it added."""
-    return sum(
-        add_label_alias(name, mapping)
-        for name, mapping in entities.items()
-        if isinstance(name, str) and isinstance(mapping, dict)
-    )
+    """:func:`add_label_alias` over every entity mapping; returns how many aliases it added.
+
+    A label names one entity: a value that is another entity's name or alias is not added.
+    When several collections hold the label, the first by name gets it, as it gets the plain
+    entity name (:func:`_unique_names`).
+    """
+    rows = [(name, m) for name, m in entities.items() if isinstance(name, str) and isinstance(m, dict)]
+    used = {name for name, _ in rows}
+    for _, mapping in rows:
+        aliases = mapping.get("aliases")
+        used.update(a for a in (aliases if isinstance(aliases, list) else []) if isinstance(a, str))
+    added = 0
+    for name, mapping in sorted(
+        rows, key=lambda row: (str(row[1].get("collectionName")), str(row[1].get("typeValue") or ""), row[0])
+    ):
+        if add_label_alias(name, mapping, used):
+            used.add(mapping["aliases"][-1])
+            added += 1
+    return added
 
 
 def mark_list_type_fields(physical_mapping: Any, snapshot: dict[str, Any]) -> None:
@@ -596,6 +658,31 @@ def infer_baseline_from_snapshot(
     # collection_name → [entity_type, ...] for endpoint resolution
     collection_to_entities: dict[str, list[str]] = {}
 
+    # Entity names first: endpoints and subtype proposals refer to them.
+    plain_names: dict[tuple[str, str | None], str] = {}  # (collection, type value) → name
+    for col in collections:
+        if not isinstance(col, dict) or col.get("type") != "document":
+            continue
+        collection_name = col.get("name")
+        if not isinstance(collection_name, str) or not collection_name:
+            continue
+        type_field = (
+            None
+            if collection_per_entity
+            else _pick_best_type_field(col, is_edge=False, max_distinct_values=max_distinct)
+        )
+        picked[id(col)] = type_field
+        if type_field:
+            for raw in _type_values_for_field(col, type_field):
+                plain_names[collection_name, raw] = pascal_case(raw)
+        else:
+            plain_names[collection_name, None] = col.get("inferred_entity_type") or pascal_case(collection_name)
+    unique = _unique_names([(name, c, v or "") for (c, v), name in plain_names.items()])
+    entity_names = dict(zip(plain_names, unique, strict=True))
+    by_plain_name: _EntitiesByPlainName = {}
+    for (collection_name, value), name in plain_names.items():
+        by_plain_name.setdefault(name, []).append((collection_name, value, entity_names[collection_name, value]))
+
     # ── Entities ────────────────────────────────────────────────────────
     for col in collections:
         if not isinstance(col, dict):
@@ -609,12 +696,7 @@ def infer_baseline_from_snapshot(
 
         col_indexes = _extract_indexes_for_mapping(col)
 
-        type_field = (
-            None
-            if collection_per_entity
-            else _pick_best_type_field(col, is_edge=False, max_distinct_values=max_distinct)
-        )
-        picked[id(col)] = type_field
+        type_field = picked[id(col)]
         if type_field:
             if "LPG_LABEL" not in detected_patterns:
                 detected_patterns.append("LPG_LABEL")
@@ -633,7 +715,7 @@ def infer_baseline_from_snapshot(
                 if isinstance(it, dict)
             }
             for raw in _type_values_for_field(col, type_field):
-                ent_name = pascal_case(raw)
+                ent_name = entity_names[collection_name, raw]
                 props = _extract_properties(col, type_value=raw)
                 entity: dict[str, Any] = {
                     "name": ent_name,
@@ -666,14 +748,13 @@ def infer_baseline_from_snapshot(
                         # styles share one field set (#36).
                         "labelValue": raw,
                     }
-                add_label_alias(ent_name, ent_mapping)
                 _add_indexes_and_properties(ent_mapping, col_indexes, props)
                 pm.entities[ent_name] = ent_mapping
                 collection_to_entities.setdefault(collection_name, []).append(ent_name)
         else:
             if "PG_ENTITY_COLLECTION" not in detected_patterns:
                 detected_patterns.append("PG_ENTITY_COLLECTION")
-            ent_name = col.get("inferred_entity_type") or pascal_case(collection_name)
+            ent_name = entity_names[collection_name, None]
             props = _extract_properties(col)
             cs.entities.append({"name": ent_name, "labels": [ent_name], "properties": _conceptual_properties(props)})
             ent_mapping = {"style": "COLLECTION", "collectionName": collection_name}
@@ -716,6 +797,7 @@ def infer_baseline_from_snapshot(
                     rel_type,
                     is_generic=True,
                     collection_to_entities=collection_to_entities,
+                    by_plain_name=by_plain_name,
                 )
                 props = _extract_properties(col, type_value=raw)
                 rel_mapping: dict[str, Any] = {
@@ -746,6 +828,7 @@ def infer_baseline_from_snapshot(
                 rel_type,
                 is_generic=False,
                 collection_to_entities=collection_to_entities,
+                by_plain_name=by_plain_name,
             )
             props = _extract_properties(col)
             rel_mapping = {"style": "DEDICATED_COLLECTION", "edgeCollectionName": collection_name}
@@ -763,27 +846,11 @@ def infer_baseline_from_snapshot(
                 )
             )
 
-    # The physical mapping is keyed by type, so two edge collections yielding one type
-    # would overwrite each other. The first edge collection by name keeps the plain type;
-    # the others are qualified as foreign keys are (``<type>_VIA_<COLLECTION>``), the
-    # conceptual type and the mapping key together, whatever order collections are listed in.
-    taken = {rel_type for rel_type, _, _ in edge_rels}
-    claimed: set[str] = set()
-    names: dict[int, str] = {}
-    for i in sorted(
-        range(len(edge_rels)),
-        key=lambda i: (str(edge_rels[i][2]["edgeCollectionName"]), str(edge_rels[i][2].get("typeValue", ""))),
-    ):
-        rel_type, _, rel_mapping = edge_rels[i]
-        if rel_type in claimed:
-            rel_type = _qualified_name(rel_type, str(rel_mapping["edgeCollectionName"]), taken)
-            taken.add(rel_type)
-        claimed.add(rel_type)
-        names[i] = rel_type
-    for i, (_, rel, rel_mapping) in enumerate(edge_rels):
-        rel["type"] = names[i]
+    rel_names = _unique_names([(t, str(m["edgeCollectionName"]), str(m.get("typeValue", ""))) for t, _, m in edge_rels])
+    for rel_type, (_, rel, rel_mapping) in zip(rel_names, edge_rels, strict=True):
+        rel["type"] = rel_type
         cs.relationships.append(rel)
-        pm.relationships[names[i]] = rel_mapping
+        pm.relationships[rel_type] = rel_mapping
 
     entity_caps: list[dict[str, Any]] = []
     relationship_caps: list[dict[str, Any]] = []
@@ -794,13 +861,14 @@ def infer_baseline_from_snapshot(
 
     conceptual_json = cs.to_json()
     if label_subclass_proposals:
-        entity_names = {e.get("name") for e in cs.entities}
+        own_entity = {e.get("name") for e in cs.entities}
         # A label that is itself some node's primary label already has an entity of its
         # own; proposing it as a subtype of another would assert a hierarchy the data does
         # not show, so only labels with no entity of their own are proposed.
-        proposals = [pr for pr in label_subclass_proposals if pr["subClass"] not in entity_names]
+        proposals = [pr for pr in label_subclass_proposals if pr["subClass"] not in own_entity]
         if proposals:
             conceptual_json["subClassOfProposals"] = proposals
+    add_label_aliases(pm.entities)
     physical = pm.to_json()
     mark_list_type_fields(physical, snapshot)
     return {

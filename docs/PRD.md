@@ -182,6 +182,8 @@ writes the real data value resolves the entity without downstream
 normalization heuristics (see
 `docs/cypher-vocabulary-fidelity-bug-report.md` issue #1). This holds on every analysis path, whoever named the entity: an LLM-named
 `LABEL` or `LABELS` mapping gets the alias too, kept alongside any aliases the model gave.
+A label resolves to one entity: a raw value that is another entity's name or alias is not
+added, and when several collections hold the label, the first by name gets it.
 
 **A type field that holds a list of labels.** Some databases store a node's type as a
 list (`labels: ["Device"]`, `labels: ["Device", "Managed"]`). A list never equals a
@@ -400,6 +402,23 @@ restoring a `reference` that would overwrite an existing relationship mapping of
 type. **Implementation**: `baseline.py` (`infer_baseline_from_snapshot`),
 `fk_inference.py` (`_qualified_name`), `csi/__init__.py`
 (`_lift_attribute_references`, `_restore_attribute_references`).
+
+**Document collections sharing an entity name.** `physicalMapping.entities` is keyed by
+entity name, so document collections (or type values) producing the same name must not
+overwrite each other: `user` and `users`, one label in two collections, or two labels of
+one collection that read the same (`fin_metric`, `fin-metric`). The rule is the one for
+relationship types above. The first by collection name, then by type value, keeps the
+plain name; each other one is named `<name>_VIA_<COLLECTION>` (then `_<n>`) in both
+`conceptualSchema.entities` and `physicalMapping.entities`, and the stored `typeValue` is
+unchanged. What refers to an entity follows its name: relationship endpoints, subtype
+proposals and aliases (§3.3). An edge whose endpoint type is held by several collections
+points at the entity in the collection its endpoints are in, and at `Any` when that is not
+one entity. Entities that share only the qualifier are not a shard family (§6.2). On the
+LLM path, a collection the model left out because it used the name for another one is
+backfilled under the same rule. Names do not change where there is no clash.
+**Implementation**: `baseline.py` (`_unique_names`, `_entity_of_type`,
+`add_label_aliases`), `reconcile.py` (`reconcile_physical_mapping`), `shard_families.py`
+(`detect_shard_families`).
 
 The automatic discriminator heuristic must be **overridable**: on a pure-PG schema
 (one collection per type) whose collections carry a plausible-looking but

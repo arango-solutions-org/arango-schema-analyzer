@@ -172,9 +172,8 @@ def reconcile_physical_mapping(
     mapping names those entities.
 
     A name the mapping already uses is never overwritten, unless that entry names
-    no collection. A relationship is then added as ``<type>_VIA_<COLLECTION>``, the
-    rule for repeated types (PRD §3.4); an entity is left out and its collection
-    returned in ``unmapped_collections``.
+    no collection. The entity or relationship is then added as
+    ``<name>_VIA_<COLLECTION>``, the rule for repeated names (PRD §3.4).
 
     Returns a reconciliation summary dict when a collection was missing, or
     ``None`` when the LLM output already covered every snapshot collection
@@ -210,20 +209,22 @@ def reconcile_physical_mapping(
 
     cs_entity_names = {e.get("name") for e in cs_entities if isinstance(e, dict)}
     cs_rel_types = {r.get("type") for r in cs_rels if isinstance(r, dict)}
-    unmapped: set[str] = set()
 
-    for name, entry in (baseline_pm.get("entities") or {}).items():
+    taken_entities = {*pm_entities, *(n for n in cs_entity_names if isinstance(n, str))}
+    for ename, entry in (baseline_pm.get("entities") or {}).items():
         col = _collection_of(entry)
         if col not in missing_set:
             continue
-        if name in pm_entities and not _is_unplaced(pm_entities[name]):
-            unmapped.add(col)
-            continue
+        name = ename
+        if ename in pm_entities and not _is_unplaced(pm_entities[ename]):
+            name = _qualified_name(ename, col, taken_entities)
+        taken_entities.add(name)
         pm_entities[name] = entry
         if name not in cs_entity_names:
-            cs_entities.extend(
-                e for e in baseline_cs.get("entities") or [] if isinstance(e, dict) and e.get("name") == name
-            )
+            for ent in baseline_cs.get("entities") or []:
+                if isinstance(ent, dict) and ent.get("name") == ename:
+                    labels = [name if label == ename else label for label in ent.get("labels") or []]
+                    cs_entities.append({**ent, "name": name, "labels": labels})
             cs_entity_names.add(name)
 
     renames = _entity_renames(baseline_pm.get("entities") or {}, pm_entities)
@@ -246,16 +247,12 @@ def reconcile_physical_mapping(
 
     # What the mapping gained, read back from it rather than counted along the way.
     backfilled = missing_set & collections_referenced_by_mapping(pm)
-    unmapped -= backfilled
-    if not backfilled and not unmapped:
+    if not backfilled:
         return None
 
-    summary: dict[str, Any] = {
+    return {
         "llm_covered_collections": len(covered & set(snapshot_col_names)),
         "snapshot_collections": len(snapshot_col_names),
         "backfilled_collections": sorted(backfilled),
         "strategy": RECONCILIATION_STRATEGY,
     }
-    if unmapped:
-        summary["unmapped_collections"] = sorted(unmapped)
-    return summary
