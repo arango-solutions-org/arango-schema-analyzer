@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.27.0 — 2027-01-01
+
+CSI can now say how a geometry or an embedding is stored, and entities with the same name no
+longer overwrite each other. Three deprecated methods are removed.
+
+**Before you upgrade:**
+- Do not call `get_entity_by_label`, `has_relationship_type` or `validate_pattern` of
+  `ConceptualSchema`; they are gone.
+- If two collections give one entity name, one entity is now called `<name>_VIA_<COLLECTION>`,
+  and the plain name can move to the other collection.
+- Pass the same options on every incremental run. Other options start a full analysis.
+- A database with a `geoJson: true` index is analyzed in full once.
+
 ### Added
 - **CSI 1.3: how a geometry or an embedding is stored (#45).** An entity property mapping may
   carry `geometry` (`encoding`, `fields`, `model`, `srid`) and `embedding` (`of`, `space`,
@@ -23,6 +36,8 @@
   that differs only in the flag left a cached analysis in use. A database with a
   `geoJson: true` index is therefore analyzed in full once after the upgrade; every other
   fingerprint is the same as before.
+- **Statistics read a shared collection once.** Entities or relationships that share a type
+  field are counted in one query instead of one query each. The counts are the same.
 
 ### Fixed
 - **Entities with the same name no longer overwrite each other.** When two document
@@ -103,10 +118,6 @@
   without a mapping entry got no `multiValued`, so its arrays were read whole; it now gets an
   entry. A property that only the mapping has now gets its sampled `type`.
 
-### Changed
-- **Statistics read a shared collection once.** Entities or relationships that share a type
-  field are counted in one query instead of one query each. The counts are the same.
-
 ### Removed
 - **`ConceptualSchema.get_entity_by_label`, `has_relationship_type` and `validate_pattern`**,
   deprecated since 0.26.0.
@@ -117,7 +128,7 @@
 - **Project links point to `arango-solutions-org/arango-schema-analyzer`.** The private
   report link in `SECURITY.md` went to a repository where private reporting is off, so
   nobody could file one. The homepage, repository, issues and changelog links on PyPI
-  change too, from the next release.
+  change too.
 
 ## 0.26.2 — 2026-12-28
 
