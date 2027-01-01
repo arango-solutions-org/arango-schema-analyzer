@@ -679,7 +679,7 @@ Schema-analyzer distinguishes between **physical shape** changes (which invalida
 | **Change-state contract** | **Shipped.** `incremental.assess_change_state(db, prior_shape, prior_counts)` derives the four-valued status: `unchanged` (both match), `stats_changed` (shape matches, counts differ), `shape_changed` (shape differs), `no_cache` (no prior fingerprint recorded). Prior runs stamp `metadata.shapeFingerprint` / `countsFingerprint` for the comparison. |
 | **Stats-only refresh** | **Shipped.** `incremental.refresh_statistics(db, prior)` (and the `stats_changed` branch of `analyze_incremental`) preserves the cached `conceptual_schema` and `physical_mapping` and recomputes only derived statistics from a minimal `db.collections()` snapshot. Analyzer invocation, OWL regeneration, type-discriminator detection, and sample extraction are skipped; result carries `metadata.incrementalRefresh = "stats_only"`. |
 | **Trigger re-analysis** | **Shipped (library policy).** `analyze_incremental` runs a full `analyze_physical_schema` on `shape_changed` / `no_cache`; the `unchanged` branch returns the prior annotated `incrementalRefresh = "unchanged"`. A prior made with other options is also analyzed again in full: `metadata.optionsFingerprint` hashes the options that shape a result, and a prior without one is taken to have used the defaults. A change of model or prompt alone does not count. Valid time still follows the shape (§3.13.5). |
-| **Diff** | Compare two `AnalysisResult` payloads (or OWL exports): added/removed/changed entities, relationships, and mapping styles — analogous to AOE `get_ontology_diff` but scoped to **schema-derived conceptual models**. A changed element is one whose properties, property types or endpoints differ; a type only one analysis knows is not a change. `mappingLocations` lists mappings that read another collection, type value or attribute. |
+| **Diff** | Compare two `AnalysisResult` payloads (or OWL exports): added/removed/changed entities, relationships, and mapping styles — analogous to AOE `get_ontology_diff` but scoped to **schema-derived conceptual models**. A changed element is one whose properties, property types or endpoints differ, or one with a property that only one analysis marks `multiValued`. A type only one analysis knows is not a change. `mappingLocations` lists mappings that read another collection, type value or attribute. |
 
 **Implementation notes (non-normative):**
 
@@ -1313,7 +1313,8 @@ merge by name), `tests/test_relationship_uniqueness.py:91` (`validate_csi`),
   - **Collection-per-tenant.** When collection naming follows a
     repeated `<base>__<tenant>` / `<tenant>_<base>` pattern across a
     consistent set of bases (at least `MIN_TENANT_SHARED_BASES`, default 2,
-    each shared by several tenants), report the inferred base set, the
+    each shared by several tenants, where a tenant is a name that has more than
+    half of the shared bases), report the inferred base set, the
     extracted tenant identifiers, and `physicalEnforcement = true`.
   - **Database-per-tenant.** Out of scope for a single-database
     snapshot, but the analyzer should mark the result as
