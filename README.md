@@ -264,6 +264,10 @@ Exports (see `schema_analyzer/__init__.py`):
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full history. Highlights since 0.3.0:
 
+- **0.27.0** — CSI 1.3: a property mapping can say how a geometry or an embedding is stored,
+  and geo indexes report `geoJson`. Entities with the same name no longer overwrite each
+  other, incremental runs notice changed options, and `diff` reports more changes. Removes
+  three deprecated `ConceptualSchema` methods.
 - **0.26.2** — security fixes: `SCHEMA_ANALYZER_ALLOWED_HOSTS` checks every host in a URL,
   `maskFieldValues` masks every type name, and error messages no longer repeat passwords or
   API keys. The CSI export now writes relationship property names in lowerCamel.
